@@ -88,7 +88,7 @@ private func microphone() throws -> AVAudioPCMBuffer {
     buffer.frameLength = 2000
     let tap = try capture.makeTap(buffer.format)
     tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
-    capture.stop()
+    capture.finish()
     #expect(!capture.active)
     tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
 
@@ -99,7 +99,64 @@ private func microphone() throws -> AVAudioPCMBuffer {
     #expect((1900 ... 2000).contains(first.count))
     let sample = first.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 256, as: Int16.self) }
     #expect(sample > 8000)
-    #expect(try await reader.next() == nil)
+    var count = first.count
+    while let tail = try await reader.next() {
+        count += tail.count
+    }
+    #expect(count == 2000)
+}
+
+@Test(arguments: [16000, 24000, 44100, 48000, 96000])
+func `release drains the last 100 ms tap through the resampler`(rate: Int) async throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2))
+    let frames = rate / 10
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+    buffer.frameLength = buffer.frameCapacity
+    let channels = try #require(buffer.floatChannelData)
+    channels[0].update(repeating: 0, count: frames)
+    channels[1].update(repeating: 0, count: frames)
+    // A sound only at the end catches a dropped tail padded with silence.
+    channels[0].advanced(by: frames * 9 / 10).update(repeating: 0.25, count: frames / 10)
+    let capture = DictationCapture(selected: nil)
+    let tap = try capture.makeTap(format)
+    tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
+    capture.finish()
+    tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
+    var audio = Data()
+    for try await data in capture.audio {
+        audio.append(data)
+    }
+    try #require(audio.count == 4800)
+    let last = audio.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4700, as: Int16.self) }
+    #expect(last > 8000)
+}
+
+@Test(arguments: [0, 1, 3, 10])
+func `only Finish drains the last dictation tap`(count: Int) async throws {
+    let buffer = try microphone()
+    let capture = DictationCapture(selected: nil)
+    let tap = try capture.makeTap(buffer.format)
+    for _ in 0 ..< count {
+        tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
+    }
+    capture.finish()
+    var bytes = 0
+    for try await data in capture.audio {
+        bytes += data.count
+    }
+    #expect(bytes == count * 4800)
+    #expect(throws: CancellationError.self) { _ = try capture.makeTap(buffer.format) }
+}
+
+@Test func `cancelling dictation skips the resampler tail`() async throws {
+    let buffer = try microphone()
+    let capture = DictationCapture(selected: nil)
+    let tap = try capture.makeTap(buffer.format)
+    tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
+    var reader = capture.audio.makeAsyncIterator()
+    #expect(try await reader.next() != nil)
+    capture.stop(throwing: CancellationError())
+    await #expect(throws: CancellationError.self) { _ = try await reader.next() }
 }
 
 @Test func `a stalled dictation writer stops capture instead of dropping words`() async throws {

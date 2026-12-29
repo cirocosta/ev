@@ -1,5 +1,6 @@
 import AssistantKit
 import AVFoundation
+import os
 
 /// Only the composer can submit the confirmed transcript.
 @MainActor
@@ -77,7 +78,7 @@ final class Dictation: Dictating {
     }
 
     func finish() {
-        capture.stop()
+        capture.finish()
     }
 
     func cancel() {
@@ -91,6 +92,7 @@ final class Dictation: Dictating {
 /// Finishing shuts the tap and seals the queue before awaiting a final.
 final class DictationCapture: Sendable {
     private let graph: AudioGraph
+    private let converter = OSAllocatedUnfairLock(initialState: VoiceInput?.none)
     private let sink: DictationStream.Audio.Continuation
     let audio: DictationStream.Audio
 
@@ -107,24 +109,50 @@ final class DictationCapture: Sendable {
         try graph.start(tap: makeTap) { [weak self] in self?.stop(throwing: SoundFailure.route) }
     }
 
-    func stop(throwing failure: (any Error)? = nil) {
+    func stop(throwing failure: any Error) {
         graph.stop()
         sink.finish(throwing: failure)
     }
 
+    func finish() {
+        // Close the microphone first. Take the converter from the last
+        // tap only after its in-flight callback has queued the samples.
+        graph.stop()
+        let last = converter.withLock { input in
+            defer { input = nil }
+            return input
+        }
+        do {
+            try last?.drain(consume: enqueue)
+            sink.finish()
+        } catch {
+            sink.finish(throwing: error)
+        }
+    }
+
+    private func enqueue(_ pcm: UnsafeBufferPointer<Int16>) {
+        guard !pcm.isEmpty else { return }
+        if case .dropped = sink.yield(Data(buffer: pcm)) {
+            stop(throwing: DaemonError.unavailable("Dictation could not keep up. Try again."))
+        }
+    }
+
     func makeTap(_ source: AVAudioFormat) throws -> AudioGraph.Tap {
         let input = try VoiceInput(source)
+        try converter.withLock {
+            guard active else { throw CancellationError() }
+            $0 = input
+        }
         return { [weak self] buffer, _ in
-            guard let self, active else { return }
-            do {
-                try input.samples(buffer) { pcm in
-                    guard !pcm.isEmpty else { return }
-                    if case .dropped = sink.yield(Data(buffer: pcm)) {
-                        stop(throwing: DaemonError.unavailable("Dictation could not keep up. Try again."))
-                    }
+            guard let self else { return }
+            // The non-Sendable tap buffer stays on this callback's thread.
+            converter.withLockUnchecked { current in
+                guard current === input, active else { return }
+                do {
+                    try input.samples(buffer, consume: enqueue)
+                } catch {
+                    stop(throwing: error)
                 }
-            } catch {
-                stop(throwing: error)
             }
         }
     }

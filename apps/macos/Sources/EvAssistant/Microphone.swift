@@ -32,7 +32,7 @@ enum SoundFailure: LocalizedError {
         case .missing: "No microphone is available. Check Sound in System Settings."
         case .selection: "The selected microphone is unavailable. Right-click the mic to choose another."
         case .route: "The audio devices changed. Start again to use the new devices."
-        case .conversion: "The microphone format could not be converted for Live Voice."
+        case .conversion: "Couldn’t convert the microphone audio. Try another microphone."
         case .processing: "These audio devices can’t use echo cancellation. Try another microphone."
         }
     }
