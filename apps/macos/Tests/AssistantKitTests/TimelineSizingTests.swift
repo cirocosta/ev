@@ -305,6 +305,32 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 
+@MainActor @Test func `a short reply between two resizes cannot drag the reader along`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let (row, offset) = try reader.readNearEnd(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    let wide = NSSize(width: 780, height: 420)
+    window.setContentSize(wide)
+    reader.settle(in: window)
+    try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+    let atEdge = clip.bounds.minY - table.rect(ofRow: row).minY
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"One more line."}}"#)
+    reader.settle(in: window)
+    try #require(table.frame.height - clip.bounds.maxY > 0.5)
+    window.setContentSize(NSSize(width: 780, height: 560))
+    reader.settle(in: window)
+    try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+    window.setContentSize(wide)
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - atEdge) <= 0.5)
+    window.setContentSize(reader.narrowSize)
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
+}
+
 @MainActor @Test func `a shortened paragraph unwraps at each width during a drag`() throws {
     let reader = try Reader()
     let window = reader.wideWindow(height: 420)
@@ -323,7 +349,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     clip.scroll(to: CGPoint(x: 0, y: offset))
     reader.settle(in: window)
     try #require(!reader.following && abs(clip.bounds.minY - offset) <= 0.5)
-    for width: CGFloat in [780, 720, 680, 640, 580, 544] {
+    for width: CGFloat in [780, 720, 680, 640, 580, 548, 545, 544] {
         window.setContentSize(NSSize(width: width, height: 420))
         reader.settle(in: window)
         let target = min(offset, table.rect(ofRow: 0).maxY)

@@ -131,7 +131,7 @@ final class MessageScroll: NSScrollView {
     private var pinned = true
     private var measuredBounds = NSRect.zero
     private var measuredGap: CGFloat = 0
-    private typealias Anchor = (row: Int, offset: CGFloat)
+    private typealias Anchor = ResizeAnchor.Position
     private var resizeAnchor: ResizeAnchor?
     private var width: CGFloat = 0
     private var updating = false
@@ -239,7 +239,11 @@ final class MessageScroll: NSScrollView {
             for row in edits.revised {
                 revise(row, next)
             }
+            let atEdge = abs(measuredGap) <= 0.5
             measure(around: anchor, bounce: bounce)
+            if atEdge, measuredGap > 0.5, resizeAnchor?.held == nil {
+                resizeAnchor?.held = top()
+            }
         } else {
             table.reloadData()
             measure(around: nil)
@@ -316,10 +320,10 @@ extension MessageScroll {
         }
         // AppKit can clamp the origin before delivering a resize.
         let saved = resizeAnchor
-        let restoring = saved?.shouldRestore(from: old, to: size, gap: measuredGap) == true
-        let anchor = restoring ? saved?.position : top(in: measuredBounds) ?? current
+        let held = saved?.hold(from: old, to: size)
+        let anchor = held ?? saved?.position ?? top(in: measuredBounds) ?? current
         measure(around: anchor)
-        guard let anchor, saved == nil || restoring, anchor.row < table.numberOfRows else { return }
+        guard let anchor, held == nil, anchor.row < table.numberOfRows else { return }
         let rect = table.rect(ofRow: anchor.row)
         // At the exact end of a shortened paragraph top() would pick
         // the next row, losing the original in-paragraph offset.
