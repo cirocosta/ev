@@ -65,13 +65,48 @@ func `assistant duplicate badges use exact unfiltered names`(count: Int) throws 
     return field
 }
 
-@MainActor @Test func `closing a focused sidebar clears the field editor and keeps the selection`() async throws {
+@MainActor private func checkReopened(
+    _ field: NSSearchField, _ list: NSOutlineView, in host: NSView, book: Notebook,
+) throws {
+    let window = try #require(host.window)
+    #expect(control(NSSearchField.self, in: host) === field)
+    #expect(control(NSOutlineView.self, in: host) === list)
+    #expect(list.canBecomeKeyView)
+    #expect(list.selectedRow == list.numberOfRows - 1)
+    #expect(field.canBecomeKeyView && field.stringValue.isEmpty)
+
+    func settle() {
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+    }
+
+    let selected = book.selection
+    list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    settle()
+    #expect(book.selection == .primary)
+    book.select(selected)
+    settle()
+    #expect(list.selectedRow == list.numberOfRows - 1)
+
+    func rows(matching name: String) -> Int {
+        field.stringValue = name
+        field.sendAction(field.action, to: field.target)
+        settle()
+        return list.numberOfRows
+    }
+
+    let old = rows(matching: "Notes 1")
+    #expect(rows(matching: "Notes 2") == old)
+    #expect(rows(matching: "Notes 3") == old + 1)
+}
+
+@MainActor @Test(arguments: [false, true])
+func `closing a focused sidebar clears the field editor and keeps the selection`(switchWhileHidden: Bool) async throws {
     let server = CatalogServer()
     let book = Notebook(daemon: Daemon(http: server))
     await book.refresh()
     let selection = AssistantID.named(server.first.worker)
-    book.select(selection)
-    try #require(book.selection == selection)
+    book.select(switchWhileHidden ? .primary : selection)
     let voice = VoiceController(daemon: book.daemon)
     func home(_ showing: Bool) -> some View {
         Home(book: book, editor: .constant(nil), sidebar: .constant(showing), tasks: .constant(false))
@@ -101,18 +136,19 @@ func `assistant duplicate badges use exact unfiltered names`(count: Int) throws 
     let field = try closeFromSearch(host, in: window) { show(false) }
     #expect(!list.canBecomeKeyView)
     window.setContentSize(NSSize(width: 510, height: 640))
-    await server.rename()
-    await book.refresh()
-    show(false)
+    for _ in 0 ..< 2 {
+        await server.rename()
+        await book.refresh()
+        show(false)
+    }
+    if switchWhileHidden {
+        book.select(selection)
+    }
     #expect(book.selection == selection)
-    #expect(book.title == "Notes 2")
+    #expect(book.title == "Notes 3")
     #expect(!field.canBecomeKeyView)
     show(true)
-    #expect(control(NSSearchField.self, in: host) === field)
-    #expect(control(NSOutlineView.self, in: host) === list)
-    #expect(list.canBecomeKeyView)
-    #expect(field.isEnabled && field.canBecomeKeyView)
-    #expect(field.stringValue.isEmpty)
+    try checkReopened(field, list, in: host, book: book)
     #expect(book.selection == selection)
     try #require(window.makeFirstResponder(list))
     show(false)
