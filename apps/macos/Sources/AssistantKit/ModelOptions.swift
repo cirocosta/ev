@@ -3,7 +3,7 @@ import Foundation
 
 /// Only the models endpoint knows the effective list for a session.
 /// Connection details add display names and identify custom Claude connections.
-package struct ModelProvider: Identifiable, Sendable {
+package struct ModelProvider: Identifiable, Equatable, Sendable {
     package let catalog: EvKit.Catalog.Provider
     package var id: String {
         catalog.name
@@ -11,6 +11,12 @@ package struct ModelProvider: Identifiable, Sendable {
 
     package let title: String
     package let isClaude: Bool
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.isClaude == rhs.isClaude &&
+            lhs.catalog.models == rhs.catalog.models && lhs.catalog.efforts == rhs.catalog.efforts &&
+            lhs.catalog.modelEfforts == rhs.catalog.modelEfforts
+    }
 }
 
 extension Daemon {

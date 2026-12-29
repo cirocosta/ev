@@ -9,7 +9,7 @@ import Testing
     let target = SettingButton.Coordinator()
     var actions: [SettingButton.Action] = []
     var selection = ModelSelection(choice: ModelChoice(provider: "work", model: "same"), effort: "max")
-    let providers: [ModelProvider]
+    var providers: [ModelProvider]
 
     init() throws {
         let json = """
@@ -101,4 +101,28 @@ import Testing
     _ = try effort.update(.effort)
     #expect(effort.button.titleOfSelectedItem == "Unknown")
     #expect(ui.actions.isEmpty && effort.actions.isEmpty)
+}
+
+@Test @MainActor func `retired and disabled menu items cannot deliver a choice`() throws {
+    let ui = try SettingsMenu()
+    let menu = try ui.update()
+    let retired = try #require(menu.item(withTitle: "next"))
+    ui.button.isEnabled = false
+    try ui.choose(retired)
+    ui.button.isEnabled = true
+    var catalog = ui.providers[0].catalog
+    catalog.models = ["same", "new"]
+    ui.providers[0] = ModelProvider(catalog: catalog, title: "Work", isClaude: false)
+    let changed = try ui.update()
+    #expect(changed !== menu)
+    #expect(changed.item(withTitle: "next") == nil)
+    try ui.choose(retired)
+    #expect(ui.actions.isEmpty)
+    let replacement = try #require(changed.item(withTitle: "new"))
+    ui.providers = []
+    let offline = try ui.update()
+    #expect(offline.item(withTitle: "new") == nil)
+    #expect(ui.button.titleOfSelectedItem == "same")
+    try ui.choose(replacement)
+    #expect(ui.actions.isEmpty)
 }
