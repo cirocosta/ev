@@ -30,7 +30,7 @@ struct ActivityRunTests {
         #expect(group.lines.map(\.parent) == [nil, "msg-3", "msg-3", "msg-3"])
         #expect(group.lines[0].calls == 2)
         #expect(group.lines[1].note == "First output in 4s")
-        #expect(group.lines[2].subject == "main.swift")
+        #expect(group.lines[2].subject == "a Swift file")
         let result = #"{"seq":6,"type":"message","message":{"role":"tool","tool_call_id":"a","text":"private"}}"#
         let shell = #""role":"tool","tool_call_id":"b","text":"ok","facts":{"shell":{"exit_code":1}}"#
         let exit = #"{"seq":7,"type":"message","message":{\#(shell)}}"#

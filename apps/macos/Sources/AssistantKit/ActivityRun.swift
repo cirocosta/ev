@@ -7,7 +7,7 @@ package struct ActivityRun: Sendable {
     package struct Line: Identifiable, Equatable, Sendable {
         package let id: String
         package let symbol: String
-        package let title: String
+        package var title: String
         package var subject = ""
         package var note = ""
         package var failed = false
@@ -34,6 +34,8 @@ package struct ActivityRun: Sendable {
                 group = lines.count
                 lines.append(Line(id: item.id, symbol: "text.bubble", title: text))
             case let .thinking(thought):
+                // EvKit takes this from reasoning.text. The server projects
+                // only Codex summary_text here, separately from native replay.
                 thoughts += 1
                 if let heading = group, lines[heading].calls > 0 {
                     group = nil
@@ -43,12 +45,13 @@ package struct ActivityRun: Sendable {
                     id: item.id, symbol: "brain", title: thought.summary ?? "Reasoning",
                     note: timing, parent: group.map { lines[$0].id },
                 ))
-            case let .tool(tool):
+            case let .tool(raw):
+                let tool = raw.activityLabel
                 calls += 1
                 if tool.preamble == nil {
                     group = nil
                 }
-                var line = Self.call(tool, id: item.id, live: live)
+                var line = Self.call(tool, source: raw, id: item.id, live: live)
                 if let group {
                     line.parent = lines[group].id
                     lines[group].calls += 1
@@ -57,11 +60,9 @@ package struct ActivityRun: Sendable {
                     }
                 }
                 lines.append(line)
-                if line.failed {
-                    failures += 1
-                }
+                failures += line.failed ? 1 : 0
                 unfinished = unfinished || live && tool.isRunning
-                if line.note.isEmpty, tool.call.name != "shell" || tool.status.exitCode != nil {
+                if line.note.isEmpty, raw.call.name != "shell" || tool.status.exitCode != nil {
                     finished.append(tool)
                 }
             default: break
@@ -89,13 +90,13 @@ package struct ActivityRun: Sendable {
         return parts.joined(separator: ", ")
     }
 
-    private static func call(_ tool: ToolItem, id: String, live: Bool) -> Line {
+    private static func call(_ tool: ToolItem, source: ToolItem, id: String, live: Bool) -> Line {
         var label = tool
         if tool.isRunning, !live {
             label.interrupted = true
         }
         let shown = ToolPresentation(label)
-        var line = Line(id: id, symbol: shown.symbol, title: shown.verb, subject: shown.subject)
+        var line = Line(id: id, symbol: shown.symbol, title: shown.verb)
         if tool.refused {
             line.note = tool.approved == false ? "Denied" : "Not approved"
         } else if tool.skipped {
@@ -114,6 +115,10 @@ package struct ActivityRun: Sendable {
         } else if tool.isRunning {
             line.note = live ? "Running" : "No result"
         }
+        line.subject = source.activitySubject
+        if source.call.name == "Bash", line.note.isEmpty {
+            line.title = "Ran"
+        }
         return line
     }
 }
@@ -124,6 +129,68 @@ extension FeedItem {
         case .tool, .thinking: true
         case .assistant: isPreamble
         default: false
+        }
+    }
+}
+
+private extension ToolItem {
+    /// ToolPresentation normally includes arguments and unknown names.
+    /// Project the action before choosing the verb. Never use its subject,
+    /// which can also come from a historical approval's free-form effect.
+    var activityLabel: ToolItem {
+        var label = self
+        label.call.arguments = .null
+        switch call.name {
+        case "Bash": label.call.name = "shell"
+        case "Read": label.call.name = "read_file"
+        case "Edit", "MultiEdit": label.call.name = "edit_file"
+        case "Write": label.call.name = "write_file"
+        case "Grep": label.call.name = "grep_files"
+        case "Glob": label.call.name = "glob_files"
+        case "shell":
+            if let action = call.arguments["action"]?.string, ["list", "poll", "stop"].contains(action) {
+                label.call.arguments = .object(["action": .string(action)])
+            }
+        case "subagent":
+            if let task = call.arguments["task"]?.string, !task.isEmpty {
+                label.call.arguments = .object(["task": .string("assigned")])
+            }
+        case "update_goal": break
+        case "read_file", "write_file", "edit_file", "glob_files", "grep_files", "codemode", "plan",
+             "get_goal", "present_plan", "browser", "skill", "session_self": break
+        case let name where name.hasPrefix("session_"): label.call.name = "session_action"
+        case let name where name.hasPrefix("mcp__"): label.call.name = "mcp__tool"
+        default: label.call.name = "a tool"
+        }
+        return label
+    }
+
+    /// Use fixed descriptions even when the provider supplies a path,
+    /// command line, URL or search term.
+    var activitySubject: String {
+        switch call.name {
+        case "Read", "Write", "Edit", "MultiEdit", "read_file", "write_file", "edit_file":
+            let path = call.arguments["path"]?.string ?? call.arguments["file_path"]?.string ?? ""
+            if path.hasSuffix(".swift") {
+                return "a Swift file"
+            }
+            if path.hasSuffix(".rs") {
+                return "a Rust file"
+            }
+            if path.hasSuffix(".md") {
+                return "a Markdown file"
+            }
+            return "a file"
+        case "shell", "Bash":
+            let command = call.arguments["command"]?.string ?? ""
+            for name in ["git", "cargo", "swift", "rg", "make", "ls", "xcodebuild"] {
+                if command == name || command.hasPrefix(name + " ") {
+                    return name
+                }
+            }
+            return ""
+        case let name where name.hasPrefix("mcp__"): return "an MCP tool"
+        default: return ""
         }
     }
 }
