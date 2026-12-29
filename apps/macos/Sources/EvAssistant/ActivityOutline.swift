@@ -1,0 +1,104 @@
+import AssistantKit
+
+/// Only open runs contribute extra table rows. The common case (a long
+/// conversation with everything closed) has no per-message index.
+struct ActivityOutline {
+    struct Location {
+        let index: Int
+        var line: ActivityRun.Line?
+        var expanded = false
+    }
+
+    private struct Group {
+        let key: ChatRow.Key
+        let index: Int
+        var header: Int
+        let lines: [ActivityRun.Line]
+
+        var shift: Int {
+            header + lines.count - index
+        }
+    }
+
+    private var groups: [Group] = []
+    private var folded = Set<String>()
+
+    func position(_ index: Int) -> Int {
+        index + (groups.last { $0.index < index }?.shift ?? 0)
+    }
+
+    func locate(_ position: Int) -> Location {
+        guard let group = groups.last(where: { $0.header <= position }) else {
+            return Location(index: position)
+        }
+        if position == group.header {
+            return Location(index: group.index, expanded: true)
+        }
+        let offset = position - group.header - 1
+        guard offset < group.lines.count else { return Location(index: position - group.shift) }
+        let line = group.lines[offset]
+        return Location(index: group.index, line: line, expanded: line.calls > 0 && !folded.contains(line.id))
+    }
+
+    /// A preamble can replace several paragraphs and move the run.
+    /// Follow its stable key through the journal's changed suffix.
+    mutating func update(_ rows: [ChatRow], from first: Int) {
+        guard let start = groups.firstIndex(where: { $0.index >= first }) else { return }
+        var open = Set(groups[start...].map(\.key))
+        groups.removeSubrange(start...)
+        for index in first ..< rows.count {
+            let row = rows[index]
+            if let run = row.run, open.remove(row.id) != nil {
+                groups.append(group(row.id, index: index, run: run))
+                if open.isEmpty {
+                    break
+                }
+            }
+        }
+    }
+
+    private func group(_ key: ChatRow.Key, index: Int, run: ActivityRun) -> Group {
+        let visible = folded.isEmpty ? run.lines : run.lines.filter { line in
+            guard let parent = line.parent else { return true }
+            return !folded.contains(parent)
+        }
+        return Group(key: key, index: index, header: position(index), lines: visible)
+    }
+
+    /// Return the disclosure's position before inserting or removing
+    /// its descendants. A recycled button may refer to a vanished run.
+    mutating func toggle(_ key: ChatRow.Key, section: String?, rows: [ChatRow]) -> Int? {
+        if let i = groups.firstIndex(where: { $0.key == key }) {
+            let current = groups[i]
+            var header = current.header
+            if let section {
+                guard let line = current.lines.firstIndex(where: { $0.id == section && $0.calls > 0 }),
+                      let run = rows[current.index].run else { return nil }
+                header += line + 1
+                if !folded.insert(section).inserted {
+                    folded.remove(section)
+                }
+                groups[i] = group(key, index: current.index, run: run)
+            } else {
+                groups.remove(at: i)
+            }
+            reindex(from: i)
+            return header
+        }
+        guard section == nil, let index = rows.lastIndex(where: { $0.id == key }), let run = rows[index].run else {
+            return nil
+        }
+        let next = group(key, index: index, run: run)
+        let i = groups.firstIndex { $0.index > index } ?? groups.endIndex
+        groups.insert(next, at: i)
+        reindex(from: i + 1)
+        return next.header
+    }
+
+    private mutating func reindex(from first: Int) {
+        for i in first ..< groups.count {
+            let shift = i == 0 ? 0 : groups[i - 1].shift
+            groups[i].header = groups[i].index + shift
+        }
+    }
+}
