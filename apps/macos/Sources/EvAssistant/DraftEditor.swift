@@ -93,7 +93,14 @@ final class DraftText: NSTextView {
 
     private var readingLine: Anchor? {
         let rect = visibleRect
-        guard window != nil, rect.minY > 0, rect.maxY < bounds.maxY - 0.5 else { return nil }
+        guard window != nil, rect.minY > 0 else { return nil }
+        // Paging to the bottom leaves the caret behind. Hold the last
+        // line as the rest of the draft wraps above it.
+        if rect.maxY >= bounds.maxY - 0.5 {
+            let selection = selectedRange()
+            guard let end = textStorage?.length, selection.location < end, let y = lineY(at: end) else { return nil }
+            return Anchor(selection: selection, reader: end, offset: y - rect.minY)
+        }
         // Read the logical line start one line down. The left edge can
         // give the wrong line for bidirectional text.
         let point = NSPoint(x: rect.midX, y: rect.minY + Self.lineHeight)
