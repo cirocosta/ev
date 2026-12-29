@@ -2,7 +2,7 @@ use crate::{
     Breakpoints, Cache, CacheReported, Error, Message, Progress, Provider, ReasoningEffort, Replay,
     Request, Response, Stats, ToolCall, Usage,
     auth::{CodexAuth, Credentials, Owner},
-    images::{self, Budget},
+    images::{self, Budget, Parts},
     sse,
 };
 use reqwest::{
@@ -623,7 +623,8 @@ fn body(model: &str, effort: &str, typed: bool, request: &Request) -> Result<Val
     let mut input = Vec::new();
     let mut images = Budget::new(request);
     for message in images::messages(request) {
-        items(model, typed, &message, &mut images, &mut input)?;
+        let left_out = images.left_out(&message);
+        items(model, typed, &message, left_out, &images, &mut input)?;
     }
     body["input"] = Value::Array(input);
     Ok(body)
@@ -686,27 +687,30 @@ fn envelope(model: &str, effort: &str, typed: bool, request: &Request) -> Result
     }
     Ok(body)
 }
-/// The input items of one message of `images::messages`.
+/// The input items of one message of `images::messages`, without its first
+/// `left_out` images. Whether every other image could be read.
 fn items(
     model: &str,
     typed: bool,
     message: &Message,
-    images: &mut Budget,
+    left_out: usize,
+    images: &Budget,
     input: &mut Vec<Value>,
-) -> Result<(), Error> {
-    message_items(model, message, images, input)?;
+) -> Result<bool, Error> {
+    let complete = message_items(model, message, left_out, images, input)?;
     if typed && let Some(effort) = message.reasoning_effort {
         input.push(json!({"type":"configuration_update","reasoning":{"effort":effort}}));
     }
-    Ok(())
+    Ok(complete)
 }
 
 fn message_items(
     model: &str,
     message: &Message,
-    images: &mut Budget,
+    left_out: usize,
+    images: &Budget,
     input: &mut Vec<Value>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let replay = message.replay.as_ref().filter(|r| {
         r.model == model && ["", "codex", "codex-output"].contains(&r.provider.as_str())
     });
@@ -738,13 +742,16 @@ fn message_items(
         }
     }
     if full {
-        return Ok(());
+        return Ok(true);
     }
     if message.role == "tool" {
         input.push(json!({"type":"function_call_output","call_id":message.tool_call_id,"output":message.text}));
-        return Ok(());
+        return Ok(true);
     }
-    let content = images.parts(message, false, None, model);
+    let Parts {
+        values: content,
+        complete,
+    } = images.parts(message, left_out, false, None, model);
     if !content.is_empty() {
         let mut value = json!({"type":"message","role":message.role});
         value["content"] = Value::Array(content);
@@ -766,27 +773,32 @@ fn message_items(
         };
         input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":arguments}));
     }
-    Ok(())
+    Ok(complete)
 }
 /// What an earlier call of the provider sent for one message of
 /// `images::messages`, which a call sends again while the message is
-/// equal. A message with images has none: its parts depend on the images
-/// after it and on the blob store.
+/// equal and leaves out as many of its images, which depends on the images
+/// after it. A message with an image that could not be read has none.
 pub(crate) struct Encoded {
     /// Shared with the request that sent it, so a later request holding the
     /// same `Arc` reuses it without comparing.
     pub(crate) message: Arc<Message>,
     /// Its items in the request, encoded and joined by commas.
     pub(crate) items: Vec<u8>,
+    /// How many of its images, the earliest, are notes in `items`.
+    pub(crate) left_out: usize,
 }
-/// What `sent` holds for `message` at `index`, if it is still equal.
+/// What `sent` holds for `message` at `index`, if a request leaving out
+/// `left_out` of its images sends the same again.
 pub(crate) fn reused<'a>(
     sent: &'a [Option<Encoded>],
     index: usize,
     message: &Arc<Message>,
+    left_out: usize,
 ) -> Option<&'a Encoded> {
     sent.get(index)
         .and_then(Option::as_ref)
+        .filter(|sent| sent.left_out == left_out)
         .filter(|sent| Arc::ptr_eq(&sent.message, message) || *sent.message == **message)
 }
 /// Room for the JSON of `request` with the messages in `sent`.
@@ -843,11 +855,12 @@ fn encode(
         let mut images = Budget::new(request);
         let mut index = 0;
         for message in images::messages(request) {
-            if let Some(sent) = reused(sent, index, &message) {
+            let left_out = images.left_out(&message);
+            if let Some(sent) = reused(sent, index, &message, left_out) {
                 join(&mut json, start, &sent.items);
             } else {
                 let mut values = Vec::new();
-                items(model, typed, &message, &mut images, &mut values)?;
+                let complete = items(model, typed, &message, left_out, &images, &mut values)?;
                 // write straight into the request. cache just the item's
                 // bytes, excluding any comma after the preceding message.
                 if !values.is_empty() && json.len() > start {
@@ -860,9 +873,10 @@ fn encode(
                     }
                     serde_json::to_writer(&mut json, value)?;
                 }
-                let entry = message.attachments.is_empty().then(|| Encoded {
+                let entry = complete.then(|| Encoded {
                     message,
                     items: json[offset..].to_vec(),
+                    left_out,
                 });
                 if index < sent.len() {
                     sent[index] = entry;
