@@ -102,6 +102,34 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     }
 }
 
+@Test @MainActor func `dictation timeout drops the preview and fences the late final`() async throws {
+    let sample = try PageAudio()
+    let mic = Recognition()
+    let voice = VoiceController(allow: { true }, make: { _ in mic }, finishTimeout: .zero)
+    sample.draft.text = "Keep this"
+    voice.dictate(sample.context())
+    try await waitForAudio { voice.stage == .recording }
+    let expired = try #require(mic.updates.first)
+    expired("in progress", false, nil)
+    voice.finishDictating()
+    try await waitForAudio { !voice.busy }
+    #expect(voice.notice?.contains("timed out") == true)
+    #expect(voice.partial.isEmpty && mic.cancelled == 1)
+    #expect(sample.draft.text == "Keep this")
+    #expect(sample.draft.pending == nil && !sample.draft.busy)
+
+    voice.dictate(sample.context())
+    try await waitForAudio { voice.stage == .recording }
+    expired("late final", true, nil)
+    #expect(sample.draft.text == "Keep this" && voice.stage == .recording)
+    #expect(sample.draft.pending == nil && !sample.draft.busy)
+    let current = try #require(mic.updates.last)
+    voice.finishDictating()
+    current("current final", true, nil)
+    #expect(sample.draft.text == "Keep this current final")
+    #expect(sample.draft.pending == nil && !sample.draft.busy)
+}
+
 @Test @MainActor func `a switch drops partial speech and invalidates earlier callbacks`() async throws {
     let earlier = try PageAudio()
     let current = try PageAudio()

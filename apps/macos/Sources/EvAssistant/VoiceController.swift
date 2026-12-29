@@ -39,6 +39,7 @@ final class VoiceController: NSObject {
     private(set) var owner: UUID?
     @ObservationIgnored private let allow: @Sendable () async -> Bool
     @ObservationIgnored private let make: @MainActor (Microphone?) -> any Dictating
+    private let finishTimeout: Duration
     @ObservationIgnored private var context: Context?
     @ObservationIgnored private var speech: (any Dictating)?
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -47,6 +48,7 @@ final class VoiceController: NSObject {
     init(
         allow: @escaping @Sendable () async -> Bool = Microphone.allow,
         make: @escaping @MainActor (Microphone?) -> any Dictating = { Dictation(selected: $0) },
+        finishTimeout: Duration = .seconds(55),
         rooms: @escaping LiveCall.Rooms = { endpoint, id, muted in
             CodexRoom(
                 link: endpoint.link, session: id, sound: MacSound(selected: endpoint.microphone),
@@ -56,6 +58,7 @@ final class VoiceController: NSObject {
     ) {
         self.allow = allow
         self.make = make
+        self.finishTimeout = finishTimeout
         call = LiveCall(prepare: {}, bothSides: true, rooms: rooms)
     }
 
@@ -161,7 +164,8 @@ final class VoiceController: NSObject {
         speech?.finish()
         guard stage == .finishing else { return }
         pending = Task {
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            // Allow the daemon to drain queued audio and confirm its final.
+            do { try await Task.sleep(for: finishTimeout) } catch { return }
             guard current(id) else { return }
             stop()
             notice = "Dictation timed out. Try again."
