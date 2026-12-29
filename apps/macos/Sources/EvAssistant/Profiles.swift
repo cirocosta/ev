@@ -29,7 +29,7 @@ struct AssistantList: View {
                             Label {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(entry.config.name).lineLimit(1)
-                                    if Self.duplicate(entry.config.name, in: entries, indexed: duplicates) {
+                                    if duplicates.contains(entry.config.name) {
                                         Text(String(entry.config.id.prefix(8))).font(.caption.monospaced()).opacity(0.7)
                                     }
                                 }
@@ -63,10 +63,8 @@ struct AssistantList: View {
         }
     }
 
-    /// Keep the simple scan for ordinary lists. At 500 entries the
-    /// measured filter update benefits from indexing the unfiltered names.
-    static func duplicateNames(_ entries: [CatalogEntry]) -> Set<String>? {
-        guard entries.count >= 500 else { return nil }
+    /// Filtering the list must not hide a name collision.
+    static func duplicateNames(_ entries: [CatalogEntry]) -> Set<String> {
         var seen = Set<String>()
         var duplicates: Set = ["Default", "ev"]
         for entry in entries {
@@ -76,12 +74,6 @@ struct AssistantList: View {
             }
         }
         return duplicates
-    }
-
-    static func duplicate(_ name: String, in entries: [CatalogEntry], indexed: Set<String>?) -> Bool {
-        indexed?
-            .contains(name) ??
-            (name == "Default" || name == "ev" || entries.lazy.filter { $0.config.name == name }.count > 1)
     }
 
     private func matches(_ name: String) -> Bool {
