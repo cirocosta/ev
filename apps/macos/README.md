@@ -85,11 +85,16 @@ open -n --env EV_ROOM_DEMO=1 --env "EV_STATE=${EV_STATE:-}" \
 1. Press Shift-Cmd-D. Check that words appear. Press Esc to discard
    them. Repeat and press Shift-Cmd-D again to keep them in the
    draft. Undo the insertion.
-2. Press Ctrl-Cmd-V. Switch apps while the assistant speaks. Use the
-   menu bar microphone to mute. Return to ev and check that the call
-   is still muted.
-3. End the call. Check that the menu bar microphone disappears and the
-   composer takes focus. Start another call without opening a menu.
+2. Press Ctrl-Cmd-V. Leave part of the call window visible and switch
+   apps. The waveform should keep moving while the assistant speaks.
+3. Minimize the window. The waveform stops drawing. Check the menu
+   bar for the active call, **Mute** and **End Live Voice**. Click
+   **Mute**. Restore the window. Both the menu and the window should
+   offer **Unmute**. The menu should say **Muted** even during speech.
+4. Minimize again. Click **End Live Voice** in the menu bar. The
+   microphone item should disappear. Restore the window. Check that
+   the composer is back and the call stays off. Start a second call
+   with Ctrl-Cmd-V.
 
 Only the voice controls use fixtures. The app still reads the server
 and Return still sends a real message. Release builds ignore
@@ -102,12 +107,16 @@ root to build and open the Release app.
 Use a test assistant with [Realtime enabled](../../docs/macos.md#talk-to-the-assistant).
 This sends microphone audio to the configured provider.
 
-Check the selected input, speaker output, mute, interruption and a
-second call. While muted, confirm the assistant hears no new words.
-Lock and unlock the Mac during a call. Check that capture stopped and
-stays off on return. Repeat for sleep and Quit. Use the macOS
-microphone indicator to check release. A replay cannot verify any of
-these device checks.
+Check the selected input, speaker output and interruption. Repeat
+steps 2 to 4 above. Watch the macOS microphone indicator separately
+from the ev menu item. While muted, confirm the assistant hears no
+new words, including after you restore the window. End the call
+from the menu bar. Check that macOS releases the microphone and
+that restoring the window leaves it off.
+
+Lock and unlock the Mac during a call. Check that capture stops and
+stays off on return. Repeat for sleep and Quit. A replay cannot
+verify these device checks.
 
 ## Source map
 
