@@ -9,6 +9,7 @@ use reqwest::{
     StatusCode,
     header::{HeaderValue, RETRY_AFTER},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -626,7 +627,30 @@ fn body(model: &str, effort: &str, typed: bool, request: &Request) -> Result<Val
         items(model, typed, &message, &mut images, &mut input)?;
     }
     body["input"] = Value::Array(input);
+    body["tools"] = serde_json::to_value(tools(request))?;
     Ok(body)
+}
+/// The tools of a request, borrowed, with their keys in the order of a
+/// `Value`: every call sends them, and a copy of each schema is many maps.
+fn tools(request: &Request) -> Vec<impl Serialize> {
+    #[derive(Serialize)]
+    struct Tool<'a> {
+        description: &'a str,
+        name: &'a str,
+        parameters: &'a Value,
+        strict: bool,
+        r#type: &'a str,
+    }
+    let tools = request.tools.iter();
+    tools
+        .map(|tool| Tool {
+            description: &tool.description,
+            name: &tool.name,
+            parameters: &tool.parameters,
+            strict: false,
+            r#type: "function",
+        })
+        .collect()
 }
 /// The zstd body a call sends for `json`, if it is worth compressing.
 pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
@@ -639,22 +663,9 @@ pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     // level 3, for 1.5% more bytes; a reused context saved nothing.
     zstd::bulk::compress(json, 1).map(Some).map_err(Error::Io)
 }
-/// The body without its input, which goes where `input` is null.
+/// The body without its input and its tools, which go where those are null.
 fn envelope(model: &str, effort: &str, typed: bool, request: &Request) -> Result<Value, Error> {
     let output_limit = request.output_limit()?;
-    let tools = request
-        .tools
-        .iter()
-        .map(|tool| {
-            json!({
-                "type": "function",
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-                "strict": false,
-            })
-        })
-        .collect();
     let key = if request.cache_key.is_empty() {
         &request.session
     } else {
@@ -674,8 +685,8 @@ fn envelope(model: &str, effort: &str, typed: bool, request: &Request) -> Result
         "stream": true,
         "parallel_tool_calls": true,
         "include": ["reasoning.encrypted_content"],
+        "tools": null,
     });
-    body["tools"] = Value::Array(tools);
     if typed && let Some(base) = request.reasoning_base {
         body["reasoning"] = json!({"effort":base,"summary":"auto"});
     } else if !effort.is_empty() && effort != "auto" {
@@ -834,6 +845,10 @@ fn encode(
         }
         serde_json::to_writer(&mut json, key)?;
         json.push(b':');
+        if key == "tools" {
+            serde_json::to_writer(&mut json, &tools(request))?;
+            continue;
+        }
         if key != "input" {
             serde_json::to_writer(&mut json, value)?;
             continue;
