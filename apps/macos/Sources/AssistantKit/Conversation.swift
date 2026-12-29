@@ -146,7 +146,7 @@ struct Journal {
     private(set) var live = false
     private var closed = false
     private var transcript = Transcript()
-    private var settings = ModelSelection(choice: ModelChoice(provider: "codex", model: ""), effort: "")
+    private var settings = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
     private var parser = GrowingMarkdown()
     private var reply: LiveReply?
     private var textChanged = false

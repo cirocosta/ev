@@ -170,6 +170,9 @@ package extension Daemon {
     /// A model name belongs to a connection. Send them together even when
     /// only the name changes. An effort pick leaves both fields alone.
     internal func configure(_ target: Target, from old: ModelSelection, to new: ModelSelection) async throws -> UInt64 {
+        guard !new.choice.provider.isEmpty, !new.choice.model.isEmpty else {
+            throw DaemonError.invalid("Choose a model and provider first.")
+        }
         let choice = old.choice == new.choice ? nil : new.choice
         let effort = old.effort == new.effort ? nil : new.effort
         let command = Command.changeSettings(

@@ -10,10 +10,6 @@ struct ModelPicker: View {
     @State private var failure: String?
     @State private var custom: ModelProvider?
 
-    private var active: ModelProvider? {
-        providers.first { $0.id == settings.choice.provider }
-    }
-
     private var canEdit: Bool {
         let controller = page.view?.controller ?? ""
         return book.writable && book.page === page &&
@@ -30,7 +26,6 @@ struct ModelPicker: View {
             } else {
                 picker(.model)
                 picker(.effort)
-                    .disabled(active?.catalog.efforts(for: settings.choice.model).isEmpty != false)
             }
             if let failure {
                 HStack {
@@ -81,7 +76,7 @@ struct ModelPicker: View {
 
 func effortName(_ effort: String) -> String {
     switch effort {
-    case "": "Default"
+    case "": "Unknown"
     case "xhigh": "Extra High"
     default: effort.capitalized
     }

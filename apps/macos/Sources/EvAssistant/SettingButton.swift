@@ -25,6 +25,11 @@ struct SettingButton: NSViewRepresentable {
         providers.first { $0.id == selection.choice.provider }
     }
 
+    private var availableEfforts: [String] {
+        let model = selection.choice.model
+        return model.isEmpty ? [] : active?.catalog.efforts(for: model) ?? []
+    }
+
     func makeNSView(context _: Context) -> NSPopUpButton {
         let button = NSPopUpButton(frame: .zero, pullsDown: false)
         button.setAccessibilityLabel(field.rawValue)
@@ -39,7 +44,7 @@ struct SettingButton: NSViewRepresentable {
     }
 
     func updateNSView(_ button: NSPopUpButton, context: Context) {
-        button.isEnabled = context.environment.isEnabled
+        button.isEnabled = context.environment.isEnabled && (field == .model || !availableEfforts.isEmpty)
         context.coordinator.update(button, from: self)
     }
 
@@ -75,16 +80,23 @@ struct SettingButton: NSViewRepresentable {
             while let parent = menu?.supermenu {
                 menu = parent
             }
-            guard let menu, menu === button?.menu, let action = item.representedObject as? Action else { return }
+            guard let button, button.isEnabled, let menu, menu === button.menu,
+                  let action = item.representedObject as? Action else { return }
             previous?.perform(action)
         }
     }
 
     private func models(in menu: NSMenu, target: Coordinator) {
         let choice = selection.choice
-        menu.heading(active?.title ?? choice.provider)
-        if active?.catalog.models.contains(choice.model) != true {
-            menu.addCurrent(choice.model.isEmpty ? "Default" : choice.model)
+        if choice.provider.isEmpty {
+            menu.heading(choice.model.isEmpty ? "Unknown provider" : "Unknown provider · \(choice.model)")
+        } else {
+            menu.heading(active?.title ?? choice.provider)
+        }
+        if choice.provider.isEmpty || choice.model.isEmpty {
+            menu.addCurrent("Unknown")
+        } else if active?.catalog.models.contains(choice.model) != true {
+            menu.addCurrent(choice.model)
         }
         if let active {
             addModels(active, to: menu, target: target)
@@ -119,7 +131,7 @@ struct SettingButton: NSViewRepresentable {
     }
 
     private func efforts(in menu: NSMenu, target: Coordinator) {
-        let values = active?.catalog.efforts(for: selection.choice.model) ?? []
+        let values = availableEfforts
         if !values.contains(selection.effort) {
             menu.addCurrent(effortName(selection.effort))
         }

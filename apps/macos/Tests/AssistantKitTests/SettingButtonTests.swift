@@ -85,3 +85,20 @@ import Testing
     try effort.choose(#require(choices.item(withTitle: "Max")))
     #expect(effort.actions == [.pick(ui.selection.choice, "max")])
 }
+
+@Test @MainActor func `a partial journal has no implied connection, model or effort`() throws {
+    let ui = try SettingsMenu()
+    ui.selection = ModelSelection(choice: ModelChoice(provider: "", model: "same"), effort: "")
+    let menu = try ui.update()
+    #expect(ui.button.titleOfSelectedItem == "Unknown")
+    #expect(menu.item(withTitle: "Work")?.submenu != nil)
+    #expect(menu.item(withTitle: "Second")?.submenu != nil)
+    ui.selection.choice = ModelChoice(provider: "work", model: "")
+    _ = try ui.update()
+    #expect(ui.button.titleOfSelectedItem == "Unknown")
+    let effort = try SettingsMenu()
+    effort.selection = ui.selection
+    _ = try effort.update(.effort)
+    #expect(effort.button.titleOfSelectedItem == "Unknown")
+    #expect(ui.actions.isEmpty && effort.actions.isEmpty)
+}

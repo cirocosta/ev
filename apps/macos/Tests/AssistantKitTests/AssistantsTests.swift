@@ -3,9 +3,9 @@ import EvKit
 import Foundation
 import Testing
 
-private func decodeChapter(extra: String) throws -> Chapter {
+private func decodeChapter(id: String = newID(), extra: String) throws -> Chapter {
     let source = """
-    {"id":"\(newID())","incarnation":"\(newID())","status":"idle","assistant":{"chapter":3\(extra)}}
+    {"id":"\(id)","incarnation":"\(newID())","status":"idle","assistant":{"chapter":3\(extra)}}
     """
     return try JSONDecoder().decode(Chapter.self, from: Data(source.utf8))
 }
@@ -80,8 +80,21 @@ private func checkModel(_ daemon: Daemon, chapter: Chapter, target: Target) asyn
         choice: ModelChoice(provider: provider.id, model: model),
         effort: provider.catalog.efforts(for: model).first ?? view.settings.effort,
     )
+    let stale = try decodeChapter(id: chapter.id, extra: "")
+    do {
+        let wrong = Target(domain: target.domain, chapter: stale)
+        _ = try await daemon.configure(wrong, from: view.settings, to: next)
+        Issue.record("changed the model on a different incarnation")
+    } catch DaemonError.refused(409, _, "session_incarnation_mismatch", _) {}
+    let other = Daemon(socket: daemon.socket)
+    try await other.claim(target)
+    do {
+        _ = try await daemon.configure(target, from: view.settings, to: next)
+        Issue.record("changed the model while another client had control")
+    } catch DaemonError.refused(409, "not_controller", _, _) {}
+    try await other.release(target)
     let seq = try await daemon.configure(target, from: view.settings, to: next)
-    #expect(seq > view.cursor)
+    #expect(seq == view.cursor + 1)
     let replay = try await daemon.follow(domain: target.domain, chapter: chapter).first { _ in true }
     guard case let .conversation(updated) = replay else {
         Issue.record("no updated settings")

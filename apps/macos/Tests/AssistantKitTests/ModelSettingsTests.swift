@@ -15,7 +15,7 @@ import Testing
     ].joined(separator: "\n"))
     let loaded = try journal.receive(lineage: sample.log, bytes: replay)
     let first = try #require(loaded)
-    #expect(first.settings.choice == ModelChoice(provider: "codex", model: "first"))
+    #expect(first.settings.choice == ModelChoice(provider: "", model: "first"))
     #expect(first.settings.effort == "high")
     let move = sample.line(#"{"seq":4,"type":"settings","settings":{"provider":"second","model":"new","effort":""}}"#)
     let changed = try journal.receive(lineage: sample.log, bytes: move)
@@ -83,6 +83,13 @@ import Testing
         _ = try await Daemon(http: changed).configure(target, from: old, to: new)
     }
     #expect(await changed.calls.isEmpty)
+    let empty = ScriptedHTTP(on: sample.domain)
+    var incomplete = old
+    incomplete.choice.provider = ""
+    await #expect(throws: DaemonError.self) {
+        _ = try await Daemon(http: empty).configure(target, from: old, to: incomplete)
+    }
+    #expect(await empty.calls.isEmpty)
 }
 
 /// Deliver settings events independently of the command response.
@@ -98,9 +105,12 @@ import Testing
         socket = directory.appending(path: "unused.sock").path
     }
 
-    func update(_ seq: Int, model: String) throws {
-        let row = #"{"seq":\#(seq),"type":"settings","settings":{"model":"\#(model)"}}"#
+    func emit(_ row: String) throws {
         try stream?(sample.log, sample.line(row))
+    }
+
+    func update(_ seq: Int, model: String) throws {
+        try emit(#"{"seq":\#(seq),"type":"settings","settings":{"provider":"codex","model":"\#(model)"}}"#)
     }
 
     func request(_ path: String, method: String, body: Data, consume: SocketHTTP.Consumer?) async throws -> Data {
@@ -135,6 +145,35 @@ import Testing
     try #require(page.view?.cursor == seq)
 }
 
+@Test @MainActor func `partial settings stay unknown and replay never writes a model`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let http = ModelHTTP(temp.directory)
+    let book = Notebook(daemon: Daemon(http: http))
+    await book.refresh()
+    let page = try #require(book.page)
+    let reading = Task { await page.read(from: book.daemon) }
+    defer { reading.cancel() }
+    try await waitForModel(page, through: 1)
+    let initial = try #require(page.view?.settings)
+    #expect(initial.choice == ModelChoice(provider: "", model: ""))
+    #expect(initial.effort.isEmpty)
+    try http.emit(#"{"seq":2,"type":"settings","settings":{"effort":"high"}}"#)
+    try await waitForModel(page, through: 2)
+    let partial = try #require(page.view?.settings)
+    #expect(partial.choice == initial.choice)
+    #expect(partial.effort == "high")
+    #expect(page.modelError == nil)
+    #expect(http.posts == 0)
+    #expect(throws: StreamEnd.closed) { try http.emit(#"{"type":"close","seq":3}"#) }
+    try await waitForModel(page, through: 3)
+    let next = ModelSelection(choice: ModelChoice(provider: "codex", model: "one"), effort: "low")
+    await page.changeModel(from: partial, to: next, in: book)
+    #expect(!book.writable)
+    #expect(page.view?.settings == partial)
+    #expect(http.posts == 0)
+}
+
 @Test @MainActor func `the journal wins when a second choice overtakes a receipt`() async throws {
     let temp = TemporaryOutbox()
     defer { withExtendedLifetime(temp) {} }
@@ -148,7 +187,7 @@ import Testing
     page.draft.text = "Still composing"
     let old = try #require(page.view?.settings)
     var next = old
-    next.choice.model = "one"
+    next.choice = ModelChoice(provider: "codex", model: "one")
     await page.changeModel(from: old, to: next, in: book)
     #expect(page.changingModel)
     #expect(page.view?.settings == old)
@@ -176,7 +215,7 @@ import Testing
     try await waitForModel(page, through: 1)
     let old = try #require(page.view?.settings)
     var next = old
-    next.choice.model = "new"
+    next.choice = ModelChoice(provider: "codex", model: "new")
     http.reply = .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "In use"))
     await page.changeModel(from: old, to: next, in: book)
     #expect(page.modelError == "In use")
