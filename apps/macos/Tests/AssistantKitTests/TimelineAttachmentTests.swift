@@ -40,7 +40,8 @@ import Testing
         let snapshot = Conversation(
             target: target, lineage: sample.log, cursor: UInt64(count), rows: rows,
             voiceKeys: [:].keys, endedRooms: [:].keys,
-            reply: nil, question: nil, cards: [], turn: nil, endedTurns: 0, activity: "",
+            reply: nil, question: nil, cards: [], turn: nil, endedTurns: 0,
+            settings: ModelSelection(choice: ModelChoice(provider: "codex", model: ""), effort: ""), activity: "",
             controller: "", planning: false, waiting: 0, children: [], reports: [:],
             goal: nil, checklist: nil, closed: false,
         )
