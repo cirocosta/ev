@@ -11,7 +11,7 @@ actor CatalogServer: LocalTransport {
     let second = SampleChapter()
     private var advanced = false
     private var replacement: SampleChapter?
-    private var revision = "1"
+    private var revision = 1
     private var malformed = false
     private var wrongTag = false
     private(set) var received: [String?] = []
@@ -21,7 +21,7 @@ actor CatalogServer: LocalTransport {
     }
 
     func rename() {
-        revision = "2"
+        revision += 1
     }
 
     func advance() {

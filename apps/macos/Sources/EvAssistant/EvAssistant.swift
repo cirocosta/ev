@@ -157,15 +157,22 @@ struct Home: View {
         HStack(spacing: 0) {
             // Create the outline only after the first open.
             if sidebar || openedSidebar {
-                AssistantSidebar(list: AssistantList(book: book, editor: $editor, filter: $filter), visible: sidebar)
-                    .frame(width: min(228, width * 0.38))
-                    .glassEffect(.regular, in: .rect(cornerRadius: 22))
-                    .padding(.leading, 8)
-                    .padding(.bottom, 8)
-                    .frame(width: sidebar ? nil : 0, alignment: .trailing)
-                    .opacity(sidebar ? 1 : 0)
-                    .accessibilityHidden(!sidebar)
-                    .allowsHitTesting(sidebar)
+                AssistantSidebar(
+                    list: AssistantList(
+                        book: book, editor: $editor, filter: $filter,
+                        named: sidebar ? book.catalog?.named : nil,
+                        selected: book.selection, loading: sidebar && book.loading,
+                    ),
+                    visible: sidebar,
+                )
+                .frame(width: min(228, width * 0.38))
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                .padding(.leading, 8)
+                .padding(.bottom, 8)
+                .frame(width: sidebar ? nil : 0, alignment: .trailing)
+                .opacity(sidebar ? 1 : 0)
+                .accessibilityHidden(!sidebar)
+                .allowsHitTesting(sidebar)
             }
             content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             if tasks, !narrow {

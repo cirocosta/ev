@@ -37,6 +37,11 @@ struct AssistantList: View {
     let book: Notebook
     @Binding var editor: ProfileEdit?
     @Binding var filter: String
+    // Keep the detached outline from observing catalog and selection
+    // changes. The parent supplies both again when it reopens.
+    let named: [CatalogEntry]?
+    let selected: AssistantID
+    let loading: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,14 +49,14 @@ struct AssistantList: View {
                 .padding(.horizontal, 13)
                 .padding(.top, 9)
                 .padding(.bottom, 6)
-            List(selection: Binding(get: { book.selection }, set: { book.select($0) })) {
+            List(selection: Binding(get: { selected }, set: { book.select($0) })) {
                 if !book.suspended {
                     if matches("ev Default") {
                         Label("Default", systemImage: "bubble.left")
                             .tag(AssistantID.primary)
                     }
                     Section("Assistants") {
-                        let entries = book.catalog?.named ?? []
+                        let entries = named ?? []
                         let duplicates = Self.duplicateNames(entries)
                         ForEach(
                             entries.filter { matches($0.config.name) },
@@ -82,14 +87,14 @@ struct AssistantList: View {
             .scrollContentBackground(.hidden)
             HStack {
                 Button("New Assistant", systemImage: "plus") { editor = .create }
-                    .disabled(book.catalog == nil || book.suspended)
+                    .disabled(named == nil || book.suspended)
                 Spacer()
                 Button("Refresh", systemImage: "arrow.clockwise") {
                     Task { await book.refresh() }
                 }
                 .labelStyle(.iconOnly)
                 .help("Refresh Assistants (⇧⌘R)")
-                .disabled(book.loading || book.suspended)
+                .disabled(loading || book.suspended)
             }.buttonStyle(.plain).padding(16)
         }
     }
