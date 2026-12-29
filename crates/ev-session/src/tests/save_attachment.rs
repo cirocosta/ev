@@ -14,7 +14,7 @@ pub(super) fn attached_input(session: &Session, bytes: &[u8]) -> (Input, String)
     (request, reference)
 }
 
-fn call(reference: &str, path: &str) -> ToolCall {
+pub(super) fn call(reference: &str, path: &str) -> ToolCall {
     ToolCall {
         id: "save-attachment".into(),
         name: "save_attachment".into(),
