@@ -1,8 +1,7 @@
 import EvKit
 import Foundation
 
-/// The window keeps only conversation rows. A successful turn or tool
-/// call needs no extra bubble. Delegations appear in the task inspector.
+/// One message block or one collapsed run of calls and public summaries.
 package final class ChatRow: Identifiable, Sendable {
     package struct Key: Hashable, Sendable {
         let message: String
@@ -14,13 +13,25 @@ package final class ChatRow: Identifiable, Sendable {
     package let item: FeedItem
     package let date: Date?
     package let block: MarkdownBlock?
+    package let run: ActivityRun?
     package var first: Bool {
         id.part == 0
     }
 
     package let last: Bool
 
+    init(index: Int, item: FeedItem, run: ActivityRun) {
+        self.index = index
+        id = Key(message: item.id, part: 0)
+        self.item = item
+        date = EvTime.parse(item.time)
+        self.run = run
+        block = nil
+        last = true
+    }
+
     private init(index: Int, item: FeedItem, date: Date?, blocks: [MarkdownBlock], part: Int) {
+        run = nil
         self.index = index
         id = Key(message: item.id, part: part)
         self.item = item
@@ -137,6 +148,7 @@ struct Journal {
     private var reply: LiveReply?
     private var textChanged = false
     private var firstChange: Int?
+    private var turnStart: UInt64?
     private var rows: [ChatRow] = []
     private var reports: [String: String] = [:]
     private var decoder = JSONDecoder()
@@ -204,12 +216,32 @@ struct Journal {
     private mutating func updateRows() {
         // Delivery and card answers can change an earlier item. Only
         // the prefix before the earliest change is stable.
-        guard let start = firstChange else { return }
+        guard var start = firstChange else { return }
+        // A new call can extend the previous run. An earlier paragraph
+        // can also become its preamble after reasoning was recorded.
+        if start < transcript.items.count, transcript.items[start].belongsToRun {
+            while start > 0, transcript.items[start - 1].belongsToRun {
+                start -= 1
+            }
+        }
         while let last = rows.last, last.index >= start {
             rows.removeLast()
         }
-        for index in start ..< transcript.items.count {
-            ChatRow.append(transcript.items[index], index: index, to: &rows)
+        var index = start
+        for block in transcript.blocks(from: start) {
+            switch block {
+            case let .item(item):
+                ChatRow.append(item, index: index, to: &rows)
+                index += 1
+            case let .work(_, run):
+                // A late preamble changes the first item. Keep the
+                // disclosure keyed to the first call or summary.
+                if let first = run.items.first(where: { !$0.isPreamble }) {
+                    let active = turnStart.map { first.seq >= $0 } ?? false
+                    rows.append(ChatRow(index: index, item: first, run: ActivityRun(run, live: active)))
+                }
+                index += run.items.count
+            }
         }
         firstChange = nil
     }
@@ -275,6 +307,7 @@ struct Journal {
             }
         }
         let changes = transcript.apply(event)
+        updateTurn(event)
         textChanged = textChanged || changes.contains(.text)
         // EvKit tracks membership and status. Read the extra text only
         // when that fold accepted this update, including an empty one
@@ -288,5 +321,23 @@ struct Journal {
             firstChange = min(firstChange ?? index, index)
         }
         return true
+    }
+
+    private mutating func updateTurn(_ event: Event) {
+        if case .turnStart = event.payload {
+            turnStart = event.seq
+        }
+        if let start = turnStart, transcript.runningTurn == nil || closed {
+            // Abandoned calls have no result to touch their rows.
+            for row in rows.reversed() {
+                if row.item.seq < start {
+                    break
+                }
+                if row.run?.unfinished == true {
+                    firstChange = min(firstChange ?? row.index, row.index)
+                }
+            }
+            turnStart = nil
+        }
     }
 }
