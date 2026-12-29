@@ -151,6 +151,33 @@ func `resizing keeps the line in view when the caret is offscreen`(atEnd: Bool) 
     }
 }
 
+@MainActor @Test func `the last draft line stays visible after paging away from the caret`() throws {
+    let ui = try DraftWindow(width: 780)
+    defer { ui.window.contentView = nil }
+    let paragraph = String(repeating: "A thought that wraps when opening a sidebar. ", count: 7)
+    let text = String(repeating: paragraph + "\n", count: 50) + "Final thought."
+    ui.type(text)
+    let editor = ui.editor
+    let selection = NSRange(location: text.utf16.count / 2, length: 0)
+    editor.setSelectedRange(selection)
+    editor.scrollRangeToVisible(selection)
+    ui.settle()
+
+    let end = NSRange(location: text.utf16.count, length: 0)
+    editor.scrollRangeToVisible(end)
+    ui.settle()
+    editor.scroll(NSPoint(x: 0, y: editor.bounds.height - editor.visibleRect.height))
+    ui.settle()
+    try #require(editor.firstRect(forCharacterRange: end, actualRange: nil).height >= 15)
+    for width: CGFloat in [544, 780, 416, 780] {
+        ui.window.setContentSize(NSSize(width: width, height: 480))
+        ui.settle()
+        #expect(editor.selectedRange() == selection)
+        #expect(abs(editor.bounds.maxY - editor.visibleRect.maxY) <= 1)
+        #expect(editor.firstRect(forCharacterRange: end, actualRange: nil).height >= 15)
+    }
+}
+
 @MainActor @Test func `a block of short lines stays put between long paragraphs`() throws {
     let ui = try DraftWindow(width: 416)
     defer { ui.window.contentView = nil }
