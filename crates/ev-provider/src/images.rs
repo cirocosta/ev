@@ -549,6 +549,9 @@ mod tests {
             // compaction shrinks the history, which shows the first again.
             request.messages.truncate(1);
             call(&request, &["0", "1", "2"]);
+            // another image at the same place never gets the old bytes.
+            Arc::make_mut(&mut request.messages[0]).attachments[1] = image(9);
+            call(&request, &["0", "9", "2"]);
         }
     }
 }
