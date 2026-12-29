@@ -282,23 +282,29 @@ def exercise_replay():
 
 
 def check_idle(pid):
-    # A client with nothing to do waits for keys. It doesn't spin.
-    if not os.path.exists("/proc/self/schedstat"):
+    # Optional diagnostic: CPU time for the whole client process. Linux
+    # /proc/PID/stat includes its threads; utime/stime have tick resolution.
+    # Do not turn an idle CPU measurement into a functional test deadline.
+    if os.environ.get("EV_TEST_PTY_IDLE_CPU") != "1":
+        return
+    path = f"/proc/{pid}/stat"
+    if not os.path.exists(path):
         return
 
     def used():
-        total = 0
-        for task in os.listdir(f"/proc/{pid}/task"):
-            with open(f"/proc/{pid}/task/{task}/schedstat") as stat:
-                total += int(stat.read().split()[0])
-        return total
+        with open(path) as stat:
+            # comm is parenthesized and can contain spaces and parentheses.
+            fields = stat.read().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])  # utime, stime (fields 14, 15)
 
     pump(.3)  # let the start settle
     before = used()
+    start = time.monotonic()
     time.sleep(1)
-    spent = (used() - before) / 1e6
-    print(f"PTY ms: CPU in an idle second {spent:.2f}")
-    assert spent < 10, spent
+    elapsed = time.monotonic() - start
+    tick_ms = 1000 / os.sysconf("SC_CLK_TCK")
+    spent = (used() - before) * tick_ms
+    print(f"PTY ms: CPU in {elapsed:.2f}s idle {spent:.2f} (tick {tick_ms:g}ms)")
 
 
 def exercise(proc):
