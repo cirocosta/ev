@@ -132,6 +132,8 @@ The server uses its own dictation settings and Codex subscription.
    each `{"type":"preview","text":"..."}`.
 4. Stop capture, send the last samples, then send the text message
    `finish`. Insert only the `text` from a `final` message.
+5. Close the socket after reading `final` or `error`. The server gives
+   the client one second to close before it starts the close handshake.
 
 Close the connection to cancel. On `{"type":"error","error":"..."}`
 or a disconnect before `final`, discard the preview. The server never
