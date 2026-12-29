@@ -198,4 +198,22 @@ final class VoiceInput: @unchecked Sendable {
         level.hear(buffer)
         consume(UnsafeBufferPointer(start: pcm, count: Int(output.frameLength)))
     }
+
+    /// Only a finished dictation should flush the converter. A Live Voice
+    /// mute discards its tail so it cannot surface after unmuting.
+    func drain(consume: (UnsafeBufferPointer<Int16>) -> Void) throws {
+        while true {
+            guard let output = scratch.buffer(holding: 1024) else { throw SoundFailure.conversion }
+            var error: NSError?
+            let status = converter.convert(to: output, error: &error) { _, result in
+                result.pointee = .endOfStream
+                return nil
+            }
+            guard status != .error, error == nil, let pcm = output.int16ChannelData?[0] else {
+                throw SoundFailure.conversion
+            }
+            guard output.frameLength > 0 else { return }
+            consume(UnsafeBufferPointer(start: pcm, count: Int(output.frameLength)))
+        }
+    }
 }
