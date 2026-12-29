@@ -1490,6 +1490,41 @@ fn fork_copies_large_attachment() {
     assert_eq!(fork.blob(&reference).unwrap(), bytes);
 }
 
+/// A source may fill its log to the limit, where a fork's own records no
+/// longer fit. The fork is refused whole: no target, no attachment, no stage.
+#[test]
+fn a_fork_past_the_log_limit_publishes_nothing() {
+    let fixture = Fixture::new();
+    let (source, small, reference) = attachment_source(&fixture);
+    let id = source.id();
+    let text = |length: usize| json!({"role":"assistant","text":"x".repeat(length)});
+    let limit = usize::try_from(crate::journal::MAX_LOG_BYTES).unwrap();
+    let size = || fs::metadata(fixture.manager.path(&id)).unwrap().len();
+    let free = || limit - usize::try_from(size()).unwrap();
+    while free() > (5 << 20) {
+        record(&source, "message", "message", text(4 << 20));
+    }
+    record(&source, "message", "message", text(free() - 400));
+    assert!(free() < 400, "{}", free());
+    let boundary = lock(&source.inner).state.last_seq;
+    let log = fs::read(fixture.manager.path(&id)).unwrap();
+    let target = new_id();
+    let error = fixture.manager.fork(&id, &target, boundary).err().unwrap();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("size limit"), "{error}");
+    assert!(!fixture.manager.path(&target).exists());
+    let directory = &fixture.manager.config.directory;
+    assert!(!directory.join(format!("{target}.blobs")).exists());
+    assert_no_fork_stages(&fixture.manager);
+    let unchanged = fs::read(fixture.manager.path(&id)).unwrap() == log;
+    assert!(unchanged);
+
+    // the same target still works from a message that leaves room.
+    let fork = fixture.manager.fork(&id, &target, small).unwrap();
+    assert_eq!(fork.blob(&reference).unwrap(), b"attachment");
+    assert_no_fork_stages(&fixture.manager);
+}
+
 #[test]
 fn fork_syncs_attachment_directory_once_and_retries_after_sync_failure() {
     let fixture = Fixture::new();
