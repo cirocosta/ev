@@ -720,6 +720,81 @@ fn wrong_accepted_input_text_and_later_unrelated_terminal_work_never_free_capaci
     assert!(status.notes[0].contains("differs from immutable task"));
 }
 
+/// Admission releases slots on the same proof as status: whatever leaves a
+/// task's end unproven keeps its slot, so a full tree refuses the next child.
+#[test]
+fn an_admission_frees_a_slot_only_on_proof_that_its_task_ended() {
+    type Prepare = fn(&Fixture, &PeerAddress);
+    fn child(fixture: &Fixture) -> Arc<Session> {
+        fixture.child(&fixture.far, &fixture.root, "near", "held")
+    }
+    let cases: [(&str, bool, Prepare); 8] = [
+        ("running", false, |fixture, _| {
+            accepted(&child(fixture), "frozen task");
+        }),
+        ("ended", true, |fixture, _| {
+            let child = child(fixture);
+            finish(&child, &accepted(&child, "frozen task"), "done", "answer");
+        }),
+        ("another task", false, |fixture, _| {
+            let child = child(fixture);
+            finish(&child, &accepted(&child, "other task"), "done", "answer");
+        }),
+        ("no child", false, |_, _| {}),
+        ("never started", true, |fixture, address| {
+            update(&fixture.root, address, ev_protocol::TURN_FAILED);
+        }),
+        ("lost, then failed", false, |fixture, address| {
+            update(&fixture.root, address, "unreachable");
+            update(&fixture.root, address, ev_protocol::TURN_FAILED);
+        }),
+        ("ended, now offline", false, |fixture, _| {
+            let child = child(fixture);
+            finish(&child, &accepted(&child, "frozen task"), "done", "answer");
+            lock(&fixture.machines.offline).insert("far".into());
+        }),
+        ("ended, not found", false, |fixture, _| {
+            let child = child(fixture);
+            finish(&child, &accepted(&child, "frozen task"), "done", "answer");
+            let missing = &fixture.machines.task_not_found;
+            missing.store(true, Ordering::Release);
+        }),
+    ];
+    for (case, freed, prepare) in cases {
+        let fixture = Fixture::new();
+        let root = &fixture.root;
+        let held = intent(root, "held", "far", Some(1), true);
+        root.reserve_subagent_intent(held.clone(), "held", &cancel())
+            .unwrap()
+            .unwrap();
+        prepare(&fixture, &held);
+        let next = intent(root, "next", "", None, true);
+        let before = root.events();
+        let stopped = root.reserve_subagent_intent(next.clone(), "next", &AtomicBool::new(true));
+        assert!(stopped.is_err(), "{case}");
+        assert_eq!(root.events(), before, "{case}: a cancelled admission wrote");
+        let slot = root
+            .reserve_subagent_intent(next.clone(), "next", &cancel())
+            .unwrap()
+            .unwrap();
+        let budget = root.subagent_budget_snapshot().unwrap();
+        let decisions =
+            [&held, &next].map(|child| budget.reservations[&child.session].decision.clone());
+        let expected = if freed {
+            ["released", "admitted"]
+        } else {
+            ["admitted", "refused"]
+        };
+        assert_eq!(slot.decision, expected[1], "{case}");
+        assert_eq!(decisions, expected, "{case}");
+        assert_eq!((budget.active(), budget.limit), (1, 1), "{case}");
+        // a status finds nothing more to release.
+        let status = root.reconciled_subagent_budget(&cancel()).unwrap();
+        assert_eq!((status.active, status.limit), (1, 1), "{case}");
+        assert_eq!(root.subagent_budget_snapshot().unwrap(), budget, "{case}");
+    }
+}
+
 /// A child whose slot was admitted and then released, as the journal has it.
 fn finished_child(session: &Session, call: &str) -> PeerAddress {
     let child = intent(session, call, "", None, true);
