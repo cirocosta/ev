@@ -129,6 +129,8 @@ final class MessageScroll: NSScrollView {
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
     private var source: Timeline?
     private var pinned = true
+    private var measuredBounds = NSRect.zero
+    private var measuredHeight: CGFloat = 0
     private typealias Anchor = (row: Int, offset: CGFloat)
     private var width: CGFloat = 0
     private var updating = false
@@ -327,7 +329,15 @@ final class MessageScroll: NSScrollView {
         guard !updating, let anchor = top() else { return }
         updating = true
         defer { updating = false }
+        // Keyboard and accessibility scrolling can move the clip without
+        // a live scroll. Resizing the window or composer moves it too.
+        let bounds = contentView.bounds
+        let scrolled = bounds.size == measuredBounds.size && table.frame.height == measuredHeight
+            && abs(bounds.minY - measuredBounds.minY) > 0.5
         measure(around: anchor, bounce: stretch)
+        if scrolled {
+            updateFollowing()
+        }
     }
 
     private func measurementKey(in hostWindow: NSWindow?) -> Measurement {
@@ -384,14 +394,7 @@ final class MessageScroll: NSScrollView {
             }
         }
         prepared = prepared.filter { (first ... last).contains($0.key) }
-        let rect = table.rect(ofRow: row)
-        let bottom = max(0, table.frame.height - viewport.height)
-        let position = anchor == nil ? max(0, rect.maxY - viewport.height) : min(bottom, max(0, rect.minY + offset))
-        let y = position + bounce
-        if abs(y - contentView.bounds.minY) > 0.5 {
-            contentView.scroll(to: CGPoint(x: 0, y: y))
-            reflectScrolledClipView(contentView)
-        }
+        restore(anchor, row: row, offset: offset, bounce: bounce)
         if settle, hostWindow != nil {
             if !changes.isEmpty {
                 attachVisibleRows()
@@ -401,6 +404,20 @@ final class MessageScroll: NSScrollView {
                 measure(around: anchor, bounce: bounce, settle: false)
             }
         }
+    }
+
+    private func restore(_ anchor: Anchor?, row: Int, offset: CGFloat, bounce: CGFloat) {
+        let rect = table.rect(ofRow: row)
+        let height = contentView.bounds.height
+        let bottom = max(0, table.frame.height - height)
+        let position = anchor == nil ? max(0, rect.maxY - height) : min(bottom, max(0, rect.minY + offset))
+        let y = position + bounce
+        if abs(y - contentView.bounds.minY) > 0.5 {
+            contentView.scroll(to: CGPoint(x: 0, y: y))
+            reflectScrolledClipView(contentView)
+        }
+        measuredBounds = contentView.bounds
+        measuredHeight = table.frame.height
     }
 
     /// Only settle prepared hosts inside the actual viewport. AppKit

@@ -18,6 +18,56 @@ private extension Reader {
         table.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
     }
+
+    func wrappingMessages(in window: NSWindow) throws {
+        let lines = (0 ..< 52).map { n in
+            "Row \(n). " + String(repeating: "A sentence with words that wrap. ", count: 6)
+        }.joined(separator: #"\n\n"#)
+        let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+        try append([sample.start, message, sample.live].joined(separator: "\n"))
+        settle(in: window)
+        try #require(following)
+        try #require(abs(scroll.contentView.bounds.maxY - table.frame.height) <= 0.5)
+    }
+}
+
+@MainActor @Test func `scrolling to a row without a wheel event stops following new messages`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    try reader.wrappingMessages(in: window)
+    let clip = reader.scroll.contentView
+    reader.table.scrollRowToVisible(0)
+    try #require(clip.bounds.minY <= 0.5)
+    reader.scroll.needsLayout = true
+    reader.settle(in: window)
+    #expect(!reader.following)
+    #expect(clip.bounds.minY <= 0.5)
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"A new answer."}}"#)
+    reader.settle(in: window)
+    #expect(clip.bounds.minY <= 0.5)
+    #expect(!reader.following)
+
+    reader.table.scrollRowToVisible(reader.table.numberOfRows - 1)
+    reader.settle(in: window)
+    #expect(reader.following)
+    #expect(abs(clip.bounds.maxY - reader.table.frame.height) <= 0.5)
+}
+
+@MainActor @Test func `resizing the viewport keeps a reader at the end pinned`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    try reader.wrappingMessages(in: window)
+    for size in [
+        NSSize(width: 900, height: 310), NSSize(width: 900, height: 440),
+        NSSize(width: 510, height: 330), NSSize(width: 730, height: 310),
+    ] {
+        window.setContentSize(size)
+        reader.settle(in: window)
+        #expect(reader.following)
+        #expect(abs(reader.scroll.contentView.bounds.maxY - reader.table.frame.height) <= 0.5)
+    }
 }
 
 @MainActor @Test func `wide resizing preserves the measured row and anchor across the content cap`() throws {
