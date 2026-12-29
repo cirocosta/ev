@@ -27,7 +27,8 @@ import Testing
         window.contentView = scroll
     }
 
-    func replace(_ text: String, count: Int = 1, id: String) {
+    @discardableResult
+    func replace(_ text: String, count: Int = 1, id: String) -> Timeline {
         var rows: [ChatRow] = []
         for index in 0 ..< count {
             ChatRow.append(
@@ -43,9 +44,11 @@ import Testing
             controller: "", planning: false, waiting: 0, children: [], reports: [:],
             goal: nil, checklist: nil, closed: false,
         )
-        scroll.apply(Timeline(
+        let timeline = Timeline(
             view: snapshot, book: book, page: page, selection: .constant(nil), following: .constant(false),
-        ))
+        )
+        scroll.apply(timeline)
+        return timeline
     }
 
     func settle() {
@@ -145,15 +148,19 @@ private extension AttachmentReader {
 
     func evict(_ host: NSView, showing row: Int) async throws {
         show(row)
-        // AppKit removes offscreen views on a later run loop pass.
-        for _ in 0 ..< 100 {
-            if host.window == nil {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(host.window == nil)
+        try await waitForEviction(of: host)
     }
+}
+
+@MainActor func waitForEviction(of host: NSView) async throws {
+    // AppKit removes offscreen views on a later run loop pass.
+    for _ in 0 ..< 100 {
+        if host.window == nil {
+            return
+        }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(host.window == nil)
 }
 
 @MainActor @Test func `a short reversal brings back the same text view`() async throws {
@@ -242,9 +249,17 @@ func `a returning view with controls or a large list starts fresh`(_ text: Strin
     let visible = try reader.visible(15)
     let field = try #require(selectableText(visible, containing: "select"))
     let check = try field.select("paragraph")
-    try await reader.evict(reader.visible(10), showing: 13)
+    let first = try reader.visible(10)
+    try await reader.evict(first, showing: 13)
     reader.show(10)
+    let back = try reader.visible(10)
+    let reused = back === first
+    try #require(reused)
     try check()
+    let returned = try #require(selectableText(back, containing: "select"))
+    let checkReturned = try returned.select("paragraph")
+    reader.settle()
+    try checkReturned()
 }
 
 @MainActor @Test func `leaving a window discards offscreen text views`() async throws {
@@ -263,4 +278,30 @@ func `a returning view with controls or a large list starts fresh`(_ text: Strin
     let reused = next === first
     #expect(!reused)
     reader.check(10, host: next)
+}
+
+@MainActor @Test func `recent rows release the oldest view once twelve are held`() throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    let source = reader.replace("Saved prose.", count: 32, id: "row")
+    var recent = RecentRows()
+    recent.trim(to: 12 ... 22)
+    weak var first: NSView?
+    autoreleasepool {
+        let cell = NSView()
+        recent.keep(cell, row: 0, in: source)
+        first = cell
+    }
+    for row in 1 ... 11 {
+        recent.keep(NSView(), row: row, in: source)
+    }
+    try #require(first != nil)
+    recent.keep(NSView(), row: 12, in: source)
+    #expect(first == nil)
+    for row in 1 ... 12 {
+        let firstTake = recent.take(row, in: source)
+        let secondTake = recent.take(row, in: source)
+        #expect(firstTake != nil)
+        #expect(secondTake == nil)
+    }
 }

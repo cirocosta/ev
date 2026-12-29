@@ -220,4 +220,41 @@ import Testing
         try reader.append(#"{"seq":5,"type":"message","message":{\#(tool)}}"#)
         #expect(reader.table.numberOfRows == 6)
     }
+
+    @Test func `a disclosure above offscreen text keeps the right paragraph on return`() async throws {
+        let reader = try Reader()
+        let scroll = reader.scroll
+        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        window.contentView = scroll
+        let rows = (3 ... 40).map { n in
+            #"{"seq":\#(n),"type":"message","message":{"role":"assistant","text":"Line \#(n)."}}"#
+        }
+        try reader.append(([reader.sample.start, group(2)] + rows + [reader.sample.live]).joined(separator: "\n"))
+        let table = reader.table
+        let clip = scroll.contentView
+        func show(_ row: Int) {
+            clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: row).minY))
+            scroll.reflectScrolledClipView(clip)
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+            window.displayIfNeeded()
+        }
+        show(10)
+        let cell = try #require(table.view(atColumn: 0, row: 10, makeIfNecessary: false))
+        try #require(selectableText(cell)?.stringValue == "Line 12.")
+        show(13)
+        try await waitForEviction(of: cell)
+        let y = clip.bounds.minY - table.rect(ofRow: 13).minY
+        let initial = table.numberOfRows
+        scroll.toggle(key(2))
+        window.displayIfNeeded()
+        let delta = table.numberOfRows - initial
+        try #require(delta > 0)
+        #expect(abs(clip.bounds.minY - table.rect(ofRow: 13 + delta).minY - y) <= 0.5)
+        show(10)
+        let prior = try #require(table.view(atColumn: 0, row: 10, makeIfNecessary: true))
+        #expect(selectableText(prior)?.stringValue == "Line \(12 - delta).")
+        let moved = try #require(table.view(atColumn: 0, row: 10 + delta, makeIfNecessary: true))
+        #expect(selectableText(moved)?.stringValue == "Line 12.")
+    }
 }
