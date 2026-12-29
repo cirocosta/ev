@@ -13,31 +13,6 @@ struct Timeline: NSViewRepresentable {
     var outline = ActivityOutline()
     var disclose: (ChatRow.Key, String?) -> Void = { _, _ in }
 
-    private var parts: Int {
-        outline.position(view.parts)
-    }
-
-    var start: Int {
-        page.chapter.previous == nil ? 0 : 1
-    }
-
-    var work: Bool {
-        view.turn != nil && view.question == nil
-    }
-
-    var extra: Bool {
-        view.parts == 0 && captions.isEmpty && view.turn == nil || work
-    }
-
-    var count: Int {
-        start + parts + captions.count + (extra ? 1 : 0)
-    }
-
-    func caption(at row: Int) -> VoiceCaption? {
-        let offset = row - start - parts
-        return captions.indices.contains(offset) ? captions[offset] : nil
-    }
-
     func sizeThatFits(_ proposal: ProposedViewSize, nsView _: MessageScroll, context _: Context) -> CGSize? {
         guard let width = proposal.width, let height = proposal.height,
               width.isFinite, height.isFinite else { return nil }
