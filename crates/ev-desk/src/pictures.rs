@@ -524,6 +524,17 @@ impl Pictures {
         layouts.entries.get(&key)?.1.as_ref().ok().map(Arc::clone)
     }
 
+    // An assertion after the fixture observed readiness must distinguish
+    // a busy cache from an absent scene. Never use this in frame callbacks.
+    #[cfg(any(test, feature = "perf"))]
+    pub(crate) fn fixture_ready_layout(&self, key: ImageKey) -> Option<Arc<Diagram>> {
+        let layouts = self
+            .layouts
+            .try_lock_for(Duration::from_secs(1))
+            .expect("fixture diagram cache remained busy");
+        layouts.entries.get(&key)?.1.as_ref().ok().map(Arc::clone)
+    }
+
     pub(crate) fn attach_expanded(&self, observer: &Arc<crate::diagram::observe::Observer>) {
         *self.expanded.lock() = Arc::downgrade(observer);
     }
