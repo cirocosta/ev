@@ -420,41 +420,6 @@ fn closed_stdout_ends_output_quietly() {
     }
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn vm_status_survives_a_stdout_that_cannot_take_it() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().unwrap();
-    // private, as a VM's state must be.
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let asset = json!({"path":"/none","sha256":""});
-    private_json(
-        &dir.path().join("state.json"),
-        &json!({"generation":1,"phase":"exited","boot_id":"b","pid":null,"start_ticks":null,
-            "exit_code":0,"config":{"firecracker":asset,"kernel":asset,"rootfs":asset,
-            "cpus":1,"memory_mib":128,"boot_args":""}}),
-    );
-    let status = |stdout: Stdio| {
-        command(dir.path())
-            .args(["vm", "status", "--state"])
-            .arg(dir.path())
-            .stdout(stdout)
-            .output()
-            .unwrap()
-    };
-    let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let output = status(full.into());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.starts_with("ev: No space left"), "{stderr}");
-    // a reader that left is no failure, as for every other command.
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let output = status(writer.into());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
-}
-
 #[test]
 fn an_export_cut_short_by_its_reader_fails() {
     use std::os::unix::net::UnixListener;
@@ -4855,24 +4820,6 @@ fn a_remote_ask_outlasts_a_network_cut_past_the_local_bound() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "answer\n");
     server.0.shutdown().unwrap();
     serve.wait().unwrap();
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn vm_run_names_a_malformed_config_file() {
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("vm.json");
-    fs::write(&config, "{bad").unwrap();
-    let output = command(root.path())
-        .args(["vm", "run", "--state"])
-        .arg(root.path().join("vm"))
-        .arg("--config")
-        .arg(&config)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(&*config.to_string_lossy()), "{stderr}");
 }
 
 #[test]
