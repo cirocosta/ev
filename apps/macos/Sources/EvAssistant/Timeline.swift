@@ -448,8 +448,8 @@ extension MessageScroll {
                 table.noteHeightOfRows(withIndexesChanged: changes)
             }
         }
-        prepared = prepared.filter { (first ... last).contains($0.key) }
         recent.trim(to: first ... last)
+        prepared = prepared.filter { (first ... last).contains($0.key) }
         restore(anchor, row: row, offset: offset, bounce: bounce)
         if settle, hostWindow != nil {
             if !changes.isEmpty {

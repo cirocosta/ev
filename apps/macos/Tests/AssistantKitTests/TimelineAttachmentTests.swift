@@ -246,3 +246,21 @@ func `a returning view with controls or a large list starts fresh`(_ text: Strin
     reader.show(10)
     try check()
 }
+
+@MainActor @Test func `leaving a window discards offscreen text views`() async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    reader.replace("A paragraph in the first window.", count: 48, id: "row")
+    reader.settle()
+    reader.show(10)
+    let first = try reader.visible(10)
+    try await reader.evict(first, showing: 13)
+    reader.window.contentView = nil
+    reader.window.contentView = reader.scroll
+    reader.settle()
+    reader.show(10)
+    let next = try reader.visible(10)
+    let reused = next === first
+    #expect(!reused)
+    reader.check(10, host: next)
+}
