@@ -17,12 +17,31 @@ struct ModelPicker: View {
             (controller.isEmpty || controller == book.daemon.client)
     }
 
+    private var hint: String? {
+        if book.newer != nil {
+            return "Show the latest chapter to change settings."
+        }
+        if page.view?.closed == true {
+            return "Continue in a new chapter to change settings."
+        }
+        if !book.writable {
+            return "Waiting for the assistant to reconnect."
+        }
+        if page.view?.turn != nil, canEdit {
+            return "Changes apply to the next turn."
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             if let custom {
                 CustomModel(
                     provider: custom, settings: settings, canEdit: canEdit && !page.changingModel,
-                    cancel: { self.custom = nil }, use: select,
+                    cancel: {
+                        page.dismissModelError()
+                        self.custom = nil
+                    }, use: select,
                 )
             } else {
                 picker(.model)
@@ -36,11 +55,12 @@ struct ModelPicker: View {
                 }
             } else if let error = page.modelError {
                 Text(error).font(.callout).textSelection(.enabled)
-            } else if page.view?.turn != nil, canEdit {
-                Text("Changes apply to the next turn.").font(.callout).foregroundStyle(.secondary)
+            } else if let hint {
+                Text(hint).font(.callout).foregroundStyle(.secondary)
             }
         }
         .task(id: attempt) { await load() }
+        .onDisappear { page.dismissModelError() }
     }
 
     private func picker(_ field: SettingField) -> some View {
@@ -111,7 +131,7 @@ private struct CustomModel: View {
     var body: some View {
         Text("\(provider.title) model ID").font(.headline)
         TextField("claude-fable-5-2", text: $name)
-            .accessibilityLabel("Claude model ID")
+            .accessibilityLabel("\(provider.title) model ID")
             .focused($focused)
             .onAppear { focused = true }
             .onSubmit(submit)

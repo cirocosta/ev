@@ -144,11 +144,11 @@ struct AssistantDetails: View {
                 }
                 Button("Edit Instructions…") { editor = .instructions(profile) }
             }
-            if let page = book.page, let view = page.view {
+            if let page = book.page, let settings = page.displayedModel {
                 Divider()
-                ModelPicker(book: book, page: page, settings: view.settings)
+                ModelPicker(book: book, page: page, settings: settings)
                     .id(page.id)
-                if !view.controller.isEmpty {
+                if let view = page.view, !view.controller.isEmpty {
                     if view.controller == book.daemon.client {
                         Button("Release Control") {
                             dismiss()
@@ -175,6 +175,9 @@ struct AssistantDetails: View {
                         if let turns = page.view?.endedTurns {
                             Text("·")
                             Text(turns == 1 ? "1 turn" : "\(turns) turns")
+                        }
+                        if page.changingModel {
+                            ProgressView().controlSize(.mini).accessibilityLabel("Updating model and effort")
                         }
                     }
                     Spacer()

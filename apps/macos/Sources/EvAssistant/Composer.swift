@@ -44,7 +44,7 @@ struct Composer: View {
     }
 
     private var canSend: Bool {
-        writable && !voice.busy && page.view?.question == nil && draft.pending == nil
+        writable && !page.changingModel && !voice.busy && page.view?.question == nil && draft.pending == nil
             && !draft.busy && !draft.uploading && draft.hasContent
     }
 

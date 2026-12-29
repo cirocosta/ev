@@ -220,6 +220,9 @@ import Testing
     await page.changeModel(from: old, to: next, in: book)
     #expect(page.modelError == "In use")
     #expect(page.view?.settings == old)
+    page.dismissModelError()
+    #expect(page.modelError == nil)
+    #expect(page.displayedModel == old)
     #expect(http.posts == 1)
     http.reply = .failure(.unavailable("Lost reply"))
     await page.changeModel(from: old, to: next, in: book)
@@ -229,5 +232,6 @@ import Testing
     try await waitForModel(page, through: 2)
     #expect(page.modelError == nil)
     #expect(page.view?.settings == next)
+    #expect(page.displayedModel == next)
     #expect(http.posts == 2)
 }
