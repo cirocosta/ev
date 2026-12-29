@@ -46,6 +46,40 @@ import Testing
         #expect(abs(table.frame.height - scroll.contentView.bounds.maxY) <= 0.5)
     }
 
+    @Test func `status changes keep the row when the text wraps or moves`() throws {
+        let reader = try Reader()
+        let scroll = reader.scroll
+        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        window.contentView = scroll
+        let turn = #"{"seq":2,"type":"turn.start","turn_start":{"id":"a"}}"#
+        let lines = String(repeating: #"One short paragraph.\n\n"#, count: 30)
+        let text = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"\#(lines)"}}"#
+        let status = #"{"type":"status","status":{"activity":"Waiting"}}"#
+        try reader.append([reader.sample.start, turn, reader.sample.live, text, status].joined(separator: "\n"))
+        window.displayIfNeeded()
+        let table = reader.table
+        let row = table.numberOfRows - 1
+        let first = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: false))
+        let height = table.rect(ofRow: row).height
+        let long = String(repeating: "Reading the latest updates. ", count: 6)
+        try reader.append(#"{"type":"status","status":{"activity":"\#(long)"}}"#)
+        window.displayIfNeeded()
+        #expect(table.rect(ofRow: row).height > height)
+        #expect(reader.cell(row) == ObjectIdentifier(first))
+        #expect(abs(table.frame.height - scroll.contentView.bounds.maxY) <= 0.5)
+
+        let offset = "One short paragraph.\n\n".utf8.count * 30
+        let more = #"{"type":"text","text":{"turn":"a","offset":\#(offset),"delta":"Next."}}"#
+        try reader.append([more, status].joined(separator: "\n"))
+        window.displayIfNeeded()
+        try #require(table.numberOfRows == row + 2)
+        #expect(reader.cell(row + 1) == ObjectIdentifier(first))
+        #expect(table.rect(ofRow: row + 1).height == height)
+        #expect(abs(table.frame.height - scroll.contentView.bounds.maxY) <= 0.5)
+        #expect(reader.following)
+    }
+
     @Test func `streaming below open calls keeps the reader on the same line`() throws {
         let reader = try Reader()
         let scroll = reader.scroll
