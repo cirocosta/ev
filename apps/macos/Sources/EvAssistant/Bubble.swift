@@ -29,12 +29,12 @@ extension View {
             .speaker(mine ? "You" : "Assistant", first: first)
     }
 
-    func reply(first: Bool, last: Bool) -> some View {
+    func reply(first: Bool, last: Bool, workspace: Workspace?, key: WorkspaceKey) -> some View {
         bubble(mine: false, first: first, last: last)
             .environment(\.openURL, OpenURLAction { url in
                 switch url.scheme?.lowercased() {
                 case "https", "http": .systemAction
-                default: .discarded
+                default: workspace?.open(url, for: key) == true ? .handled : .discarded
                 }
             })
     }
@@ -51,7 +51,8 @@ extension View {
 struct Bubble: View {
     let row: ChatRow
     let daemon: Daemon
-    let target: Target
+    let key: WorkspaceKey
+    var workspace: Workspace?
     let review: (AsyncQuestionItem) -> Void
 
     var body: some View {
@@ -64,20 +65,23 @@ struct Bubble: View {
                     Text(text)
                 }
             }
-            .reply(first: row.first, last: row.last)
+            .reply(first: row.first, last: row.last, workspace: workspace, key: key)
             .contextMenu { CopyText(text: text) }
         case let .user(line):
             VStack(alignment: .trailing, spacing: 8) {
                 ForEach(line.input.attachments.indices, id: \.self) { i in
                     let attachment = line.input.attachments[i]
-                    Photo(attachment: attachment, target: target, daemon: daemon)
+                    Photo(attachment: attachment, target: key.target, daemon: daemon)
                         .id(attachment.ref)
                 }
                 if line.input.from == "voice", !line.input.text.isEmpty {
                     SpokenBubble(text: line.input.text, mine: true)
                 } else if !line.input.text.isEmpty {
-                    Text(line.input.text)
+                    userText(line.input.text)
                         .bubble(mine: true)
+                        .environment(\.openURL, OpenURLAction { url in
+                            workspace?.open(url, for: key) == true ? .handled : .discarded
+                        })
                         .contextMenu { CopyText(text: line.input.text) }
                 }
                 switch line.state {
@@ -89,6 +93,23 @@ struct Bubble: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .trailing)
         case let .turnEnd(summary):
+            if summary.editedFiles > 0 {
+                let count = summary.editedFiles
+                Button {
+                    workspace?.review(key)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.branch")
+                        Text(count == 1 ? "1 file edited" : "\(count) files edited")
+                        Text("· Review Changes")
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }
+                    .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.leading, 7).frame(minHeight: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Review all recorded edits in this chapter")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if summary.end.status != "done" {
                 Label(
                     summary.end.error.isEmpty ? summary.end.status.capitalized : summary.end.error,
@@ -117,6 +138,13 @@ struct Bubble: View {
             Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         case .tool, .thinking: EmptyView()
         }
+    }
+
+    private func userText(_ text: String) -> Text {
+        guard text.utf8.count <= 32 * 1024, text.contains(":") || text.contains("#") else {
+            return Text(verbatim: text)
+        }
+        return Text(SourceLinks.adding(to: AttributedString(text)))
     }
 }
 
@@ -345,7 +373,8 @@ struct Prose: View {
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible,
         )
-        let text = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        let text = SourceLinks.adding(to: parsed)
         // Don't let every prefix of a streaming reply evict saved messages.
         if !streaming {
             Self.cache.setObject(Parsed(text), forKey: key, cost: source.utf8.count)

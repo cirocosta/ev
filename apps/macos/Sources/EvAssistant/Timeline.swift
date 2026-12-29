@@ -10,6 +10,7 @@ struct Timeline: NSViewRepresentable {
     @Binding var selection: CardSheet.Selection?
     @Binding var following: Bool
     var captions: [VoiceCaption] = []
+    var workspace: Workspace?
     var outline = ActivityOutline()
     var disclose: (ChatRow.Key, String?) -> Void = { _, _ in }
 
@@ -61,19 +62,26 @@ struct Timeline: NSViewRepresentable {
                 let id = row.id
                 ActivityRow(
                     title: run.title, failures: run.failures,
-                    line: location.line, expanded: location.expanded,
+                    line: location.line, expanded: location.expanded, preview: preview(location.line),
                 ) { [disclose] section in
                     disclose(id, section)
                 }
             } else {
-                Bubble(row: row, daemon: book.daemon, target: view.target) { [selection = $selection] card in
+                Bubble(
+                    row: row, daemon: book.daemon, key: WorkspaceKey(view), workspace: workspace,
+                ) { [selection = $selection] card in
                     selection.wrappedValue = CardSheet.Selection(card: card)
                 }
             }
         } else if let reply = view.reply, index < view.parts {
             let part = index - view.rows.count
             Prose(block: reply.blocks[part], streaming: true)
-                .reply(first: part == 0, last: part == reply.blocks.count - 1)
+                .reply(
+                    first: part == 0,
+                    last: part == reply.blocks.count - 1,
+                    workspace: workspace,
+                    key: WorkspaceKey(view),
+                )
         } else if let caption = caption(at: number) {
             SpokenBubble(text: caption.text, mine: caption.mine)
         } else if work {
@@ -86,6 +94,13 @@ struct Timeline: NSViewRepresentable {
         } else {
             Greeting(book: book, draft: page.draft)
         }
+    }
+
+    private func preview(_ line: ActivityRun.Line?) -> (() -> Void)? {
+        guard let file = line?.file, let workspace,
+              let path = FileReference.relative(file, root: view.cwd) else { return nil }
+        let key = WorkspaceKey(view)
+        return { workspace.preview(FileReference(path), for: key) }
     }
 }
 

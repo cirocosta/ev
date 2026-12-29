@@ -64,10 +64,11 @@ struct EvAssistant: App {
     @State private var editor: ProfileEdit?
     @State private var tasks = false
     @State private var sidebar = false
+    @State private var workspace = Workspace()
 
     var body: some Scene {
         Window("ev Assistant", id: "assistant") {
-            Home(book: book, editor: $editor, sidebar: $sidebar, tasks: $tasks)
+            Home(book: book, editor: $editor, sidebar: $sidebar, tasks: $tasks, workspace: workspace)
                 .environment(delegate.voice)
                 .frame(minWidth: 510, minHeight: 480)
         }
@@ -76,8 +77,10 @@ struct EvAssistant: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .sidebar) {
-                Button(sidebar ? "Hide Sidebar" : "Show Sidebar") { sidebar.toggle() }
-                    .keyboardShortcut("b")
+                Button(sidebar ? "Hide Sidebar" : "Show Sidebar") {
+                    workspace.returnToChat()
+                    sidebar.toggle()
+                }.keyboardShortcut("b")
             }
             CommandGroup(replacing: .newItem) {
                 Button("New Assistant…") { editor = .create }
@@ -86,15 +89,26 @@ struct EvAssistant: App {
             }
             TurnCommands(voice: delegate.voice)
             VoiceCommands(voice: delegate.voice)
+            WorkspaceCommands(workspace: workspace)
             CommandGroup(after: .sidebar) {
-                Button(tasks ? "Hide Tasks" : "Show Tasks") { tasks.toggle() }
-                    .keyboardShortcut("r")
+                Button(tasks ? "Hide Tasks" : "Show Tasks") {
+                    workspace.returnToChat()
+                    tasks.toggle()
+                }.keyboardShortcut("r")
                 Button("Refresh Assistants") {
                     Task { await book.refresh() }
                 }
                 .keyboardShortcut("r", modifiers: [.shift, .command])
             }
         }
+        Window("Workspace", id: "workspace") {
+            WorkspaceWindow(workspace: workspace)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .defaultSize(width: 860, height: 820)
+        .windowResizability(.contentMinSize)
+        .windowToolbarStyle(.unified(showsTitle: false))
         VoiceMenuBar(voice: delegate.voice)
     }
 }
@@ -134,12 +148,15 @@ struct Home: View {
     @Binding var editor: ProfileEdit?
     @Binding var sidebar: Bool
     @Binding var tasks: Bool
+    var workspace = Workspace()
     @State private var width: CGFloat = 780
     @State private var openedSidebar = false
     @State private var filter = ""
     @State private var details = false
     @State private var drafts = false
     @Environment(\.scenePhase) private var scene
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     private var narrow: Bool {
         width < 670
@@ -153,7 +170,7 @@ struct Home: View {
         })
     }
 
-    var body: some View {
+    private var conversation: some View {
         HStack(spacing: 0) {
             // Create the list only after the first open.
             if sidebar || openedSidebar {
@@ -184,131 +201,170 @@ struct Home: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+        .allowsHitTesting(!workspace.browsing)
+        .accessibilityHidden(workspace.browsing)
+        // A finishing dictation inserts through the mounted text view.
+        .disabled(workspace.browsing && !voice.dictating)
+        .overlay {
+            if let browser = workspace.browser, workspace.browsing {
+                WorkspaceScreen(browser: browser)
+            }
+        }
+        .onChange(of: Workspace.Scope(book), initial: true) {
+            if workspace.browser?.mode == .detached, workspace.browser?.current != true {
+                dismissWindow(id: "workspace")
+            }
+            workspace.attach(book)
+        }
+        .onChange(of: workspace.raise) { openWindow(id: "workspace") }
+        .onDisappear {
+            if workspace.browser?.mode == .detached {
+                dismissWindow(id: "workspace")
+            }
+            workspace.browser?.showChat()
+        }
         .navigationTitle("")
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button(sidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
-                    sidebar.toggle()
-                }
-                .keyboardShortcut("s", modifiers: [.control, .command])
-                .help(sidebar ? "Hide Sidebar (⌘B)" : "Show Sidebar (⌘B)")
+            if let browser = workspace.browser, workspace.browsing {
+                WorkspaceToolbar(browser: browser)
+            } else {
+                conversationToolbar
             }
-            ToolbarItem(placement: .principal) {
-                Button { details.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Mark(size: 26)
-                        if case .named = book.selection {
-                            Text(book.title).fontWeight(.medium).lineLimit(1).frame(maxWidth: 150)
-                        }
+        }
+    }
+
+    @ToolbarContentBuilder private var conversationToolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button(sidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
+                sidebar.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.control, .command])
+            .help(sidebar ? "Hide Sidebar (⌘B)" : "Show Sidebar (⌘B)")
+        }
+        ToolbarItem(placement: .principal) {
+            Button { details.toggle() } label: {
+                HStack(spacing: 6) {
+                    Mark(size: 26)
+                    if case .named = book.selection {
+                        Text(book.title).fontWeight(.medium).lineLimit(1).frame(maxWidth: 150)
                     }
-                    .contentShape(Rectangle())
                 }
-                .help("Assistant details")
-                .accessibilityLabel("Assistant details")
-                .popover(isPresented: $details) {
-                    AssistantDetails(book: book, editor: $editor)
-                }
+                .contentShape(Rectangle())
             }
-            if !book.suspended,
-               book.outboxNotice != nil || !book.savedDrafts.isEmpty || !book.savedQuestions.isEmpty
-            {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Drafts", systemImage: "tray.full") { drafts = true }
-                        .help("Other drafts and unconfirmed messages")
-                }
+            .help("Assistant details")
+            .accessibilityLabel("Assistant details")
+            .popover(isPresented: $details) {
+                AssistantDetails(book: book, editor: $editor)
             }
+        }
+        if !book.suspended,
+           book.outboxNotice != nil || !book.savedDrafts.isEmpty || !book.savedQuestions.isEmpty
+        {
             ToolbarItem(placement: .primaryAction) {
-                Button("Tasks", systemImage: "checklist") { tasks.toggle() }
-                    .keyboardShortcut("t", modifiers: [.option, .command])
-                    .help(tasks ? "Hide Tasks (⌘R)" : "Show Tasks (⌘R)")
-                    .popover(isPresented: taskPopover, arrowEdge: .bottom) {
-                        TaskPanel(book: book, presented: $tasks).frame(width: 320, height: 390)
+                Button("Drafts", systemImage: "tray.full") { drafts = true }
+                    .help("Other drafts and unconfirmed messages")
+            }
+        }
+        if let browser = workspace.browser {
+            ToolbarItem(placement: .primaryAction) {
+                WorkspaceButton(browser: browser)
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button("Tasks", systemImage: "checklist") { tasks.toggle() }
+                .keyboardShortcut("t", modifiers: [.option, .command])
+                .help(tasks ? "Hide Tasks (⌘R)" : "Show Tasks (⌘R)")
+                .popover(isPresented: taskPopover, arrowEdge: .bottom) {
+                    TaskPanel(book: book, presented: $tasks).frame(width: 320, height: 390)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if book.page?.view?.children.contains(where: { !$0.finished }) == true {
+                        Circle().fill(.blue).frame(width: 7, height: 7)
                     }
-                    .overlay(alignment: .topTrailing) {
-                        if book.page?.view?.children.contains(where: { !$0.finished }) == true {
-                            Circle().fill(.blue).frame(width: 7, height: 7)
-                        }
-                    }
-            }
+                }
         }
-        .sheet(isPresented: $drafts) {
-            if !book.suspended {
-                SavedMessages(book: book)
+    }
+
+    var body: some View {
+        conversation
+            .sheet(isPresented: $drafts) {
+                if !book.suspended {
+                    SavedMessages(book: book)
+                }
             }
-        }
-        .sheet(item: $editor) { change in
-            if let owner = book.catalog?.host.owner, !book.suspended {
-                ProfileForm(change: change, owner: owner, book: book)
+            .sheet(item: $editor) { change in
+                if let owner = book.catalog?.host.owner, !book.suspended {
+                    ProfileForm(change: change, owner: owner, book: book)
+                }
             }
-        }
-        .task(id: scene == .active || voice.live) {
-            guard scene == .active || voice.live else { return }
-            while !Task.isCancelled {
-                await book.refresh()
-                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            .task(id: scene == .active || voice.live) {
+                guard scene == .active || voice.live else { return }
+                while !Task.isCancelled {
+                    await book.refresh()
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                }
             }
-        }
-        .task(id: book.page?.id) {
-            guard let page = book.page else { return }
-            await page.read(from: book.daemon)
-            if page === book.page, page.view?.closed == true, !Task.isCancelled {
-                await book.refresh()
+            .task(id: book.page?.id) {
+                guard let page = book.page else { return }
+                await page.read(from: book.daemon)
+                if page === book.page, page.view?.closed == true, !Task.isCancelled {
+                    await book.refresh()
+                }
             }
-        }
-        .task(id: book.page?.connected == true ? book.page?.id : nil) {
-            await book.checkSavedQuestions()
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { value in
-            width = value
-            if value < 1020, tasks, sidebar {
-                tasks = false
+            .task(id: book.page?.connected == true ? book.page?.id : nil) {
+                await book.checkSavedQuestions()
             }
-        }
-        .onChange(of: sidebar) { _, showing in
-            guard showing else {
-                filter = ""
-                return
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { value in
+                width = value
+                if value < 1020, tasks, sidebar {
+                    tasks = false
+                }
             }
-            openedSidebar = true
-            if width < 1020 {
-                tasks = false
+            .onChange(of: sidebar) { _, showing in
+                guard showing else {
+                    filter = ""
+                    return
+                }
+                openedSidebar = true
+                if width < 1020 {
+                    tasks = false
+                }
             }
-        }
-        .onChange(of: tasks) { _, showing in
-            if showing, !narrow, width < 1020 {
-                sidebar = false
+            .onChange(of: tasks) { _, showing in
+                if showing, !narrow, width < 1020 {
+                    sidebar = false
+                }
             }
-        }
-        .onChange(of: book.suspended) { _, suspended in
-            if suspended {
-                drafts = false
-                editor = nil
-                details = false
+            .onChange(of: book.suspended) { _, suspended in
+                if suspended {
+                    drafts = false
+                    editor = nil
+                    details = false
+                }
             }
-        }
-        .onChange(of: editor) { _, value in
-            if value != nil {
-                details = false
+            .onChange(of: editor) { _, value in
+                if value != nil {
+                    details = false
+                }
             }
-        }
-        .onChange(of: book.selection) { details = false }
-        .onChange(of: book.page?.id) { _, current in
-            if voice.owner != current {
-                voice.leave()
+            .onChange(of: book.selection) { details = false }
+            .onChange(of: book.page?.id) { _, current in
+                if voice.owner != current {
+                    voice.leave()
+                }
             }
-        }
-        .onChange(of: book.writable && book.page?.view?.closed == false) { _, ready in
-            if !ready, voice.busy {
-                voice.stop()
-                voice.notice = "Voice stopped. The chapter is no longer connected."
+            .onChange(of: book.writable && book.page?.view?.closed == false) { _, ready in
+                if !ready, voice.busy {
+                    voice.stop()
+                    voice.notice = "Voice stopped. The chapter is no longer connected."
+                }
             }
-        }
-        .onChange(of: book.page?.view?.lineage) { old, new in
-            if old != nil, old != new {
-                voice.leave()
+            .onChange(of: book.page?.view?.lineage) { old, new in
+                if old != nil, old != new {
+                    voice.leave()
+                }
             }
-        }
-        .onDisappear { voice.leave() }
+            .onDisappear { voice.leave() }
     }
 
     @ViewBuilder private var content: some View {
@@ -336,7 +392,7 @@ struct Home: View {
                     Banner(message: message) { Task { await book.refresh() } }
                 }
                 if let page = book.page {
-                    ThreadView(book: book, page: page)
+                    ThreadView(book: book, page: page, workspace: workspace)
                         .id(page.id)
                 } else if book.unavailable {
                     ContentUnavailableView(

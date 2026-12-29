@@ -28,6 +28,7 @@ struct Composer: View {
     let view: Conversation
     @Bindable var draft: Draft
     @FocusState.Binding var focus: ConversationField?
+    var workspace: Workspace?
     @Environment(\.appearsActive) private var active
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(VoiceController.self) private var voice
@@ -81,11 +82,13 @@ struct Composer: View {
 
     private func join() {
         guard canJoin else { return }
+        workspace?.returnToChat()
         voice.join(voiceContext)
     }
 
     private func dictate() {
         guard canDictate else { return }
+        workspace?.returnToChat()
         voice.dictate(voiceContext)
     }
 
@@ -109,7 +112,7 @@ struct Composer: View {
                         .labelStyle(.iconOnly)
                 }.font(.callout)
             }
-            if !draft.attachments.isEmpty {
+            if !draft.attachments.isEmpty || !draft.references.isEmpty {
                 attachments
             }
             if view.planning || view.waiting > 0 {
@@ -198,12 +201,12 @@ extension Composer {
         }
         .animation(.easeOut(duration: 0.16), value: voice.live)
         .onChange(of: voice.dictating) { _, recording in
-            if !recording, active, view.question == nil {
+            if !recording, active, view.question == nil, workspace?.browsing != true {
                 focus = .message
             }
         }
         .onChange(of: voice.live) { previous, live in
-            if previous, !live, active, view.question == nil {
+            if previous, !live, active, view.question == nil, workspace?.browsing != true {
                 focus = .message
                 AccessibilityNotification.Announcement(voice.notice ?? "Live Voice ended").post()
             }
@@ -310,6 +313,28 @@ extension Composer {
     private var attachments: some View {
         ScrollView(.horizontal) {
             HStack {
+                ForEach(draft.references, id: \.self) { reference in
+                    HStack(spacing: 5) {
+                        Button {
+                            workspace?.preview(reference, for: WorkspaceKey(view))
+                        } label: {
+                            let symbol = FileLabel.symbol(reference.path)
+                            Image(systemName: symbol.0).foregroundStyle(Color(nsColor: symbol.1))
+                            Text(verbatim: (reference.location as NSString).lastPathComponent)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .buttonStyle(.plain).frame(maxWidth: 230)
+                        .accessibilityLabel("Preview \(reference.location)").help(reference.location)
+                        Button("Remove", systemImage: "xmark.circle.fill") {
+                            draft.remove(reference)
+                        }.labelStyle(.iconOnly).buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(reference.location)")
+                            .disabled(draft.pending != nil || draft.busy)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                }
                 ForEach(draft.attachments.enumerated(), id: \.offset) { index, file in
                     HStack {
                         DraftThumbnail(file: file, target: draft.target, daemon: book.daemon)

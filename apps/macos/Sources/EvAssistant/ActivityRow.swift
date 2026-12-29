@@ -6,6 +6,7 @@ struct ActivityRow: View {
     let failures: Int
     let line: ActivityRun.Line?
     let expanded: Bool
+    var preview: (() -> Void)?
     let toggle: (String?) -> Void
 
     var body: some View {
@@ -23,7 +24,14 @@ struct ActivityRow: View {
                         chevron
                     }
                 } else {
-                    detail(line)
+                    HStack(spacing: 7) {
+                        detail(line)
+                        if let preview {
+                            Button("Preview File", systemImage: "doc.text.magnifyingglass", action: preview)
+                                .buttonStyle(.plain).labelStyle(.iconOnly)
+                                .foregroundStyle(.secondary).help("Preview File")
+                        }
+                    }
                 }
             } else {
                 disclosure(label: title) {
