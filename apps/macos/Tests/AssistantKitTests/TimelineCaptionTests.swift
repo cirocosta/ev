@@ -105,7 +105,15 @@ func `matching words in a different spoken line start without the old selection`
     let host = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
     #expect(host !== old)
     #expect(field.view.window == nil)
-    #expect(selectableText(host)?.stringValue == words)
+    let replacement = try #require(selectableText(host))
+    #expect(replacement.stringValue == words)
+    // Asking for a new field editor would change the selection under test.
+    if let text = replacement.view as? NSTextField {
+        #expect((text.currentEditor()?.selectedRange.length ?? 0) == 0)
+    } else {
+        #expect(replacement.view.accessibilitySelectedTextRange().length == 0)
+        #expect(replacement.view.accessibilitySelectedText() == "")
+    }
     #expect(table.rect(ofRow: row).height == ceil(host.fittingSize.height))
     let wrapped = String(repeating: "This new line now wraps. ", count: 12)
     let previous = table.rect(ofRow: row).height
