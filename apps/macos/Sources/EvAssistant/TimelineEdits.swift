@@ -32,10 +32,15 @@ extension Timeline {
                 first += 1
             }
         }
-        // A reply can grow above a selected live caption.
+        // A reply can grow above a selected live caption. Update the
+        // status at its new position without replacing the spinner.
+        var revised = IndexSet()
         var tail = 0
-        if extra == old.extra, !extra || work == old.work && view.activity == old.view.activity {
+        if extra == old.extra, work == old.work {
             tail = extra ? 1 : 0
+            if work, view.activity != old.view.activity {
+                revised.insert(count - 1)
+            }
             while count - tail > first, old.count - tail > first,
                   let line = caption(at: count - tail - 1),
                   old.caption(at: old.count - tail - 1) == line
@@ -45,7 +50,6 @@ extension Timeline {
         }
         // A late result replaces a whole run in the journal. Keep its
         // disclosure, open calls and any later paragraphs in the table.
-        var revised = IndexSet()
         while first < count - tail, first < old.count - tail,
               reuse(first, from: old, at: first, revised: &revised)
         {
