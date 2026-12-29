@@ -16,6 +16,11 @@ private let records = [
         #"{"id":"e","name":"Bash","arguments":{"command":"git status PRIVATE_TOKEN"}}],"# +
         #""replay":{"items":[{"text":"PRIVATE_REPLAY"}]}}}"#,
     #"{"seq":7,"type":"message","message":{"role":"tool","tool_call_id":"a","text":"PRIVATE_RESULT"}}"#,
+    // An old approval without a matching call stores a free-form effect.
+    #"{"seq":8,"type":"approval","approval":{"id":"ap","call_id":"f","tool":"shell","effect":"PRIVATE_EFFECT"}}"#,
+    #"{"seq":9,"type":"decision","decision":{"approval":"ap","approved":false,"reason":"PRIVATE_REASON"}}"#,
+    #"{"seq":10,"type":"message","message":{"role":"tool","tool_call_id":"f","failed":true,"# +
+        #""text":"PRIVATE_REFUSAL","facts":{"shell":{"id":"PRIVATE_FACT","exit_code":42}}}}"#,
 ]
 
 @Test func `activity labels contain only public intent and summary or fixed tool descriptions`() throws {
@@ -26,14 +31,15 @@ private let records = [
     let run = try #require(view.rows.first?.run)
     #expect(run.lines.map(\.title).contains("Public summary"))
     #expect(run.lines.map(\.title).contains("Public intent"))
+    #expect(run.lines.last?.note == "Denied")
     #expect(!run.title.contains("PRIVATE"))
     for line in run.lines {
         #expect(![line.title, line.subject, line.note, line.symbol].joined().contains("PRIVATE"))
     }
-    #expect(run.lines.suffix(2).map(\.symbol) == ["doc.text", "terminal"])
+    #expect(run.lines.dropLast().suffix(2).map(\.symbol) == ["doc.text", "terminal"])
 }
 
-@MainActor @Test func `expanded activity uses the same public words for accessibility and Copy`() throws {
+@MainActor @Test func `expanded activity and Copy keep private fields out of labels`() throws {
     let s = SampleChapter()
     var journal = try s.journal()
     let data = s.line(([s.start] + records + [s.live]).joined(separator: "\n"))
@@ -55,5 +61,6 @@ private let records = [
     }
     #expect(visible.contains("Public summary"))
     #expect(visible.contains("Public intent"))
+    #expect(visible.contains("Denied"))
     #expect(!visible.contains { $0.contains("PRIVATE") })
 }
