@@ -134,6 +134,10 @@ private extension Peer {
         if data.count < 126 {
             return Data([0x81, UInt8(data.count)]) + data
         }
+        if data.count > 65535 {
+            let length = withUnsafeBytes(of: UInt64(data.count).bigEndian) { Data($0) }
+            return Data([0x81, 127]) + length + data
+        }
         return Data([0x81, 126, UInt8(data.count >> 8), UInt8(data.count & 255)]) + data
     }
 }
@@ -280,4 +284,55 @@ private final class Peer: Sendable {
         let sent = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         guard sent == bytes.count else { throw POSIXError(.EIO) }
     }
+}
+
+@Test(arguments: ["early", "malformed", "conflicting", "oversized", "disconnect", "cancel"])
+@MainActor func `dictation refuses unconfirmed text over the socket`(failure: String) async throws {
+    let peer = try Peer()
+    let stream = try DictationStream(daemon: Daemon(socket: peer.path))
+    defer { stream.close() }
+    async let reply = peer.exchange { fd, request in
+        try peer.writeBytes(Data(response(request).utf8) + peer.event(#"{"type":"ready"}"#), to: fd)
+        _ = try peer.frame(0x82, from: fd)
+        try peer.writeBytes(peer.event(#"{"type":"preview","text":"temporary"}"#), to: fd)
+        if failure == "cancel" {
+            try peer.waitForClose(fd)
+            return Data()
+        }
+        if failure != "early" {
+            let command = try peer.frame(0x81, from: fd)
+            #expect(command == Data("finish".utf8))
+        }
+        let result: String
+        switch failure {
+        case "disconnect": return Data()
+        case "malformed": result = #"{"type":"final","text":99}"#
+        case "conflicting": result = #"{"type":"final","error":"failed","text":"ignore"}"#
+        case "oversized":
+            let oversized = String(repeating: "x", count: 2 << 20)
+            result = #"{"type":"final","text":"\#(oversized)"}"#
+        default: result = #"{"type":"final","text":"too early"}"#
+        }
+        try peer.writeBytes(peer.event(result), to: fd)
+        try peer.waitForClose(fd)
+        return Data()
+    }
+    try await stream.ready()
+    let input = DictationStream.Audio.makeStream()
+    input.continuation.yield(Data([0, 0]))
+    var observed = ""
+    do {
+        _ = try await stream.transcribe(input.stream) { text in
+            observed = text
+            if failure == "cancel" {
+                stream.close()
+            } else if failure != "early" {
+                input.continuation.finish()
+            }
+        }
+        Issue.record("Accepted a final for \(failure)")
+    } catch {
+        #expect(observed == "temporary")
+    }
+    _ = try await reply
 }

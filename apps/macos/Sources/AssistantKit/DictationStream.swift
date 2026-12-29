@@ -119,8 +119,13 @@ package final class DictationStream: Sendable {
             guard let frame else { continue }
             guard let event = try? JSONDecoder().decode(Event.self, from: frame) else { throw Self.invalid }
             if event.type == "error" {
-                throw DaemonError.invalid(event.error ?? "Dictation failed. Try again.")
+                guard let message = event.error, message.utf8.count <= 512 else { throw Self.invalid }
+                throw DaemonError.invalid(message)
             }
+            // The service joins at most 1,000 utterances with a space.
+            // Its 1 MiB limit applies before separators and JSON escaping.
+            guard event.error == nil, (event.text?.utf8.count ?? 0) <= (1 << 20) + 999,
+                  event.type != "ready" || event.text == nil else { throw Self.invalid }
             return event
         }
     }
