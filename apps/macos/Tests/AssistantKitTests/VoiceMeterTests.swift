@@ -21,12 +21,15 @@ func `a quiet microphone stops the clock until the first sound`(reduce: Bool) as
     #expect(link.isPaused)
     await Task.detached { input.feed(0.5) }.value
     try await waitForAudio { !link.isPaused }
-    meter.draw(at: now + 3)
-    meter.draw(at: now + 4)
+    // The tap can arrive seconds after the first draw if another test
+    // owns the main actor. Measure the decay from the wake.
+    let resumed = CACurrentMediaTime()
+    meter.draw(at: resumed + 1)
+    meter.draw(at: resumed + 2)
     #expect(link.isPaused)
     meter.configure(display: .output, reduce: reduce)
-    meter.draw(at: now + 6)
-    meter.draw(at: now + 7)
+    meter.draw(at: resumed + 3)
+    meter.draw(at: resumed + 4)
     #expect(!link.isPaused)
 }
 
