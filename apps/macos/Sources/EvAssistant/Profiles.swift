@@ -2,7 +2,7 @@ import AssistantKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// AppKit can still put a transparent outline in the key loop.
+/// AppKit can still put a transparent table in the key loop.
 /// Detach the native sidebar on close and reuse it on reopen.
 struct AssistantSidebar: NSViewRepresentable {
     let list: AssistantList
@@ -37,7 +37,7 @@ struct AssistantList: View {
     let book: Notebook
     @Binding var editor: ProfileEdit?
     @Binding var filter: String
-    // The detached outline must not observe the notebook. The parent
+    // The detached list must not observe the notebook. The parent
     // supplies a fresh snapshot before attaching it again.
     let named: [CatalogEntry]?
     let selected: AssistantID
@@ -50,46 +50,10 @@ struct AssistantList: View {
                 .padding(.horizontal, 13)
                 .padding(.top, 9)
                 .padding(.bottom, 6)
-            List(selection: Binding(get: { selected }, set: { book.select($0) })) {
-                if !suspended {
-                    let showsDefault = matches("ev Default")
-                    if showsDefault {
-                        Label("Default", systemImage: "bubble.left")
-                            .tag(AssistantID.primary)
-                    }
-                    Section("Assistants") {
-                        let entries = named ?? []
-                        let duplicates = Self.duplicateNames(entries)
-                        ForEach(
-                            entries.filter { matches($0.config.name) },
-                            id: \.config.id,
-                        ) { entry in
-                            Label {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(entry.config.name).lineLimit(1)
-                                    if duplicates.contains(entry.config.name) {
-                                        Text(String(entry.config.id.prefix(8))).font(.caption.monospaced()).opacity(0.7)
-                                    }
-                                }
-                            } icon: {
-                                Image(systemName: entry.current?
-                                    .status == "running" ? "ellipsis.bubble.fill" : "bubble.left")
-                            }
-                            .tag(AssistantID.named(entry.config.id))
-                            .help(entry.config.id)
-                            .contextMenu {
-                                Button("Rename…") { editor = .rename(entry.config) }
-                                Button("Edit Instructions…") { editor = .instructions(entry.config) }
-                            }
-                        }
-                    }
-                    // AppKit can reenter row measurement when the section
-                    // moves and inserts children in the same update.
-                    .id(showsDefault)
-                }
-            }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
+            AssistantTable(
+                entries: named ?? [], selected: selected, suspended: suspended, filter: filter,
+                select: book.select, edit: { editor = $0 },
+            )
             HStack {
                 Button("New Assistant", systemImage: "plus") { editor = .create }
                     .disabled(named == nil || suspended)
@@ -115,10 +79,6 @@ struct AssistantList: View {
             }
         }
         return duplicates
-    }
-
-    private func matches(_ name: String) -> Bool {
-        filter.isEmpty || name.localizedStandardContains(filter)
     }
 }
 
