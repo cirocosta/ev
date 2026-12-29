@@ -406,7 +406,7 @@ impl Provisioner {
             .map_err(|error| match error {
                 Error::Cancelled => error,
                 _ => invalid(format!(
-                    "branch {} was not fetched into the repository's cache; check it out in a new session, then retry",
+                    "branch {} is not in the repository's cache, so the commit cannot be shown to be in its history",
                     definition.base_branch
                 )),
             })?;
@@ -1254,7 +1254,10 @@ mod tests {
         let version = || provisioner.version_volume(&volumes, &definition, &commit, &cancellation);
         age();
         let error = version().await.unwrap_err().to_string();
-        assert!(error.contains("branch main was not fetched"), "{error}");
+        assert!(
+            error.contains("branch main is not in the repository's cache"),
+            "{error}"
+        );
         assert_eq!(volumes.list().unwrap(), []);
         let staged = stdfs::read_dir(state.path().join("volumes/init")).unwrap();
         assert_eq!(staged.count(), 0);
