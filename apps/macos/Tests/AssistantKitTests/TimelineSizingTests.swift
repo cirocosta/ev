@@ -19,6 +19,23 @@ private extension Reader {
         window.displayIfNeeded()
     }
 
+    var narrowSize: NSSize {
+        NSSize(width: 544, height: 420)
+    }
+
+    func readNearEnd(in window: NSWindow) throws -> (row: Int, offset: CGFloat) {
+        window.setContentSize(narrowSize)
+        try wrappingMessages(in: window)
+        let clip = scroll.contentView
+        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY - 30))
+        scroll.reflectScrolledClipView(clip)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        settle(in: window)
+        try #require(!following)
+        let row = table.rows(in: clip.bounds).location
+        return (row, clip.bounds.minY - table.rect(ofRow: row).minY)
+    }
+
     func wrappingMessages(in window: NSWindow) throws {
         let lines = (0 ..< 52).map { n in
             "Row \(n). " + String(repeating: "A sentence with words that wrap. ", count: 6)
@@ -67,6 +84,109 @@ private extension Reader {
         reader.settle(in: window)
         #expect(reader.following)
         #expect(abs(reader.scroll.contentView.bounds.maxY - reader.table.frame.height) <= 0.5)
+    }
+}
+
+@MainActor @Test func `restore a reader near the end after a sidebar or height change`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let (row, offset) = try reader.readNearEnd(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    let narrow = reader.narrowSize
+    for expanded in [
+        NSSize(width: 780, height: 420), NSSize(width: 714, height: 420),
+        NSSize(width: 544, height: 560), NSSize(width: 880, height: 510),
+        NSSize(width: 820, height: 870),
+    ] {
+        window.setContentSize(expanded)
+        reader.settle(in: window)
+        try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+        window.setContentSize(narrow)
+        reader.settle(in: window)
+        let actual = clip.bounds.minY - table.rect(ofRow: row).minY
+        try #require(abs(actual - offset) <= 0.5, "wanted \(offset), got \(actual)")
+        #expect(!reader.following)
+    }
+}
+
+@MainActor @Test(arguments: [0.0, 8.0])
+func `restore the offset in a paragraph that briefly fits on fewer lines`(pastEnd: CGFloat) throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let narrow = NSSize(width: 510, height: 420)
+    try reader.wrappingMessages(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    let row = table.numberOfRows / 2
+    table.scrollRowToVisible(row)
+    reader.settle(in: window)
+    let offset = table.rect(ofRow: row).height + pastEnd
+    window.setContentSize(narrow)
+    reader.settle(in: window)
+    try #require(table.rect(ofRow: row).height > offset)
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: row).minY + offset))
+    reader.settle(in: window)
+    try #require(!reader.following)
+    try #require(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
+    window.setContentSize(NSSize(width: 900, height: 420))
+    reader.settle(in: window)
+    try #require(table.rect(ofRow: row).height == offset - pastEnd)
+    try #require(table.frame.height - clip.bounds.maxY > 420)
+    window.setContentSize(narrow)
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
+    #expect(!reader.following)
+}
+
+@MainActor @Test func `new text after a resize leaves a clamped reader alone`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let (row, offset) = try reader.readNearEnd(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    let narrow = reader.narrowSize
+    window.setContentSize(NSSize(width: 780, height: 420))
+    reader.settle(in: window)
+    try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+    let y = clip.bounds.minY - table.rect(ofRow: row).minY
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"A new answer."}}"#)
+    reader.scroll.needsLayout = true
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - y) <= 0.5)
+    #expect(!reader.following)
+    window.setContentSize(narrow)
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
+}
+
+@MainActor @Test(arguments: [true, false])
+func `new navigation supersedes a clamped position`(latest: Bool) throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    _ = try reader.readNearEnd(in: window)
+    window.setContentSize(NSSize(width: 780, height: 420))
+    reader.settle(in: window)
+    let clip = reader.scroll.contentView
+    try #require(abs(clip.bounds.maxY - reader.table.frame.height) <= 0.5)
+    if latest {
+        reader.following = true
+        try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"A new answer."}}"#)
+    } else {
+        reader.table.scrollRowToVisible(0)
+    }
+    reader.settle(in: window)
+    window.setContentSize(reader.narrowSize)
+    reader.settle(in: window)
+    #expect(reader.following == latest)
+    if latest {
+        #expect(abs(clip.bounds.maxY - reader.table.frame.height) <= 0.5)
+    } else {
+        #expect(abs(clip.bounds.minY) <= 0.5)
     }
 }
 
