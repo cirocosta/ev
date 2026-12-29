@@ -425,3 +425,39 @@ fn a_turn_ends_with_its_provider_dropped() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// What an adapter keeps of an image goes with the turn, which a close ends
+/// before the session, and with it the image's file, can be deleted.
+#[test]
+fn a_deleted_sessions_images_are_kept_nowhere() {
+    let script = Script::default();
+    script.release.store(false, Ordering::Release);
+    let alive = Arc::new(());
+    let (root, manager, session) = fixture_with(Arc::new(Lent {
+        script: script.clone(),
+        alive: alive.clone(),
+        made: Arc::default(),
+    }));
+    let gif: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let image = session.put_blob(gif).unwrap();
+    let reference = text(&image, "ref").to_owned();
+    let mut sent = input("look");
+    sent.attachments = vec![serde_json::from_value(image).unwrap()];
+    session.submit("client", sent).unwrap();
+    wait(|| script.requests().len() == 1);
+    let request = script.requests().pop().unwrap();
+    let blobs = request.blobs.clone().unwrap();
+    assert!(blobs.read(&reference).is_ok());
+    let id = session.id();
+    // the test's, the factory's and the provider's.
+    assert_eq!(Arc::strong_count(&alive), 3);
+    assert!(manager.delete(&id).is_err(), "deleted with a turn open");
+    session.close("client").unwrap();
+    wait(|| Arc::strong_count(&alive) == 2);
+    manager.delete(&id).unwrap();
+    assert!(!root.join(format!("sessions/{id}.blobs")).exists());
+    assert!(blobs.read(&reference).is_err());
+    assert_eq!(script.requests().len(), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
