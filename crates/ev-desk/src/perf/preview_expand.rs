@@ -22,6 +22,15 @@ fn source() -> String {
 }
 
 fn inline_point(desk: &Desk) -> Option<Point> {
+    inline_point_with(desk, |key| {
+        desk.pictures.fixture_ready_layout(key).is_some()
+    })
+}
+
+fn inline_point_with(
+    desk: &Desk,
+    layout_ready: impl Fn(ev_draw::image::ImageKey) -> bool,
+) -> Option<Point> {
     let revision = desk.preview_revision(desk.views.shown?)?.number;
     let preview = desk.shown_preview()?;
     if preview.shown() != Some(revision)
@@ -46,10 +55,7 @@ fn inline_point(desk: &Desk) -> Option<Point> {
             && surface.hit_is_current(&hit)
             && hit.hit == Some(crate::feed::hit::EXPAND)
             && !preview.list().feed().sources().contains(&hit.id)
-            && preview
-                .expansion_key(hit.id)
-                .and_then(|key| desk.pictures.ready_layout(key))
-                .is_some()
+            && preview.expansion_key(hit.id).is_some_and(&layout_ready)
         {
             return Some(point);
         }

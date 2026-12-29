@@ -16,7 +16,9 @@ use ev_host::{Appearance, Event, Script, Waker, WindowOptions};
 use ev_ui::{Context, Driver, NullPresenter, Presentation, surface::Pool};
 
 use super::super::{Bench, CALM, HEIGHT, Present, Spec, WIDTH, World};
-use super::{Desk, inline_point};
+#[cfg(test)]
+use super::inline_point;
+use super::{Desk, inline_point_with};
 
 #[cfg(test)]
 mod tests;
@@ -41,7 +43,9 @@ impl crate::meter::Script for Readiness {
             return;
         }
         let ready = match state & PHASE {
-            INLINE => inline_point(desk).is_some(),
+            INLINE => {
+                inline_point_with(desk, |key| desk.pictures.ready_layout(key).is_some()).is_some()
+            }
             MODAL => {
                 desk.observe_expansion();
                 modal_ready(desk, ui.input().size.w, ui.input().size.h)
@@ -68,13 +72,19 @@ pub(super) struct Expected {
     pub tiles: u32,
     pub fit: f32,
     pub key: ImageKey,
+    size: (f32, f32),
 }
 
-fn expected(desk: &Desk, width: f32, height: f32) -> Option<Expected> {
+fn expected(
+    desk: &Desk,
+    width: f32,
+    height: f32,
+    layout: impl FnOnce(ImageKey) -> Option<Arc<ev_raster::diagram::Diagram>>,
+) -> Option<Expected> {
     let preview = desk.shown_preview()?;
     let row = *preview.document().ids.first()?;
     let key = preview.expansion_key(row)?;
-    let scene = desk.pictures.ready_layout(key)?;
+    let scene = layout(key)?;
     // the picture is fitted inside the window's margin and drawn on the
     // dim over the whole window, with no panel around it
     let (_, _, fit) = crate::md_preview::expanded::fitted(scene.size(), (width, height));
@@ -84,11 +94,13 @@ fn expected(desk: &Desk, width: f32, height: f32) -> Option<Expected> {
         tiles: grid.cols * grid.rows,
         fit,
         key,
+        size: scene.size(),
     })
 }
 
 fn modal_ready(desk: &Desk, width: f32, height: f32) -> bool {
-    let Some(expected) = expected(desk, width, height) else {
+    let Some(expected) = expected(desk, width, height, |key| desk.pictures.ready_layout(key))
+    else {
         return false;
     };
     let Some(preview) = desk.shown_preview() else {
@@ -98,11 +110,8 @@ fn modal_ready(desk: &Desk, width: f32, height: f32) -> bool {
         return false;
     };
     let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
-    let Some(scene) = desk.pictures.ready_layout(expected.key) else {
-        return false;
-    };
     // the fitted picture, centred in the canvas, which is the window
-    let (w, h) = scene.size();
+    let (w, h) = expected.size;
     let (w, h) = (w * expected.fit, h * expected.fit);
     let canvas = expected.canvas;
     view.drawn.is_some_and(|picture| {
@@ -144,8 +153,11 @@ impl<P: Present> ImageWorld<P> {
     }
 
     pub fn expected(&self) -> Expected {
-        expected(self.world.script.handler().app(), self.width, HEIGHT)
-            .expect("accepted diagram key")
+        let desk = self.world.script.handler().app();
+        expected(desk, self.width, HEIGHT, |key| {
+            desk.pictures.fixture_ready_layout(key)
+        })
+        .expect("accepted diagram key")
     }
 
     pub fn pump(&mut self) -> u32 {
@@ -179,8 +191,8 @@ impl<P: Present> ImageWorld<P> {
             self.pump();
             let stats = self.world.stats().render;
             let ready = self.slot.load(Ordering::Acquire) & READY != 0;
-            let visible =
-                !modal || (stats.images >= self.expected().tiles && stats.images_missing == 0);
+            let visible = !modal
+                || (ready && stats.images >= self.expected().tiles && stats.images_missing == 0);
             if ready && visible {
                 assert!(!stats.skipped, "{phase}: renderer skipped its frame");
                 assert_eq!(
