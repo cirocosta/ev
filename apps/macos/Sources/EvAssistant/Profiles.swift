@@ -37,11 +37,12 @@ struct AssistantList: View {
     let book: Notebook
     @Binding var editor: ProfileEdit?
     @Binding var filter: String
-    // Keep the detached outline from observing catalog and selection
-    // changes. The parent supplies both again when it reopens.
+    // The detached outline must not observe the notebook. The parent
+    // supplies a fresh snapshot before attaching it again.
     let named: [CatalogEntry]?
     let selected: AssistantID
     let loading: Bool
+    let suspended: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,7 +51,7 @@ struct AssistantList: View {
                 .padding(.top, 9)
                 .padding(.bottom, 6)
             List(selection: Binding(get: { selected }, set: { book.select($0) })) {
-                if !book.suspended {
+                if !suspended {
                     let showsDefault = matches("ev Default")
                     if showsDefault {
                         Label("Default", systemImage: "bubble.left")
@@ -91,14 +92,14 @@ struct AssistantList: View {
             .scrollContentBackground(.hidden)
             HStack {
                 Button("New Assistant", systemImage: "plus") { editor = .create }
-                    .disabled(named == nil || book.suspended)
+                    .disabled(named == nil || suspended)
                 Spacer()
                 Button("Refresh", systemImage: "arrow.clockwise") {
                     Task { await book.refresh() }
                 }
                 .labelStyle(.iconOnly)
                 .help("Refresh Assistants (⇧⌘R)")
-                .disabled(loading || book.suspended)
+                .disabled(loading || suspended)
             }.buttonStyle(.plain).padding(16)
         }
     }

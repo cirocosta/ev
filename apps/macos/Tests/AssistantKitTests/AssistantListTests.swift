@@ -168,3 +168,41 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     #expect(!list.canBecomeKeyView)
     #expect(!window.isVisible && !window.isKeyWindow)
 }
+
+@MainActor @Test func `reopening the sidebar reflects a change of server while hidden`() async throws {
+    let server = CatalogServer()
+    let book = Notebook(daemon: Daemon(http: server))
+    await book.refresh()
+    book.select(.named(server.first.worker))
+    let rect = NSRect(x: 0, y: 0, width: 780, height: 640)
+    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let show = installHome(book, in: window)
+    defer { window.contentView = nil }
+    let host = try #require(window.contentView)
+    show(false)
+    show(true)
+    let list = try #require(control(NSOutlineView.self, in: host))
+    let rows = list.numberOfRows
+    #expect(list.selectedRow == rows - 1)
+    show(false)
+
+    await server.switchAccount()
+    await book.refresh()
+    try #require(book.suspended)
+    show(true)
+    let sidebar = try #require(control(NSHostingView<AssistantList>.self, in: host))
+    #expect(sidebar.rootView.suspended && sidebar.rootView.named == nil)
+    #expect(list.numberOfRows == 0)
+    #expect(list.selectedRow == -1)
+    show(false)
+
+    await server.rename()
+    await book.refresh(acceptChange: true)
+    try #require(!book.suspended && book.selection == .primary)
+    show(true)
+    #expect(control(NSOutlineView.self, in: host) === list)
+    #expect(list.numberOfRows == rows)
+    #expect(list.selectedRow == 0)
+    #expect(sidebar.rootView.named?.first?.config.name == "Notes 2")
+    #expect(!sidebar.rootView.suspended && !sidebar.rootView.loading)
+}

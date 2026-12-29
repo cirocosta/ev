@@ -160,8 +160,9 @@ struct Home: View {
                 AssistantSidebar(
                     list: AssistantList(
                         book: book, editor: $editor, filter: $filter,
-                        named: sidebar ? book.catalog?.named : nil,
+                        named: sidebar && !book.suspended ? book.catalog?.named : nil,
                         selected: book.selection, loading: sidebar && book.loading,
+                        suspended: book.suspended,
                     ),
                     visible: sidebar,
                 )
