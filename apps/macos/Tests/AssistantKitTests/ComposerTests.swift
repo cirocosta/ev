@@ -217,6 +217,41 @@ func `wrapping preserves a visible caret or selection within a long draft`(lengt
     }
 }
 
+@MainActor @Test func `the composer paints the lines around the caret after opening a sidebar`() throws {
+    let ui = try DraftWindow(width: 780)
+    defer { ui.window.contentView = nil }
+    let editor = ui.editor
+    let text = (1 ... 40).map {
+        "Line \($0). Keep this thought in view as it wraps and the window changes size."
+    }.joined(separator: "\n")
+    ui.type(text + "\nOne last thing.")
+    let line = (text as NSString).range(of: "Line 37.")
+    let caret = NSRange(location: line.location + 12, length: 0)
+    editor.setSelectedRange(caret)
+    ui.settle()
+    let initial = editor.firstRect(forCharacterRange: caret, actualRange: nil)
+    for width: CGFloat in [544, 780, 416, 780] {
+        ui.window.setContentSize(NSSize(width: width, height: 480))
+        ui.settle()
+        // firstRect can report the right position in a blank viewport.
+        #expect(editor.accessibilityVisibleCharacterRange().contains(caret.location))
+        let current = editor.firstRect(forCharacterRange: caret, actualRange: nil)
+        #expect(abs(initial.minY - current.minY) <= 1)
+    }
+}
+
+@MainActor @Test func `a cleared composer keeps its line spacing on the next message`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    ui.type("An earlier message.")
+    ui.draft.text = ""
+    ui.settle()
+    for part in ["Notes\tStatus", "\n東京", "\nCafé", "\nمرحبا", "\n"] {
+        ui.type(part)
+        #expect(abs(ui.field.frame.height - ui.editor.frame.height) <= 1)
+    }
+}
+
 @MainActor @Test func `the composer keeps a selection while the sidebar changes width`() throws {
     let ui = try DraftWindow(width: 780)
     defer { ui.window.contentView = nil }
