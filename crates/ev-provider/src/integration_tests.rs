@@ -339,13 +339,34 @@ fn truncated_reasoning_stream_recovers_on_another_request() {
     assert_eq!(count.load(Ordering::Acquire), 2);
     handle.join().unwrap();
 }
+/// The endpoint never ends its answer: only ev's limit can, by closing the
+/// connection. The endpoint then waits for a retry, which must not come.
 #[test]
 fn a_stream_past_its_event_limit_ends_the_call() {
-    let token = event(json!({"choices":[{"index":0,"delta":{"content":"a"}}]}));
-    let (url, handle, requests) = server(vec![
-        (200, token.repeat((1 << 18) + 1) + &finish()),
-        (200, finish()),
-    ]);
+    const LIMIT: usize = 1 << 18;
+    const DEADLINE: Duration = Duration::from_secs(20);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/chat", listener.local_addr().unwrap());
+    let (returned, call_returned) = std::sync::mpsc::channel();
+    let (closed, outcome) = std::sync::mpsc::channel();
+    let endpoint = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        stream.set_write_timeout(Some(DEADLINE)).unwrap();
+        let batch = event(json!({"choices":[{"index":0,"delta":{"content":"a"}}]})).repeat(1024);
+        let head =
+            "HTTP/1.1 200 fixture\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        // far more than ev may read, so a missing limit ends the test too.
+        let ended = stream.write_all(head.as_bytes()).and_then(|()| {
+            (0..8 * LIMIT / 1024).try_for_each(|_| stream.write_all(batch.as_bytes()))
+        });
+        listener.set_nonblocking(true).unwrap();
+        let waited = call_returned.recv_timeout(DEADLINE);
+        let retry = listener.accept().map(drop).map_err(|error| error.kind());
+        closed
+            .send((ended.map_err(|e| e.kind()), waited, retry))
+            .unwrap();
+    });
     let mut tokens = 0;
     let result = chat(url).complete(
         &Request::default(),
@@ -355,14 +376,24 @@ fn a_stream_past_its_event_limit_ends_the_call() {
             other => panic!("unexpected {other:?}"),
         },
     );
+    returned.send(()).unwrap();
     assert!(
         matches!(&result, Err(Error::Protocol(message)) if message == "chat stream exceeds limit"),
         "{result:?}"
     );
-    // nothing after the limit is read, and the answer is not asked for again.
-    assert_eq!(tokens, 1 << 18);
-    assert_eq!(requests.load(Ordering::Acquire), 1);
-    drop(handle);
+    assert_eq!(tokens, LIMIT);
+    let (ended, waited, retry) = outcome.recv_timeout(2 * DEADLINE).unwrap();
+    assert!(
+        matches!(
+            ended,
+            Err(std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset)
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(waited, Ok(()));
+    assert_eq!(retry, Err(std::io::ErrorKind::WouldBlock));
+    // the outcome was its last act, so this can't wait on the network.
+    endpoint.join().unwrap();
 }
 #[test]
 fn cancellation_aborts_http_response_wait() {
