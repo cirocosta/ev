@@ -406,7 +406,7 @@ impl Provisioner {
             .map_err(|error| match error {
                 Error::Cancelled => error,
                 _ => invalid(format!(
-                    "branch {} is not in the repository's cache, so the commit cannot be shown to be in its history",
+                    "could not verify branch {} in the repository's cache, so the commit cannot be shown to be in its history",
                     definition.base_branch
                 )),
             })?;
@@ -1255,7 +1255,7 @@ mod tests {
         age();
         let error = version().await.unwrap_err().to_string();
         assert!(
-            error.contains("branch main is not in the repository's cache"),
+            error.contains("could not verify branch main in the repository's cache"),
             "{error}"
         );
         assert_eq!(volumes.list().unwrap(), []);
