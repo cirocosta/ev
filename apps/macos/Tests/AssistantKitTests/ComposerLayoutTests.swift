@@ -117,6 +117,28 @@ func `wrapping preserves a visible caret or selection within a long draft`(lengt
     }
 }
 
+@MainActor @Test func `a block of short lines stays put between long paragraphs`() throws {
+    let ui = try DraftWindow(width: 416)
+    defer { ui.window.contentView = nil }
+    let sentence = "This line narrows when you open the sidebar and grows on closing it. "
+    let long = String(repeating: String(repeating: sentence, count: 10) + "\n", count: 20)
+    let text = long + String(repeating: "Short.\n", count: 30) + long
+    let editor = ui.editor
+    ui.type(text)
+    let caret = NSRange(location: text.utf16.count / 2, length: 0)
+    editor.setSelectedRange(caret)
+    editor.scrollRangeToVisible(caret)
+    ui.settle()
+    let start = editor.firstRect(forCharacterRange: caret, actualRange: nil)
+    try #require(start.height >= 15)
+    for width: CGFloat in [780, 544, 416, 780, 416] {
+        ui.window.setContentSize(NSSize(width: width, height: 480))
+        ui.settle()
+        let current = editor.firstRect(forCharacterRange: caret, actualRange: nil)
+        #expect(abs(current.minY - start.minY) <= 1)
+    }
+}
+
 @MainActor @Test func `a cleared composer keeps its line spacing on the next message`() throws {
     let ui = try DraftWindow(width: 600)
     defer { ui.window.contentView = nil }
