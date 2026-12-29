@@ -8,6 +8,7 @@ struct ModelPicker: View {
     let settings: ModelSelection
     @State private var providers: [ModelProvider] = []
     @State private var failure: String?
+    @State private var attempt = 0
     @State private var custom: ModelProvider?
 
     private var canEdit: Bool {
@@ -31,7 +32,7 @@ struct ModelPicker: View {
                 HStack {
                     Text(failure).font(.callout)
                     Spacer()
-                    Button("Retry") { Task { await load() } }
+                    Button("Retry") { attempt += 1 }
                 }
             } else if let error = page.modelError {
                 Text(error).font(.callout).textSelection(.enabled)
@@ -39,7 +40,7 @@ struct ModelPicker: View {
                 Text("Changes apply to the next turn.").font(.callout).foregroundStyle(.secondary)
             }
         }
-        .task { await load() }
+        .task(id: attempt) { await load() }
     }
 
     private func picker(_ field: SettingField) -> some View {
@@ -63,6 +64,8 @@ struct ModelPicker: View {
     }
 
     private func load() async {
+        providers = []
+        custom = nil
         failure = nil
         do {
             providers = try await book.daemon.modelProviders(on: page.target.domain)

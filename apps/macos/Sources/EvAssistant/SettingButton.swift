@@ -54,12 +54,12 @@ struct SettingButton: NSViewRepresentable {
         private weak var current: NSMenuItem?
 
         func update(_ button: NSPopUpButton, from picker: SettingButton) {
-            // The catalog loads once per popover. Keep the tracking menu
-            // in place while an unrelated message streams into the feed.
-            guard previous?.selection != picker.selection || previous?.providers.isEmpty != picker.providers.isEmpty
-            else { return }
-            self.button = button
+            // Keep the menu in place through unrelated feed updates.
+            let old = previous
             previous = picker
+            guard old?.selection != picker.selection || old?.providers != picker.providers ||
+                old?.field != picker.field else { return }
+            self.button = button
             let menu = NSMenu()
             menu.autoenablesItems = false
             switch picker.field {
@@ -80,7 +80,7 @@ struct SettingButton: NSViewRepresentable {
             while let parent = menu?.supermenu {
                 menu = parent
             }
-            guard let button, button.isEnabled, let menu, menu === button.menu,
+            guard let button, button.isEnabled, item.isEnabled, let menu, menu === button.menu,
                   let action = item.representedObject as? Action else { return }
             previous?.perform(action)
         }
