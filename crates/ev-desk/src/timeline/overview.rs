@@ -66,6 +66,33 @@ impl<'a> Buckets<'a> {
     }
 }
 
+/// A narrow bucket can only extend forward from the first span.
+/// Bracket its end in the remaining row, then search that bracket. Large
+/// runs (including equal timestamps) still take logarithmic work.
+#[inline(never)] // keep the wide-span return small
+fn gallop_end(
+    rest: &[Endpoint],
+    now: i64,
+    limit: i64,
+    #[cfg(feature = "probe")] predicates: &mut usize,
+) -> usize {
+    #[cfg_attr(not(feature = "probe"), allow(unused_mut))]
+    let mut eligible = |span: &Endpoint| {
+        #[cfg(feature = "probe")]
+        {
+            *predicates += 1;
+        }
+        span.end_at(now) <= limit
+    };
+    let mut lo = 0;
+    let mut hi = 1.min(rest.len());
+    while hi > lo && eligible(&rest[hi - 1]) {
+        lo = hi;
+        hi = hi.saturating_mul(2).min(rest.len());
+    }
+    lo + rest[lo..hi].partition_point(eligible)
+}
+
 impl Iterator for Buckets<'_> {
     type Item = Bucket;
     fn next(&mut self) -> Option<Bucket> {
@@ -96,16 +123,14 @@ impl Iterator for Buckets<'_> {
         }
         let right = from + f64::from(NARROW) / self.scale;
         let limit = self.axis.time_before(right.min(self.to));
-        let end = self
-            .spans
-            .partition_point(|span| {
+        let end = self.at
+            + gallop_end(
+                &self.spans[self.at..],
+                self.now,
+                limit,
                 #[cfg(feature = "probe")]
-                {
-                    self.predicates += 1;
-                }
-                span.end_at(self.now) <= limit
-            })
-            .max(self.at);
+                &mut self.predicates,
+            );
         self.at = end;
         let last = self.spans.get(end - 1)?;
         #[cfg(feature = "probe")]
