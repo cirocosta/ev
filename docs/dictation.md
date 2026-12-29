@@ -1,12 +1,13 @@
-# Read dictation from a pipe
+# Dictation
 
 `ev dictate` sends audio to Codex and writes one JSON object per
 line to stdout. A client can show previews, then insert the final
 text into a draft. This command runs on the client machine. It does
 not start a session or submit the text to a model as a prompt.
 
-For on-device speech recognition in ev Assistant, use
-[Mac dictation](macos.md#dictate-a-draft). Use a
+An app that captures its own audio can send it through the
+[local socket](#local-socket). See [Mac dictation](macos.md#dictate-a-draft)
+for the composer controls. Use a
 [Live Voice room](voice-room-protocol.md) for a two-way call.
 
 ## Test the reader without audio
@@ -112,5 +113,27 @@ See the [event fixture](../crates/ev-voice/tests/fixtures/stdio.ndjson)
 for escaped quotes and newlines. The [stdio loop](../crates/ev-voice/src/dictate.rs)
 handles control input and output. The [CLI](../crates/ev-cli/src/dictate.rs)
 selects the local provider.
+
+## Local socket
+
+Open a WebSocket at `GET /v1/dictation` on the server's Unix socket.
+Send [`X-Ev-Client`](http-api-routes.md) with the upgrade. The
+server accepts one dictation at a time. A second request gets HTTP 409.
+The server uses its own dictation settings and Codex subscription.
+
+1. Wait for `{"type":"ready"}` before starting capture. The server
+   checks the role and login first. The first audio opens the Codex
+   connection.
+2. Stream mono 24 kHz signed PCM16, little-endian, in binary messages
+   of 2 to 4,800 bytes. Send whole samples without a WAV header.
+   Limit the recording to five minutes. A ten-second gap ends it.
+3. Read text messages while sending audio. Replace the preview with
+   each `{"type":"preview","text":"..."}`.
+4. Stop capture, send the last samples, then send the text message
+   `finish`. Insert only the `text` from a `final` message.
+
+Close the connection to cancel. On `{"type":"error","error":"..."}`
+or a disconnect before `final`, discard the preview. The server never
+adds the recording or transcript to a chat.
 
 [Scripts](scripting.md) | [Documentation](README.md)
