@@ -182,7 +182,7 @@ struct DictationBar: View {
     private var state: String {
         switch voice.stage {
         case .preparing: "Preparing…"
-        case .finishing: "Finishing…"
+        case .finishing: "Transcribing…"
         default: "Dictating"
         }
     }

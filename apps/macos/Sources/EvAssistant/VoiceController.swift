@@ -40,15 +40,18 @@ final class VoiceController: NSObject {
     @ObservationIgnored private let allow: @Sendable () async -> Bool
     @ObservationIgnored private let make: @MainActor (Microphone?) -> any Dictating
     private let finishTimeout: Duration
+    private let recordingLimit: Duration
     @ObservationIgnored private var context: Context?
     @ObservationIgnored private var speech: (any Dictating)?
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var ticket = 0
 
     init(
+        daemon: Daemon = Daemon(),
         allow: @escaping @Sendable () async -> Bool = Microphone.allow,
-        make: @escaping @MainActor (Microphone?) -> any Dictating = { Dictation(selected: $0) },
+        make: (@MainActor (Microphone?) -> any Dictating)? = nil,
         finishTimeout: Duration = .seconds(55),
+        recordingLimit: Duration = .seconds(300),
         rooms: @escaping LiveCall.Rooms = { endpoint, id, muted in
             CodexRoom(
                 link: endpoint.link, session: id, sound: MacSound(selected: endpoint.microphone),
@@ -57,8 +60,9 @@ final class VoiceController: NSObject {
         },
     ) {
         self.allow = allow
-        self.make = make
+        self.make = make ?? { Dictation(daemon: daemon, selected: $0) }
         self.finishTimeout = finishTimeout
+        self.recordingLimit = recordingLimit
         call = LiveCall(prepare: {}, bothSides: true, rooms: rooms)
     }
 
@@ -134,8 +138,11 @@ final class VoiceController: NSObject {
                 }
                 guard current(id) else { return }
                 stage = .recording
+                try await Task.sleep(for: recordingLimit)
+                guard current(id), stage == .recording else { return }
+                finishDictating()
             } catch {
-                guard current(id) else { return }
+                guard !Task.isCancelled, current(id) else { return }
                 stop()
                 notice = error.localizedDescription
             }
@@ -161,6 +168,7 @@ final class VoiceController: NSObject {
         guard stage == .recording else { return }
         let id = ticket
         stage = .finishing
+        pending?.cancel()
         speech?.finish()
         guard stage == .finishing else { return }
         pending = Task {

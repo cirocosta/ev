@@ -25,7 +25,7 @@ struct MicButton: NSViewRepresentable {
             .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
         button.contentTintColor = .labelColor
         button.setAccessibilityLabel(live ? "Finish dictation" : "Dictate")
-        button.toolTip = live ? "Finish dictation" : "Hold to dictate. Right-click to choose a microphone."
+        button.toolTip = live ? "Finish dictation" : "Hold to dictate with Codex. Right-click to choose a microphone."
     }
 
     final class Press: NSButton {

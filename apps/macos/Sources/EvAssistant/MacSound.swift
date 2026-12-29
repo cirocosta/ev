@@ -127,7 +127,7 @@ final class MacSound: RoomSound {
     }
 
     func makeTap(_ source: AVAudioFormat) throws -> AudioGraph.Tap {
-        let input = try RoomInput(source)
+        let input = try VoiceInput(source)
         return { [weak self] buffer, when in
             guard let self, when.isHostTimeValid,
                   let gate = state.withLockIfAvailable({ ($0.epoch, $0.opened) }),
@@ -148,7 +148,7 @@ final class MacSound: RoomSound {
 
 /// Used by one tap, serially. No partial packet or resampler state
 /// survives a mute, including the buffer that straddles an unmute.
-private final class RoomInput: @unchecked Sendable {
+final class VoiceInput: @unchecked Sendable {
     private let level = MacSound.inputLevel
     private let converter: AVAudioConverter
     private var packets = Packetizer()
@@ -174,6 +174,11 @@ private final class RoomInput: @unchecked Sendable {
             packets.reset()
             converter.reset()
         }
+        try samples(buffer) { packets.append($0, emit: emit) }
+    }
+
+    /// Dictation can send a final short buffer. Only rooms need fixed packets.
+    func samples(_ buffer: AVAudioPCMBuffer, consume: (UnsafeBufferPointer<Int16>) -> Void) throws {
         let frames = CaptureScratch.frames(for: buffer.frameLength, from: buffer.format, to: scratch.format)
         guard let output = scratch.buffer(holding: frames) else { throw SoundFailure.conversion }
         var supplied = false
@@ -191,6 +196,6 @@ private final class RoomInput: @unchecked Sendable {
             throw SoundFailure.conversion
         }
         level.hear(buffer)
-        packets.append(UnsafeBufferPointer(start: pcm, count: Int(output.frameLength)), emit: emit)
+        consume(UnsafeBufferPointer(start: pcm, count: Int(output.frameLength)))
     }
 }
