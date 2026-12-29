@@ -223,6 +223,70 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     #expect(list.selectedRow == row)
 }
 
+@MainActor @Test func `detached sidebar notifications cannot switch assistants`() async throws {
+    let server = CatalogServer()
+    let book = Notebook(daemon: Daemon(http: server))
+    await book.refresh()
+    let rect = NSRect(x: 0, y: 0, width: 780, height: 640)
+    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let show = installHome(book, in: window)
+    defer { window.contentView = nil }
+    show(true)
+    let host = try #require(window.contentView)
+    let table = try #require(control(NSTableView.self, in: host))
+    show(false)
+    try #require(table.window == nil)
+    table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+    #expect(book.selection == .primary)
+    show(true)
+    #expect(table.selectedRow == 0)
+    #expect(book.selection == .primary)
+}
+
+@MainActor @Test func `sidebar commands expire when the menu loses its profile`() throws {
+    let id = "a1234567890123456789012345678901"
+    let original = Profile(id: id, name: "Notes", instructions: "", project: nil, revision: "1")
+    let renamed = Profile(id: id, name: "Notes 2", instructions: "", project: nil, revision: "2")
+    let rect = NSRect(x: 0, y: 0, width: 228, height: 520)
+    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let sidebar = AssistantScroll(frame: rect)
+    window.contentView = sidebar
+    defer { window.contentView = nil }
+    var editor: ProfileEdit?
+    func update(_ profile: Profile?, suspended: Bool = false) {
+        sidebar.update(AssistantTable(
+            entries: profile.map { [CatalogEntry(config: $0, current: nil)] } ?? [],
+            selected: .named(id), suspended: suspended, filter: "",
+            select: { _ in Issue.record("programmatic selection changed the conversation") },
+            edit: { editor = $0 },
+        ))
+        sidebar.layoutSubtreeIfNeeded()
+    }
+    let table = try #require(control(NSTableView.self, in: sidebar))
+    let menu = try #require(table.menu)
+    update(original)
+    try #require(table.selectedRow == 2)
+    sidebar.menuNeedsUpdate(menu)
+    let command = try #require(menu.items.first)
+    let action = try #require(command.action)
+    func invoke() {
+        _ = NSApp.sendAction(action, to: sidebar, from: command)
+    }
+    invoke()
+    #expect(editor == .rename(original))
+    editor = nil
+    update(renamed)
+    invoke()
+    #expect(editor == nil)
+    update(nil)
+    invoke()
+    #expect(editor == nil)
+    update(nil, suspended: true)
+    update(original)
+    invoke()
+    #expect(editor == nil)
+}
+
 @MainActor @Test func `reopening the sidebar reflects a change of server while hidden`() async throws {
     let server = CatalogServer()
     let book = Notebook(daemon: Daemon(http: server))

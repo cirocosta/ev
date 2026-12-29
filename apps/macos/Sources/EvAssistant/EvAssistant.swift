@@ -155,7 +155,7 @@ struct Home: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // Create the outline only after the first open.
+            // Create the list only after the first open.
             if sidebar || openedSidebar {
                 AssistantSidebar(
                     list: AssistantList(
