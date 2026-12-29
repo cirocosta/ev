@@ -244,7 +244,7 @@ fn status(rng: &mut Rng) -> SessionStatus {
     match rng.below(100) {
         0..=49 => SessionStatus::Idle,
         50..=84 => SessionStatus::Running,
-        92..=96 => SessionStatus::Question,
+        85..=96 => SessionStatus::Question,
         _ => SessionStatus::Closed,
     }
 }
