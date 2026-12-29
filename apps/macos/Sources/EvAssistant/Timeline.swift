@@ -272,7 +272,8 @@ final class MessageScroll: NSScrollView {
     }
 
     private func replace(_ removed: Range<Int>, with added: Range<Int>, previousCount: Int) {
-        recent = RecentRows()
+        // new replies below the reader leave earlier row numbers intact.
+        recent.discard(from: removed.lowerBound)
         for index in removed {
             heights[index] = nil
             prepared[index] = nil
