@@ -2288,6 +2288,8 @@ fn timeline_frames(run: &mut Run, step: fn(&mut crate::timeline::TimelineView, b
         );
         let walk = |bench: &mut dyn Bench| {
             seed.restore(bench);
+            bench.nudge();
+            bench.settle(&mut timeline_ready);
             let mut path = [seed; STEPS + 1];
             path[0] = TimelinePoint::read(bench);
             for (i, point) in path.iter_mut().enumerate().skip(1) {
@@ -2296,7 +2298,10 @@ fn timeline_frames(run: &mut Run, step: fn(&mut crate::timeline::TimelineView, b
                     i <= STEPS / 2,
                 );
                 bench.nudge();
+                // A later position can cancel the current glyph job.
+                // Warm the exact painted position before moving on.
                 bench.frame();
+                bench.settle(&mut timeline_ready);
                 *point = TimelinePoint::read(bench);
                 point.assert_fixture(seed);
             }
@@ -2310,6 +2315,8 @@ fn timeline_frames(run: &mut Run, step: fn(&mut crate::timeline::TimelineView, b
             assert_eq!(first, second, "warm window {i} is identical");
         }
         seed.restore(bench);
+        bench.nudge();
+        bench.settle(&mut timeline_ready);
         assert_eq!(
             TimelinePoint::read(bench),
             path[0],
