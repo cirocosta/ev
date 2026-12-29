@@ -53,10 +53,16 @@ struct ModelPicker: View {
                     Spacer()
                     Button("Retry") { attempt += 1 }
                 }
-            } else if let error = page.modelError {
+            }
+            switch page.modelError {
+            case .unconfirmed:
+                Text("Couldn’t confirm the change. Showing the last known model and effort.").font(.callout)
+            case let .notice(error):
                 Text(error).font(.callout).textSelection(.enabled)
-            } else if let hint {
-                Text(hint).font(.callout).foregroundStyle(.secondary)
+            case nil:
+                if failure == nil, let hint {
+                    Text(hint).font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
         .task(id: attempt) { await load() }
