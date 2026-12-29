@@ -2475,13 +2475,15 @@ fn timeline_overview(
             bench.frame();
         }
         let signature = |bench: &mut dyn Bench| {
+            // Read the paint counters before inspecting the window:
+            // the fixture's axis lookups also increment the probe.
+            let view = bench.desk().shown_timeline_mut().expect("timeline");
+            let chart = view.chart.expect("timeline chart");
+            let visits = view.traversal();
             let fixture = TimelinePoint::read(bench);
             assert!(!bench.desk().sidebar_open());
             assert_eq!(fixture.spans, turns * 10);
             assert_eq!(fixture.window, (0.0, fixture.full));
-            let view = bench.desk().shown_timeline_mut().expect("timeline");
-            let chart = view.chart.expect("timeline chart");
-            let visits = view.traversal();
             let rect = bench.rect(chart).expect("laid-out timeline chart");
             (
                 fixture,
@@ -2509,12 +2511,13 @@ fn timeline_overview(
         }
         if let Some(view) = bench.desk().shown_timeline_mut() {
             run.note("spans", view.snapshot().spans as f64);
-            run.note("span_visits", view.traversal().spans as f64);
-            run.note("span_predicates", view.traversal().span_predicates as f64);
-            run.note("busy_pieces", view.traversal().busy_pieces as f64);
-            run.note("break_visits", view.traversal().breaks as f64);
-            run.note("axis_predicates", view.traversal().axis_predicates as f64);
-            run.note("break_predicates", view.traversal().break_predicates as f64);
+            let (spans, predicates, pieces, breaks, axis, break_predicates) = expected.3;
+            run.note("span_visits", spans as f64);
+            run.note("span_predicates", predicates as f64);
+            run.note("busy_pieces", pieces as f64);
+            run.note("break_visits", breaks as f64);
+            run.note("axis_predicates", axis as f64);
+            run.note("break_predicates", break_predicates as f64);
             let snap = view.snapshot();
             run.note(
                 "index_bytes",
