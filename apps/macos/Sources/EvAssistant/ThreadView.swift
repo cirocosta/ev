@@ -93,7 +93,12 @@ private struct ConversationView: View {
                 .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
                 .frame(maxWidth: .infinity)
                 .onChange(of: view.question?.id, initial: true) { previous, question in
-                    let editor = (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder as? NSTextView
+                    let responder = (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder
+                    // Loading a chapter must not interrupt arrow keys or type selection.
+                    if let table = responder as? NSTableView, table.enclosingScrollView is AssistantScroll {
+                        return
+                    }
+                    let editor = responder as? NSTextView
                     // leave search fields and text composition alone.
                     if focus == nil && editor != nil || editor?.hasMarkedText() == true {
                         return

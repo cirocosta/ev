@@ -169,9 +169,22 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     #expect(!window.isVisible && !window.isKeyWindow)
 }
 
+@MainActor private func checkNarrowing(_ list: NSTableView, row: Int, search: (String) -> Void) {
+    search("Assistant 71")
+    #expect(list.selectedRow == -1)
+    search("")
+    #expect(list.selectedRow == row)
+    // Too few names follow 71 to keep it at the top.
+    #expect(abs(list.visibleRect.maxY - list.frame.maxY) <= 0.5)
+    search("Assistant 40")
+    #expect(list.selectedRow == 1)
+    let resultY = list.rect(ofRow: 1).minY - list.visibleRect.minY
+    search("")
+    #expect(abs(list.rect(ofRow: row).minY - list.visibleRect.minY - resultY) <= 0.5)
+}
+
 @MainActor @Test func `sidebar search keeps the visible assistant and offscreen selection`() throws {
-    let book = Notebook(daemon: Daemon(http: CatalogServer()))
-    let entries = (1 ... 80).map { index in
+    var entries = (1 ... 80).map { index in
         let profile = Profile(
             id: String(format: "%032x", index), name: "Assistant \(index)",
             instructions: "", project: nil, revision: "1",
@@ -179,31 +192,25 @@ func `closing a focused sidebar clears the field editor and restores selection`(
         return CatalogEntry(config: profile, current: nil)
     }
     let selected = AssistantID.named(entries[39].config.id)
-    func sidebar(_ filter: String) -> AssistantList {
-        AssistantList(
-            book: book, editor: .constant(nil), filter: .constant(filter),
-            named: entries, selected: selected, loading: false, suspended: false,
-        )
-    }
-    let rect = NSRect(x: 0, y: 0, width: 228, height: 520)
+    let rect = NSRect(x: 0, y: 0, width: 228, height: 433)
     let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
-    let host = NSHostingView(rootView: sidebar(""))
-    host.sizingOptions = []
-    window.contentView = host
+    let sidebar = AssistantScroll(frame: rect)
+    window.contentView = sidebar
     defer { window.contentView = nil }
-    host.layoutSubtreeIfNeeded()
-    let list = try #require(control(NSTableView.self, in: host))
-    let row = 41 // Default, heading and 39 previous names.
-    list.scrollRowToVisible(row + 3)
-    host.layoutSubtreeIfNeeded()
-    let y = list.rect(ofRow: row).minY - list.visibleRect.minY
-    try #require(list.visibleRect.minY > 0)
-
-    func search(_ filter: String) {
-        host.rootView = sidebar(filter)
-        host.layoutSubtreeIfNeeded()
+    func search(_ filter: String, selected id: AssistantID? = nil) {
+        sidebar.update(AssistantTable(
+            entries: entries, selected: id ?? selected, suspended: false, filter: filter,
+            select: { _ in Issue.record("filtering changed the conversation") }, edit: { _ in },
+        ))
+        sidebar.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
     }
+    search("")
+    let list = try #require(control(NSTableView.self, in: sidebar))
+    let row = 41 // Default, heading and 39 previous names.
+    list.scrollRowToVisible(row + 3)
+    let y = list.rect(ofRow: row).minY - list.visibleRect.minY
+    try #require(list.visibleRect.minY > 0)
 
     // Hide just Default, then put it back above the viewport.
     search("s")
@@ -213,14 +220,23 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     search("")
     #expect(abs(list.rect(ofRow: row).minY - list.visibleRect.minY - y) <= 0.5)
 
-    search("Assistant 71")
-    #expect(list.selectedRow == -1)
+    let first = entries.removeFirst()
+    entries.append(first)
     search("")
-    #expect(list.selectedRow == row)
+    #expect(list.selectedRow == row - 1)
+    #expect(abs(list.rect(ofRow: row - 1).minY - list.visibleRect.minY - y) <= 0.5)
+    entries.insert(entries.removeLast(), at: 0)
+    search("")
+    checkNarrowing(list, row: row) { search($0) }
     search("Assistant 40")
-    #expect(list.selectedRow == 1)
+    search("Assistant 40", selected: .primary)
+    #expect(list.selectedRow == -1)
+    search("No match")
+    #expect(list.numberOfRows == 1 && list.selectedRow == -1)
+    window.setContentSize(NSSize(width: 206, height: 310))
     search("")
     #expect(list.selectedRow == row)
+    #expect(list.visibleRect.minY == 0)
 }
 
 @MainActor @Test func `detached sidebar notifications cannot switch assistants`() async throws {
@@ -253,10 +269,10 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     window.contentView = sidebar
     defer { window.contentView = nil }
     var editor: ProfileEdit?
-    func update(_ profile: Profile?, suspended: Bool = false) {
+    func update(_ profile: Profile?, suspended: Bool = false, selected: AssistantID? = nil) {
         sidebar.update(AssistantTable(
             entries: profile.map { [CatalogEntry(config: $0, current: nil)] } ?? [],
-            selected: .named(id), suspended: suspended, filter: "",
+            selected: selected ?? .named(id), suspended: suspended, filter: "",
             select: { _ in Issue.record("programmatic selection changed the conversation") },
             edit: { editor = $0 },
         ))
@@ -264,9 +280,18 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     }
     let table = try #require(control(NSTableView.self, in: sidebar))
     let menu = try #require(table.menu)
+    update(original, selected: .primary)
+    sidebar.menuNeedsUpdate(menu)
+    #expect(menu.items.isEmpty)
+    table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+    #expect(table.selectedRow == 0)
     update(original)
     try #require(table.selectedRow == 2)
     sidebar.menuNeedsUpdate(menu)
+    #expect(menu.items.map(\.title) == ["Rename Assistant…", "Edit Instructions…"])
+    let instructions = try #require(menu.items.last)
+    _ = try NSApp.sendAction(#require(instructions.action), to: sidebar, from: instructions)
+    #expect(editor == .instructions(original))
     let command = try #require(menu.items.first)
     let action = try #require(command.action)
     func invoke() {
@@ -285,6 +310,48 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     update(original)
     invoke()
     #expect(editor == nil)
+}
+
+@MainActor @Test func `sidebar cells expose duplicate names and activity to accessibility`() throws {
+    let sample = SampleChapter()
+    let running = try JSONDecoder().decode(Chapter.self, from: Data("{\(sample.identity),\"status\":\"running\"}".utf8))
+    let entries = [sample.id, sample.worker].map { id in
+        CatalogEntry(
+            config: Profile(id: id, name: "Notes", instructions: "", project: nil, revision: "1"),
+            current: id == sample.id ? running : nil,
+        )
+    }
+    let rect = NSRect(x: 0, y: 0, width: 228, height: 520)
+    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let sidebar = AssistantScroll(frame: rect)
+    window.contentView = sidebar
+    defer { window.contentView = nil }
+    sidebar.update(AssistantTable(
+        entries: entries, selected: .primary, suspended: false, filter: "", select: { _ in }, edit: { _ in },
+    ))
+    sidebar.layoutSubtreeIfNeeded()
+    let table = try #require(control(NSTableView.self, in: sidebar))
+    #expect(table.accessibilityLabel() == "Sidebar")
+    func cell(_ row: Int) throws -> NSView {
+        try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+    }
+    #expect(try cell(1).accessibilityRole()?.rawValue == "AXHeading")
+    let busy = try cell(2)
+    #expect(busy.accessibilityRole() == .staticText)
+    #expect(busy.accessibilityValue() as? String == "Notes, \(sample.id.prefix(8)), Running")
+    #expect(try cell(3).accessibilityValue() as? String == "Notes, \(sample.worker.prefix(8))")
+    let showMenu = #selector(NSView.accessibilityPerformShowMenu)
+    #expect(busy.isAccessibilitySelectorAllowed(showMenu))
+    #expect(try !cell(0).isAccessibilitySelectorAllowed(showMenu))
+    let menu = try #require(table.menu)
+    #expect(busy.accessibilityPerformShowMenu())
+    sidebar.menuNeedsUpdate(menu)
+    #expect(menu.items.first?.representedObject as? ProfileEdit == .rename(entries[0].config))
+    #expect(table.selectedRow == 0)
+    // Detach before AppKit starts tracking the menu.
+    window.contentView = nil
+    #expect(menu.items.isEmpty)
+    #expect(!busy.accessibilityPerformShowMenu())
 }
 
 @MainActor @Test func `reopening the sidebar reflects a change of server while hidden`() async throws {
