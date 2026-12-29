@@ -1117,6 +1117,24 @@ mod tests {
         request.messages.truncate(2);
         check(&request);
     }
+    fn adapters() -> (Chat, crate::codex::Codex) {
+        let chat = Chat::new(Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/tools".into(),
+            Arc::new(|| Ok(String::new())),
+        ))
+        .unwrap();
+        let codex = crate::codex::Codex::new(crate::codex::Config {
+            model: "gpt-test".into(),
+            effort: "high".into(),
+            home: "/none".into(),
+            codex_home: "/none".into(),
+            version: "test".into(),
+        })
+        .unwrap();
+        (chat, codex)
+    }
     /// Tools are written from the request itself, as the `Value` that both
     /// adapters used to build is.
     #[test]
@@ -1133,21 +1151,7 @@ mod tests {
             tools: serde_json::from_value(offered).unwrap(),
             ..Request::default()
         };
-        let chat = Chat::new(Config::new(
-            "router".into(),
-            "claude-sonnet-5".into(),
-            "https://example.com/tools".into(),
-            Arc::new(|| Ok(String::new())),
-        ))
-        .unwrap();
-        let codex = crate::codex::Codex::new(crate::codex::Config {
-            model: "gpt-test".into(),
-            effort: "high".into(),
-            home: "/none".into(),
-            codex_home: "/none".into(),
-            version: "test".into(),
-        })
-        .unwrap();
+        let (chat, codex) = adapters();
         let expected = [
             json!([
                 {"type":"function","function":{"name":"read","description":"Reads\na \"file\"","parameters":schema}},
@@ -1168,6 +1172,57 @@ mod tests {
         request.tools.clear();
         assert_eq!(chat.body(&request).unwrap()["tools"], json!([]));
         assert_eq!(codex.body(&request).unwrap()["tools"], json!([]));
+    }
+    /// An adapter keeps what it sent of the history, never the tools: each
+    /// call offers those of its own request, however the last one differed.
+    #[test]
+    fn a_later_call_offers_only_its_own_tools() {
+        let tools = |tools: Value| serde_json::from_value(tools).unwrap();
+        let old = json!({"name":"read","description":"old","parameters":{"scope":"wide"}});
+        let new = json!({"name":"read","description":"new","parameters":{"scope":"narrow"}});
+        let revoked = json!({"name":"revoked","description":"gone","parameters":{}});
+        let (chat, codex) = adapters();
+        let mut request = Request {
+            messages: vec![
+                Message {
+                    role: "user".into(),
+                    text: "hello".into(),
+                    ..Message::default()
+                }
+                .into(),
+            ],
+            ..Request::default()
+        };
+        for offered in [
+            json!([old, revoked]),
+            json!([new]),
+            json!([]),
+            json!([revoked, new]),
+            json!([old]),
+        ] {
+            request.tools = tools(offered.clone());
+            let bodies = [
+                chat.encode(&request, false).unwrap(),
+                chat.encode(&request, true).unwrap(),
+                codex.encode(&request, false).unwrap(),
+                codex.encode(&request, true).unwrap(),
+            ];
+            for (body, function) in bodies.iter().zip([true, true, false, false]) {
+                let body: Value = serde_json::from_slice(body).unwrap();
+                let sent: Vec<_> = body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|tool| if function { &tool["function"] } else { tool })
+                    .map(|tool| json!({"name":tool["name"],"description":tool["description"],"parameters":tool["parameters"]}))
+                    .collect();
+                assert_eq!(json!(sent), offered);
+                for word in ["revoked", "old", "wide", "new", "narrow"] {
+                    let names = |value: &Value| value.to_string().contains(word);
+                    assert_eq!(names(&body), names(&offered), "{word}: {offered}");
+                }
+            }
+        }
     }
     #[test]
     fn only_anthropic_chat_models_mark_breakpoints() {
