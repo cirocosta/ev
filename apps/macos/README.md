@@ -72,6 +72,31 @@ test -S "${EV_STATE:?set EV_STATE to the test state directory}/ev.sock" &&
     EV_MAC_TEST_SOCKET="$EV_STATE/ev.sock" make -C apps/macos test
 ```
 
+### Check a long draft
+
+Use an empty draft in a test assistant. Make the window narrow enough
+that opening a sidebar wraps each numbered line. This command replaces
+the clipboard.
+
+```sh
+{
+    jot -w 'Line %d. Keep this thought in view as it wraps and the window changes size.' 40
+    printf 'One last thing.'
+} | pbcopy
+```
+
+On a MacBook, use Fn-Up for Page Up and Fn-Down for Page Down.
+
+1. Paste with Cmd-V. Click in line 37. Press Cmd-B twice, then Cmd-R
+   twice. Check that the caret stays on screen and the text stays
+   visible throughout.
+2. Press Cmd-Down, then Page Up twice. Note the first full line.
+   Toggle each sidebar again. Check that the same text stays near
+   the top.
+3. Click in a visible line. Press Page Down until you see "One last
+   thing." Toggle the sidebars. The last line should stay in view.
+4. Press Cmd-A, then Delete to clear the draft.
+
 ### Replay a call without a microphone
 
 Use an open, idle assistant on the test server. Keep the draft empty.
