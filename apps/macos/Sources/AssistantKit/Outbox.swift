@@ -29,7 +29,7 @@ struct SavedSend: OutboxEntry {
         }
         guard [input.id, target.session, target.incarnation].allSatisfy(LinkedStatusRequest.validID),
               !target.domain.account.isEmpty, !target.domain.server.isEmpty, !input.lineage.isEmpty,
-              input.text.utf8.count <= 1 << 20, input.attachments.count <= 8,
+              input.text.utf8.count <= 1 << 20, input.attachments.count <= 8, input.draftText != nil,
               !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !input.attachments.isEmpty
         else { return false }
         // Attachment can decode incomplete historical events. A retry

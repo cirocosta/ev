@@ -46,7 +46,7 @@ package final class ChatRow: Identifiable, Sendable {
         let blocks: [MarkdownBlock]
         switch item.kind {
         case .thinking, .tool: return
-        case let .turnEnd(summary) where summary.end.status == "done": return
+        case let .turnEnd(summary) where summary.end.status == "done" && summary.editedFiles == 0: return
         case let .assistant(text):
             guard !item.isPreamble else { return }
             blocks = MarkdownBlock.cached(text)
@@ -117,6 +117,7 @@ package struct Conversation: Sendable {
     package let goal: Goal?
     package let checklist: Checklist?
     package let closed: Bool
+    package var cwd = ""
 
     /// The journal replaces a suffix of immutable rows. The window can
     /// skip snapshots, and delivery changes a row without changing its ID.
@@ -259,7 +260,7 @@ struct Journal {
             turn: transcript.runningTurn, endedTurns: transcript.endedTurns, settings: settings,
             activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
             waiting: transcript.waiting, children: transcript.linked.rows, reports: reports,
-            goal: transcript.goal, checklist: transcript.checklist, closed: closed,
+            goal: transcript.goal, checklist: transcript.checklist, closed: closed, cwd: transcript.cwd,
         )
     }
 

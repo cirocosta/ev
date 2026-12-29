@@ -13,6 +13,8 @@ package struct ActivityRun: Sendable {
         package var failed = false
         package var parent: String?
         package var calls = 0
+        /// Kept separate from the copyable, public activity label.
+        package var file: String?
     }
 
     package let title: String
@@ -116,6 +118,7 @@ package struct ActivityRun: Sendable {
             line.note = live ? "Running" : "No result"
         }
         line.subject = source.activitySubject
+        line.file = line.note.isEmpty ? source.previewPath : nil
         if source.call.name == "Bash", line.note.isEmpty {
             line.title = "Ran"
         }
@@ -139,6 +142,13 @@ extension FeedItem {
 }
 
 private extension ToolItem {
+    var previewPath: String? {
+        guard result != nil, ["read_file", "write_file", "edit_file"].contains(call.name),
+              let path = call.arguments["path"]?.string ?? call.arguments["file_path"]?.string,
+              path.utf8.count <= 4096 else { return nil }
+        return path
+    }
+
     /// ToolPresentation normally includes arguments and unknown names.
     /// Project the action before choosing the verb. Never use its subject,
     /// which can also come from a historical approval's free-form effect.

@@ -23,26 +23,53 @@ package struct Submission: Identifiable, Codable, Equatable, Sendable {
     package let planning: Bool
     package let text: String
     package let attachments: [Attachment]
+    /// Freeze the actual wire text. The extra metadata only restores
+    /// removable chips if this message needs attention after a relaunch.
+    let references: [FileReference]?
 
-    package init(_ view: Conversation, text: String, attachments: [Attachment] = []) throws {
+    static func compose(_ text: String, _ references: [FileReference]) -> String {
+        guard !references.isEmpty else { return text }
+        let suffix = references.map(\.location).joined(separator: "\n")
+        return text.isEmpty ? suffix : text + "\n\n" + suffix
+    }
+
+    var draftText: String? {
+        guard let references else { return text }
+        guard !references.isEmpty,
+              references.allSatisfy({ FileReference.valid($0.path) && ($0.lines?.lowerBound ?? 1) > 0 })
+        else { return nil }
+        let ending = Self.compose("", references)
+        if text.utf8.elementsEqual(ending.utf8) {
+            return ""
+        }
+        let bytes = ("\n\n" + ending).utf8
+        guard text.utf8.suffix(bytes.count).elementsEqual(bytes) else { return nil }
+        return String(bytes: text.utf8.dropLast(bytes.count), encoding: .utf8)
+    }
+
+    package init(
+        _ view: Conversation, text: String, attachments: [Attachment] = [], references: [FileReference] = [],
+    ) throws {
         guard !view.closed, !view.lineage.isEmpty else {
             throw DaemonError.invalid("Wait for a live chapter.")
         }
         guard view.question == nil else {
             throw DaemonError.invalid("Answer or decline the question before sending a message.")
         }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
+        let message = Self.compose(text, references)
+        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
             throw DaemonError.invalid("Write a message or add an image.")
         }
-        guard text.utf8.count <= 1 << 20 else {
+        guard message.utf8.count <= 1 << 20 else {
             throw DaemonError.invalid("Keep the message under 1 MiB.")
         }
         id = newID()
         target = view.target
         lineage = view.lineage
         planning = view.planning
-        self.text = text
+        self.text = message
         self.attachments = attachments
+        self.references = references.isEmpty ? nil : references
     }
 
     func body(takeControl: Bool) throws -> Data {

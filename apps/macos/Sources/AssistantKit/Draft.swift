@@ -9,6 +9,7 @@ package final class Draft: Identifiable {
     package let target: Target
     package var text = ""
     package var attachments: [Attachment] = []
+    package private(set) var references: [FileReference] = []
     private let outbox: Outbox
     private var outbound: SavedSend?
     package var pending: Submission? {
@@ -21,7 +22,27 @@ package final class Draft: Identifiable {
     package var notice: String?
 
     package var hasContent: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !references.isEmpty
+    }
+
+    package var message: String {
+        Submission.compose(text, references)
+    }
+
+    @discardableResult
+    package func add(_ file: FileReference) -> Bool {
+        guard pending == nil, !busy, FileReference.valid(file.path), (file.lines?.lowerBound ?? 1) > 0 else {
+            return false
+        }
+        if !references.contains(file) {
+            references.append(file)
+        }
+        return true
+    }
+
+    package func remove(_ file: FileReference) {
+        guard pending == nil, !busy else { return }
+        references.removeAll { $0 == file }
     }
 
     init(target: Target, outbox: Outbox) {
@@ -32,7 +53,8 @@ package final class Draft: Identifiable {
     convenience init(restoring saved: SavedSend, outbox: Outbox) {
         self.init(target: saved.input.target, outbox: outbox)
         outbound = saved
-        text = saved.input.text
+        text = saved.input.draftText ?? saved.input.text
+        references = saved.input.references ?? []
         attachments = saved.input.attachments
         screenshots = attachments.count
         notice = "Delivery is unconfirmed. Check the status before sending again."
@@ -123,7 +145,7 @@ package final class Draft: Identifiable {
     package func send(_ view: Conversation, via daemon: Daemon) async {
         guard view.target == target, pending == nil, !busy, !uploading else { return }
         do {
-            let input = try Submission(view, text: text, attachments: attachments)
+            let input = try Submission(view, text: text, attachments: attachments, references: references)
             await deliver(input, via: daemon, takingControl: false)
         } catch {
             notice = error.localizedDescription
@@ -134,7 +156,7 @@ package final class Draft: Identifiable {
     /// about a later reconnect or a change of Plan mode.
     package func restriction(in view: Conversation) -> String? {
         guard let input = pending, !view.closed, view.target == input.target,
-              input.text == text, input.attachments == attachments
+              matches(input)
         else { return "This draft or chapter changed. Review the conversation before sending." }
         if view.lineage != input.lineage {
             return "The chapter history changed. Check the conversation before sending a new message."
@@ -206,9 +228,14 @@ package final class Draft: Identifiable {
         }
     }
 
+    private func matches(_ input: Submission) -> Bool {
+        input.text == message && input.references ?? [] == references && input.attachments == attachments
+    }
+
     private func finish(_ input: Submission) {
-        if input.text == text, input.attachments == attachments {
+        if matches(input) {
             text = ""
+            references.removeAll()
             attachments.removeAll()
             screenshots = 0
         }
@@ -276,6 +303,7 @@ package final class Draft: Identifiable {
             screenshots = 0
             text = ""
             attachments = []
+            references.removeAll()
         }
         needsControl = false
         canRetry = false
