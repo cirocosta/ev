@@ -6,8 +6,8 @@ session with a goal. Work stays on that machine. Come back to the same
 conversation from any of the three.
 
 Use a session for a task you can finish and archive. Return to a
-machine's assistant for ongoing work across projects. Archiving a
-session keeps its history and discards any working copy ev made for it.
+machine's assistant for ongoing work across projects. EV-created
+workspaces are disposable; a session's conversation history is durable.
 
 ## From GitHub issue to fix
 
@@ -26,10 +26,10 @@ ev ask --remote build --cwd /srv/ledger --detach \
 ```
 
 Open the same sessions in [Desk](docs/desk.md) to review plans,
-steer the work, and inspect diffs. Over a private tailnet, both clients
-can reach ev on your workstation or on [remote machines](docs/remote.md),
-such as Google Cloud VMs. [Schedule a turn](docs/schedules.md) in a
-session on one of those VMs to run tests overnight.
+steer the work, and inspect diffs. A private tailnet can connect your
+clients to ev on your workstation or on [remote machines](docs/remote.md),
+such as cloud VMs. Connect only machines and clients you trust; a
+private network is not itself permission to access a server.
 
 ```mermaid
 flowchart LR
@@ -42,8 +42,15 @@ flowchart LR
 ```
 
 Return to your assistant for a summary of what shipped and what's
-still open. Push commits or copy out files you need, then archive the
-finished sessions yourself: archiving deletes ev's working copies.
+still open. Before archiving a session, save the files you need:
+
+- An existing directory selected with `--cwd` stays in place.
+- An EV-created [workspace](docs/workspaces.md) is discarded on archive,
+  including files written at its root. The original inputs are untouched.
+  Push commits or copy out files you want to keep first.
+
+Archive EV-created workspaces yourself: the assistant's archive action
+refuses them. The conversation history remains available.
 
 ## Inside an ev machine
 
