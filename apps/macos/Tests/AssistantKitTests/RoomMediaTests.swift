@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import EvKit
 import Foundation
+import Network
 import Testing
 
 private func room() -> RoomKey {
@@ -132,6 +133,44 @@ func `dictation reports a refusal while starting the microphone`(hasAudio: Bool)
     await #expect(throws: DaemonError.invalid("Run codex login.")) {
         _ = try await stream.transcribe(input.stream) { _ in Issue.record("unexpected preview") }
     }
+}
+
+@Test func `dictation reports the final when preview display falls behind`() async throws {
+    let peer = try Peer()
+    let socket = RoomMedia(path: peer.path, request: Handshake(dictation: "mac-test"), reply: .text)
+    defer { socket.close() }
+    let last = #"{"type":"preview","text":"part 6"}"#
+    let final = #"{"type":"final","text":"confirmed"}"#
+    async let reply = peer.exchange { fd, request in
+        let ready = peer.event(#"{"type":"ready"}"#)
+        try peer.writeBytes(Data(response(request).utf8) + ready, to: fd)
+        _ = try peer.frame(0x82, from: fd)
+        for i in 1 ... 6 {
+            let preview = peer.event(#"{"type":"preview","text":"part \#(i)"}"#)
+            try peer.writeBytes(preview, to: fd)
+        }
+        _ = try peer.frame(0x81, from: fd)
+        try peer.writeBytes(peer.event(final), to: fd)
+        // Cross both outstanding reads and one new one. Keep the
+        // application reader paused until the peer has closed.
+        for _ in 0 ..< 3 {
+            try peer.writeBytes(Data([0x89, 1, 1]), to: fd)
+            _ = try peer.frame(0x8A, from: fd)
+        }
+        try peer.writeBytes(Data([0x88, 0]), to: fd)
+        try peer.waitForClose(fd, acceptReply: true)
+        return Data()
+    }
+    _ = try await socket.receive()
+    for (packet, opcode) in [(Data([1, 0]), NWProtocolWebSocket.Opcode.binary), (Data("finish".utf8), .text)] {
+        let failed = await withCheckedContinuation { done in
+            socket.send(packet, as: opcode) { done.resume(returning: $0) }
+        }
+        #expect(!failed)
+    }
+    _ = try await reply
+    #expect(try await socket.receive() == Data(last.utf8))
+    #expect(try await socket.receive() == Data(final.utf8))
 }
 
 private extension Peer {
@@ -294,7 +333,9 @@ private final class Peer: Sendable {
         let fd = accept(listener, nil, nil)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { Darwin.close(fd) }
-        var timeout = timeval(tv_sec: 4, tv_usec: 0)
+        // Some clients wait for the main actor, shared with AppKit
+        // layout tests. Keep a watchdog without timing that work.
+        var timeout = timeval(tv_sec: 15, tv_usec: 0)
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
