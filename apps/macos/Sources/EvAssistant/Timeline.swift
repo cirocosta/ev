@@ -125,6 +125,12 @@ private struct Earlier: View {
 }
 
 final class MessageScroll: NSScrollView {
+    /// An estimated row above the viewport can change height mid-gesture.
+    /// Keep the new height and the matching scroll offset in one frame.
+    override static var isCompatibleWithResponsiveScrolling: Bool {
+        false
+    }
+
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
     private var source: Timeline?
