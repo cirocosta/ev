@@ -63,8 +63,9 @@ the [repository version](../../CONTRIBUTING.md#check-platform-specific-code).
 The default suite uses local fixtures. Set `EV_MAC_TEST_SOCKET` to
 include the daemon tests. Use a disposable server. The tests create
 named assistants, open chapters, check control from two clients,
-upload a test image and reserve and release a voice room. They leave
-the assistants on the server. They never attach a microphone.
+upload a test image and reserve and release a voice room. They check
+dictation setup without sending audio. Use a server from this checkout.
+The tests leave the assistants on the server. They never attach a microphone.
 
 ```sh
 test -S "${EV_STATE:?set EV_STATE to the test state directory}/ev.sock" &&
@@ -107,6 +108,12 @@ root to build and open the Release app.
 Use a test assistant with [Realtime enabled](../../docs/macos.md#talk-to-the-assistant).
 This sends microphone audio to the configured provider.
 
+Leave Siri and macOS Dictation off. [Dictate a draft](../../docs/macos.md#dictate-a-draft)
+with the microphone button and Shift-Cmd-D. Check that the microphone
+indicator clears on release. Cancel during transcription and check
+that the draft stays unchanged. Finish another recording. Check that
+the text appears at the cursor and Cmd-Z removes it.
+
 Check the selected input, speaker output and interruption. Repeat
 steps 2 to 4 above. Watch the macOS microphone indicator separately
 from the ev menu item. While muted, confirm the assistant hears no
@@ -136,7 +143,10 @@ complete events in order before publishing a view. The UI can skip a
 redraw without losing a record.
 
 [VoiceController](Sources/EvAssistant/VoiceController.swift) owns
-dictation and the window's live call. [LocalRoom](Sources/AssistantKit/LocalRoom.swift)
+dictation and the window's live call. [DictationStream](Sources/AssistantKit/DictationStream.swift)
+sends PCM to the [local dictation socket](../../docs/dictation.md#local-socket).
+Only the confirmed text can edit the draft.
+[LocalRoom](Sources/AssistantKit/LocalRoom.swift)
 binds admission, control and release to one chapter. [RoomMedia](Sources/AssistantKit/RoomMedia.swift)
 uses a WebSocket on the local Unix socket for audio. The server
 connects to the provider. See the [room protocol](../../docs/voice-room-protocol.md).

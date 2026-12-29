@@ -84,15 +84,25 @@ interrupt the current turn. Quitting leaves work running on the server.
 
 ## Dictate a draft
 
-Hold the microphone button. Speak when **Dictating** appears. Release
-to insert the words at the cursor. For hands-free input, press
-Shift-Cmd-D to start and again to finish. Esc cancels. Dictation
-replaces selected text. Cmd-Z undoes the edit. Review the draft and
-press Return to send it.
+The Mac sends audio through the [local ev server](dictation.md#local-socket)
+to Codex. Sign in on this Mac with `codex login`. Run `ev view settings`
+and check **Defaults > Dictation**. Use an enabled Codex subscription.
+Dictation works with Siri and macOS Dictation off. It needs microphone
+access and a network connection.
 
-Allow Microphone and Speech Recognition when macOS asks. The app uses
-Apple's on-device recognizer for your language. If it is unavailable,
-type the message. Switching apps cancels unfinished dictation.
+1. Hold the microphone button. Speak when **Dictating** appears.
+   For hands-free input, press Shift-Cmd-D instead.
+2. Release the button or press Shift-Cmd-D again. Capture stops.
+   **Transcribing** means ev is waiting for Codex to confirm the text.
+   Capture also stops after five minutes.
+3. Review the draft. The final words replace the selection or appear
+   at the cursor. Cmd-Z undoes the edit. Press Return to send.
+
+Press Esc or click the cancel button to discard the recording, even
+while transcribing. Switching apps also cancels unfinished dictation.
+If the connection fails, the preview disappears and the draft stays
+unchanged. If the server lacks `/v1/dictation`, install the current
+ev build and [restart the server](server.md#restart-or-stop).
 
 Right-click the microphone or choose **Voice > Choose Microphone**
 before you start. The choice applies to dictation and Live Voice.
