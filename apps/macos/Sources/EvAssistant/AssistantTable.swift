@@ -58,6 +58,7 @@ final class AssistantScroll: NSScrollView {
     private var rows: [AssistantItem] = []
     private var source: AssistantTable?
     private var updating = false
+    private weak var menuCell: AssistantCell?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -221,7 +222,24 @@ extension AssistantScroll: NSTableViewDataSource, NSTableViewDelegate {
 }
 
 extension AssistantScroll: NSMenuDelegate {
+    /// VoiceOver can ask for the menu of an unselected assistant.
+    /// AppKit does not set clickedRow for this action.
+    fileprivate func showMenu(for cell: AssistantCell) -> Bool {
+        let row = table.row(for: cell)
+        guard window != nil, rows.indices.contains(row), rows[row].profile != nil else { return false }
+        menuCell = cell
+        // Return the AX reply before entering AppKit's menu tracking loop.
+        DispatchQueue.main.async { [weak self, weak cell] in
+            guard let self, let cell, menuCell === cell else { return }
+            defer { menuCell = nil }
+            guard window != nil, table.row(for: cell) == row else { return }
+            table.menu?.popUp(positioning: nil, at: NSPoint(x: 28, y: cell.bounds.midY), in: cell)
+        }
+        return true
+    }
+
     private func invalidateMenu() {
+        menuCell = nil
         guard let menu = table.menu, !menu.items.isEmpty else { return }
         menu.cancelTrackingWithoutAnimation()
         menu.removeAllItems()
@@ -230,9 +248,13 @@ extension AssistantScroll: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard window != nil else { return }
-        let row = switch NSApp.currentEvent?.type {
-        case .leftMouseDown, .rightMouseDown: table.clickedRow
-        default: table.selectedRow
+        let row: Int = if let menuCell {
+            table.row(for: menuCell)
+        } else {
+            switch NSApp.currentEvent?.type {
+            case .leftMouseDown, .rightMouseDown: table.clickedRow
+            default: table.selectedRow
+            }
         }
         guard rows.indices.contains(row), let profile = rows[row].profile else { return }
         for action in [ProfileEdit.rename(profile), .instructions(profile)] {
@@ -263,6 +285,18 @@ private final class AssistantCell: NSTableCellView {
 
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet { needsDisplay = true }
+    }
+
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if selector == #selector(accessibilityPerformShowMenu) {
+            return item?.profile != nil
+        }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
+
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard item?.profile != nil, let sidebar = enclosingScrollView as? AssistantScroll else { return false }
+        return sidebar.showMenu(for: self)
     }
 
     func show(_ row: AssistantItem) {
