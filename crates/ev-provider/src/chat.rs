@@ -5,6 +5,7 @@ use crate::{
     images::{self, Budget},
     sse,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -133,41 +134,28 @@ impl Chat {
             }
             serde_json::to_writer(&mut json, key)?;
             json.push(b':');
-            if key == "messages" {
-                self.messages(request, breakpoints, sent, &mut json)?;
-            } else {
-                serde_json::to_writer(&mut json, value)?;
+            match key.as_str() {
+                "messages" => self.messages(request, breakpoints, sent, &mut json)?,
+                "tools" => serde_json::to_writer(&mut json, &tools(request))?,
+                _ => serde_json::to_writer(&mut json, value)?,
             }
         }
         json.push(b'}');
         Ok(json)
     }
-    /// The body without its messages, which go where `messages` is null.
+    /// The body without its messages and its tools, which go where those
+    /// are null.
     fn envelope(&self, request: &Request) -> Result<Value, Error> {
         let output_limit = request
             .output_limit()?
             .or(self.config.default_output_tokens);
-        let tools = request
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.parameters,
-                    },
-                })
-            })
-            .collect();
         let mut body = json!({
             "model": self.config.model,
             "messages": null,
             "stream": true,
             "stream_options": {"include_usage": true},
+            "tools": null,
         });
-        body["tools"] = Value::Array(tools);
         if let Some(limit) = output_limit {
             body["max_completion_tokens"] = json!(limit);
         }
@@ -883,6 +871,33 @@ fn cache_count(usage: &Value, detail: &str, alias: &str) -> Result<(i64, bool), 
     }
 }
 
+/// The tools of a request, borrowed, with their keys in the order of a
+/// `Value`: every call sends them, and a copy of each schema is many maps.
+fn tools(request: &Request) -> Vec<impl Serialize> {
+    #[derive(Serialize)]
+    struct Tool<'a> {
+        function: Function<'a>,
+        r#type: &'a str,
+    }
+    #[derive(Serialize)]
+    struct Function<'a> {
+        description: &'a str,
+        name: &'a str,
+        parameters: &'a Value,
+    }
+    let tools = request.tools.iter();
+    tools
+        .map(|tool| Tool {
+            function: Function {
+                description: &tool.description,
+                name: &tool.name,
+                parameters: &tool.parameters,
+            },
+            r#type: "function",
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,6 +1119,58 @@ mod tests {
         check(&request);
         request.messages.truncate(2);
         check(&request);
+    }
+    /// Tools are written from the request itself, as the `Value` that both
+    /// adapters used to build is.
+    #[test]
+    fn tools_are_encoded_as_a_value_is() {
+        let schema = json!({
+            "type":"object","required":["é"],
+            "properties":{"é":{"type":"string","description":"\"\n\u{0}"},"b":{"enum":[1,2.5,null]}},
+        });
+        let offered = json!([
+            {"name":"read","description":"Reads\na \"file\"","parameters":schema},
+            {"name":"empty","description":"","parameters":{}},
+        ]);
+        let mut request = Request {
+            tools: serde_json::from_value(offered).unwrap(),
+            ..Request::default()
+        };
+        let chat = Chat::new(Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/tools".into(),
+            Arc::new(|| Ok(String::new())),
+        ))
+        .unwrap();
+        let codex = crate::codex::Codex::new(crate::codex::Config {
+            model: "gpt-test".into(),
+            effort: "high".into(),
+            home: "/none".into(),
+            codex_home: "/none".into(),
+            version: "test".into(),
+        })
+        .unwrap();
+        let expected = [
+            json!([
+                {"type":"function","function":{"name":"read","description":"Reads\na \"file\"","parameters":schema}},
+                {"type":"function","function":{"name":"empty","description":"","parameters":{}}},
+            ]),
+            json!([
+                {"type":"function","name":"read","description":"Reads\na \"file\"","parameters":schema,"strict":false},
+                {"type":"function","name":"empty","description":"","parameters":{},"strict":false},
+            ]),
+        ];
+        let bodies = [chat.encode(&request, false), codex.encode(&request, false)];
+        for (body, tools) in bodies.into_iter().zip(expected) {
+            let body = String::from_utf8(body.unwrap()).unwrap();
+            let value: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(value["tools"], tools);
+            assert_eq!(body, value.to_string());
+        }
+        request.tools.clear();
+        assert_eq!(chat.body(&request).unwrap()["tools"], json!([]));
+        assert_eq!(codex.body(&request).unwrap()["tools"], json!([]));
     }
     #[test]
     fn only_anthropic_chat_models_mark_breakpoints() {
