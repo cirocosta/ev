@@ -135,3 +135,114 @@ import Testing
     try #require(attached === detached)
     reader.check(1, host: attached)
 }
+
+private extension AttachmentReader {
+    func visible(_ row: Int) throws -> NSView {
+        let host = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: false))
+        try #require(host.window === window)
+        return host
+    }
+
+    func evict(_ host: NSView, showing row: Int) async throws {
+        show(row)
+        // AppKit removes offscreen views on a later run loop pass.
+        for _ in 0 ..< 100 {
+            if host.window == nil {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(host.window == nil)
+    }
+}
+
+@MainActor @Test func `a short reversal brings back the same text view`() async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    reader.replace("A paragraph with **bold** text.", count: 64, id: "row")
+    reader.settle()
+    reader.show(10)
+    let first = try reader.visible(10)
+    try await reader.evict(first, showing: 13)
+    reader.show(10)
+    let back = try reader.visible(10)
+    let reused = back === first
+    try #require(reused)
+    reader.check(10, host: back)
+
+    try await reader.evict(first, showing: 44)
+    reader.show(10)
+    let far = try reader.visible(10)
+    #expect(far !== first)
+    reader.check(10, host: far)
+}
+
+@MainActor @Test(arguments: [
+    "```swift\nlet answer = 42\n```",
+    "| Left | Right |\n| --- | --- |\n| A | B |",
+    String(repeating: "- A list item.\n", count: 12),
+])
+func `a returning view with controls or a large list starts fresh`(_ text: String) async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    reader.replace(text, count: 32, id: "row")
+    reader.settle()
+    reader.show(10)
+    let first = try reader.visible(10)
+    try await reader.evict(first, showing: 12)
+    reader.show(10)
+    let back = try reader.visible(10)
+    let reused = back === first
+    #expect(!reused)
+    reader.check(10, host: back)
+}
+
+@MainActor @Test func `new content replaces detached text even with the same row ID`() async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    reader.replace("Old prose.", count: 48, id: "stable")
+    reader.settle()
+    reader.show(10)
+    let old = try reader.visible(10)
+    try await reader.evict(old, showing: 12)
+    reader.replace("New prose.", count: 48, id: "stable")
+    reader.settle()
+    reader.show(10)
+    let new = try reader.visible(10)
+    let reused = new === old
+    #expect(!reused)
+    #expect(selectableText(new, containing: "New prose") != nil)
+    reader.check(10, host: new)
+}
+
+@MainActor @Test func `nearby paragraphs use the new width after a resize`() async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    let line = String(repeating: "A longer line with words that wrap. ", count: 7)
+    reader.replace(line, count: 48, id: "row")
+    reader.settle()
+    reader.show(10)
+    let old = try reader.visible(10)
+    let height = reader.table.rect(ofRow: 10).height
+    try await reader.evict(old, showing: 12)
+    reader.window.setContentSize(NSSize(width: 460, height: 620))
+    reader.settle()
+    reader.show(10)
+    let new = try reader.visible(10)
+    #expect(reader.table.rect(ofRow: 10).height > height)
+    reader.check(10, host: new)
+}
+
+@MainActor @Test func `nearby rows do not disturb the selected text on screen`() async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    reader.replace("A paragraph to select.", count: 48, id: "row")
+    reader.settle()
+    reader.show(10)
+    let visible = try reader.visible(15)
+    let field = try #require(selectableText(visible, containing: "select"))
+    let check = try field.select("paragraph")
+    try await reader.evict(reader.visible(10), showing: 13)
+    reader.show(10)
+    try check()
+}
