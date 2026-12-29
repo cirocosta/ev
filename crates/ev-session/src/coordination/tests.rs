@@ -162,6 +162,38 @@ fn warm_identity_work_does_not_grow_with_message_history() {
         );
     }
 }
+#[cfg(feature = "perf")]
+#[test]
+#[ignore = "manual scoped allocation comparison; run on one test thread"]
+fn an_admission_does_not_copy_the_finished_children() {
+    let measured = [100, 1000].map(|finished| {
+        let fixture = Fixture::new();
+        for n in 0..finished {
+            finished_child(&fixture.root, &format!("done-{n}"));
+        }
+        intent(&fixture.root, "next", "", None, true);
+        let child = ev_protocol::child_id(text(&fixture.root.info(), "id"), "next");
+        let child = PeerAddress {
+            session: child,
+            machine: String::new(),
+        };
+        let timer = crate::perf::Timer::start();
+        let slot = fixture
+            .root
+            .reserve_subagent_intent(child, "next", &cancel());
+        let sample = timer.stop();
+        assert_eq!(slot.unwrap().unwrap().decision, "admitted");
+        println!(
+            "admission after {finished} children: {:?}, {} allocations, {} bytes",
+            sample.elapsed, sample.alloc.allocs, sample.alloc.bytes
+        );
+        sample.alloc.allocs
+    });
+    assert!(
+        measured[1] <= measured[0] * 2,
+        "an admission copies earlier children: {measured:?}"
+    );
+}
 impl Fixture {
     fn new() -> Self {
         let directory = std::env::temp_dir().join(format!("ev-coordination-{}", new_id()));
@@ -686,6 +718,44 @@ fn wrong_accepted_input_text_and_later_unrelated_terminal_work_never_free_capaci
     let status = fixture.root.reconciled_subagent_budget(&cancel()).unwrap();
     assert_eq!(status.active, 1);
     assert!(status.notes[0].contains("differs from immutable task"));
+}
+
+/// A child whose slot was admitted and then released, as the journal has it.
+fn finished_child(session: &Session, call: &str) -> PeerAddress {
+    let child = intent(session, call, "", None, true);
+    for decision in [SubagentReservation::ADMITTED, SubagentReservation::RELEASED] {
+        let slot = SubagentReservation {
+            parent: PeerAddress {
+                session: session.id(),
+                machine: String::new(),
+            },
+            child: child.clone(),
+            call: call.into(),
+            max_active_subagents: None,
+            decision: decision.into(),
+        };
+        let slot = serde_json::to_value(slot).unwrap();
+        record(session, "delegation.budget", "delegation_budget", slot);
+    }
+    child
+}
+
+#[test]
+fn a_tree_lists_its_root_and_then_each_child_once() {
+    let fixture = Fixture::new();
+    let mut children: Vec<_> = (0..30)
+        .map(|n| finished_child(&fixture.root, &format!("done-{n}")).session)
+        .collect();
+    children.sort();
+    children.insert(0, fixture.root.id());
+    let sessions = |members: Vec<PeerAddress>| -> Vec<_> {
+        members.into_iter().map(|member| member.session).collect()
+    };
+    let status = fixture.root.reconciled_subagent_budget(&cancel()).unwrap();
+    assert_eq!(sessions(status.members), children);
+    assert_eq!((status.active, status.reservations.len()), (0, 30));
+    let membership = fixture.root.passive_subagent_members(&cancel()).unwrap();
+    assert_eq!(sessions(membership.members), children);
 }
 
 #[test]
