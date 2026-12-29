@@ -95,14 +95,15 @@ final class DraftText: NSTextView {
         resizeAnchor = nil
         super.layout()
         guard let anchor, selectedRange().location == anchor.location else { return }
-        // Scrolling here changes which lines TextKit must paint. The first
-        // pass can replace estimates above the caret with actual heights.
+        // The first pass can revise estimated heights above the caret.
+        // Let NSTextView resize its drawing area after a scroll. Updating
+        // only the TextKit viewport leaves the new lines clipped.
         for _ in 0 ..< 2 {
             guard let y = caretY, y - anchor.offset != visibleRect.minY else { return }
             let before = visibleRect.minY
             scroll(NSPoint(x: 0, y: y - anchor.offset))
             guard before != visibleRect.minY else { return }
-            textLayoutManager?.textViewportLayoutController.layoutViewport()
+            super.layout()
         }
     }
 
