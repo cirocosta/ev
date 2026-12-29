@@ -98,6 +98,7 @@ import Testing
     let socket: String
     let sample = SampleChapter()
     private var stream: SocketHTTP.Consumer?
+    var initial: String?
     private(set) var posts = 0
     var reply: Result<Data, DaemonError> = .success(Data(#"{"seq":3}"#.utf8))
 
@@ -117,7 +118,7 @@ import Testing
         let s = sample
         if let consume {
             stream = consume
-            try consume(s.log, s.line([s.start, s.live].joined(separator: "\n")))
+            try consume(s.log, s.line([initial ?? s.start, s.live].joined(separator: "\n")))
             try await Task.sleep(for: .seconds(20))
             throw DaemonError.unavailable("stream closed")
         }
@@ -218,7 +219,7 @@ import Testing
     next.choice = ModelChoice(provider: "codex", model: "new")
     http.reply = .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "In use"))
     await page.changeModel(from: old, to: next, in: book)
-    #expect(page.modelError == "In use")
+    #expect(page.modelError == .notice("In use"))
     #expect(page.view?.settings == old)
     page.dismissModelError()
     #expect(page.modelError == nil)
@@ -228,10 +229,53 @@ import Testing
     await page.changeModel(from: old, to: next, in: book)
     #expect(page.modelError != nil)
     #expect(page.view?.settings == old)
+    let warning = page.modelError
+    page.dismissModelError()
+    #expect(page.modelError == warning)
     try http.update(2, model: "new")
     try await waitForModel(page, through: 2)
     #expect(page.modelError == nil)
     #expect(page.view?.settings == next)
     #expect(page.displayedModel == next)
     #expect(http.posts == 2)
+}
+
+@Test @MainActor func `an offline picker retains uncertainty until a live replay`() async throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let http = ModelHTTP(temp.directory)
+    http.initial = """
+    {"seq":1,"type":"session","session":{\(http.sample.identity),
+    "settings":{"provider":"codex","model":"first","effort":"high"}}}
+    """.replacingOccurrences(of: "\n", with: "")
+    let book = Notebook(daemon: Daemon(http: http))
+    await book.refresh()
+    let page = try #require(book.page)
+    let reading = Task { await page.read(from: book.daemon) }
+    try await waitForModel(page, through: 1)
+    let old = try #require(page.displayedModel)
+    #expect(old.choice.model == "first")
+    let next = ModelSelection(choice: ModelChoice(provider: "codex", model: "new"), effort: "low")
+    http.reply = .failure(.unavailable("Lost reply"))
+    await page.changeModel(from: old, to: next, in: book)
+    let warning = try #require(page.modelError)
+    #expect(warning == .unconfirmed)
+    reading.cancel()
+    await reading.value
+    #expect(!book.writable)
+    page.dismissModelError()
+    #expect(page.modelError == warning)
+    #expect(page.displayedModel == old)
+    #expect(http.posts == 1)
+
+    let resumed = Task { await page.read(from: book.daemon) }
+    defer { resumed.cancel() }
+    let limit = ContinuousClock.now + .seconds(3)
+    while !page.connected, page.failure == nil, ContinuousClock.now < limit {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(page.connected)
+    #expect(page.modelError == nil)
+    #expect(page.displayedModel == old)
+    #expect(http.posts == 1)
 }
