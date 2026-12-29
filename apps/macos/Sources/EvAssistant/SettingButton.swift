@@ -21,6 +21,15 @@ struct SettingButton: NSViewRepresentable {
     let selection: ModelSelection
     let perform: (Action) -> Void
 
+    var value: String {
+        switch field {
+        case .effort: return effortName(selection.effort)
+        case .model:
+            let choice = selection.choice
+            return choice.provider.isEmpty || choice.model.isEmpty ? "Unknown" : choice.model
+        }
+    }
+
     private var active: ModelProvider? {
         providers.first { $0.id == selection.choice.provider }
     }
@@ -46,6 +55,11 @@ struct SettingButton: NSViewRepresentable {
     func updateNSView(_ button: NSPopUpButton, context: Context) {
         button.isEnabled = context.environment.isEnabled && (field == .model || !availableEfforts.isEmpty)
         context.coordinator.update(button, from: self)
+    }
+
+    static func dismantleNSView(_ button: NSPopUpButton, coordinator _: Coordinator) {
+        // AppKit can retain a tracking menu after SwiftUI removes the picker.
+        button.isEnabled = false
     }
 
     @MainActor final class Coordinator: NSObject {
@@ -93,10 +107,8 @@ struct SettingButton: NSViewRepresentable {
         } else {
             menu.heading(active?.title ?? choice.provider)
         }
-        if choice.provider.isEmpty || choice.model.isEmpty {
-            menu.addCurrent("Unknown")
-        } else if active?.catalog.models.contains(choice.model) != true {
-            menu.addCurrent(choice.model)
+        if active?.catalog.models.contains(choice.model) != true {
+            menu.addCurrent(value)
         }
         if let active {
             addModels(active, to: menu, target: target)
@@ -133,7 +145,7 @@ struct SettingButton: NSViewRepresentable {
     private func efforts(in menu: NSMenu, target: Coordinator) {
         let values = availableEfforts
         if !values.contains(selection.effort) {
-            menu.addCurrent(effortName(selection.effort))
+            menu.addCurrent(value)
         }
         for effort in values {
             if effort == selection.effort {
