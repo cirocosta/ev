@@ -186,7 +186,10 @@ const ANY_GENERATION: u64 = u64::MAX;
 const BATCH: usize = 64;
 
 /// How long the terminal reader waits between checks that it should stop.
-const READ_POLL: Duration = Duration::from_millis(40);
+/// On Linux, crossterm waits whole milliseconds, then polls without waiting
+/// until the rest has passed. The microseconds keep that rest from being
+/// most of a millisecond of CPU for each wait.
+const READ_POLL: Duration = Duration::from_micros(40_050);
 
 /// Reads terminal input on its own thread into the update queue, so the
 /// loop wakes for whichever of input and updates arrives first.

@@ -281,12 +281,33 @@ def exercise_replay():
     wait("detached")
 
 
+def check_idle(pid):
+    # A client with nothing to do waits for keys. It doesn't spin.
+    if not os.path.exists("/proc/self/schedstat"):
+        return
+
+    def used():
+        total = 0
+        for task in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{task}/schedstat") as stat:
+                total += int(stat.read().split()[0])
+        return total
+
+    pump(.3)  # let the start settle
+    before = used()
+    time.sleep(1)
+    spent = (used() - before) / 1e6
+    print(f"PTY ms: CPU in an idle second {spent:.2f}")
+    assert spent < 10, spent
+
+
 def exercise(proc):
     if scenario == "replay":
         exercise_replay()
         return
     if scenario == "navigation":
         wait("\r\n> ")
+        check_idle(proc.pid)
         advance.set()
         press(("/resume " + other + "\r").encode())
         wait("session: " + other)
