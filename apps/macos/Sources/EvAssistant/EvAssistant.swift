@@ -135,6 +135,7 @@ struct Home: View {
     @Binding var sidebar: Bool
     @Binding var tasks: Bool
     @State private var width: CGFloat = 780
+    @State private var openedSidebar = false
     @State private var details = false
     @State private var drafts = false
     @Environment(\.scenePhase) private var scene
@@ -153,12 +154,19 @@ struct Home: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if sidebar {
-                AssistantList(book: book, editor: $editor)
+            // Build the native outline on demand. Keep its width and rows
+            // between toggles without leaving any controls in the key loop.
+            if sidebar || openedSidebar {
+                AssistantList(book: book, editor: $editor, visible: sidebar)
                     .frame(width: min(228, width * 0.38))
                     .glassEffect(.regular, in: .rect(cornerRadius: 22))
                     .padding(.leading, 8)
                     .padding(.bottom, 8)
+                    .frame(width: sidebar ? nil : 0, alignment: .trailing)
+                    .opacity(sidebar ? 1 : 0)
+                    .accessibilityHidden(!sidebar)
+                    .allowsHitTesting(sidebar)
+                    .disabled(!sidebar)
             }
             content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             if tasks, !narrow {
@@ -250,7 +258,9 @@ struct Home: View {
             }
         }
         .onChange(of: sidebar) { _, showing in
-            if showing, width < 1020 {
+            guard showing else { return }
+            openedSidebar = true
+            if width < 1020 {
                 tasks = false
             }
         }
