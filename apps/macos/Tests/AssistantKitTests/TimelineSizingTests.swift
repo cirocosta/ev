@@ -36,8 +36,8 @@ private extension Reader {
         return (row, clip.bounds.minY - table.rect(ofRow: row).minY)
     }
 
-    func wrappingMessages(in window: NSWindow) throws {
-        let lines = (0 ..< 52).map { n in
+    func wrappingMessages(in window: NSWindow, count: Int = 52) throws {
+        let lines = (0 ..< count).map { n in
             "Row \(n). " + String(repeating: "A sentence with words that wrap. ", count: 6)
         }.joined(separator: #"\n\n"#)
         let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
@@ -188,6 +188,29 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     } else {
         #expect(abs(clip.bounds.minY) <= 0.5)
     }
+}
+
+@MainActor @Test func `a far jump into estimated rows stays put without a wheel`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    try reader.wrappingMessages(in: window, count: 1400)
+    let table = reader.table
+    let clip = reader.scroll.contentView
+    table.scrollRowToVisible(600)
+    try #require(NSLocationInRange(600, table.rows(in: clip.bounds)))
+    let y = clip.bounds.minY - table.rect(ofRow: 600).minY
+    reader.scroll.needsLayout = true
+    reader.settle(in: window)
+    let follows = reader.following
+    #expect(!follows)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: 600).minY - y) <= 0.5)
+
+    table.scrollRowToVisible(table.numberOfRows - 1)
+    reader.settle(in: window)
+    let returned = reader.following
+    #expect(returned)
+    #expect(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
 }
 
 @MainActor @Test func `wide resizing preserves the measured row and anchor across the content cap`() throws {

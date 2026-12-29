@@ -130,7 +130,7 @@ final class MessageScroll: NSScrollView {
     private var source: Timeline?
     private var pinned = true
     private var measuredBounds = NSRect.zero
-    private var measuredHeight: CGFloat = 0
+    private var measuredGap: CGFloat = 0
     private typealias Anchor = (row: Int, offset: CGFloat)
     // A wider or taller viewport can put the requested position past
     // the end. Restore it on resize, never on an unrelated append.
@@ -353,11 +353,14 @@ extension MessageScroll {
         guard !updating, var anchor = top() else { return }
         updating = true
         defer { updating = false }
-        // Keyboard and accessibility scrolling can move the clip without
-        // a live scroll. Resizing the window or composer moves it too.
+        // Keyboard and accessibility scrolling can skip didLiveScroll.
+        // A resize also moves the clip. Ignore it.
         let bounds = contentView.bounds
-        let scrolled = bounds.size == measuredBounds.size && table.frame.height == measuredHeight
-            && abs(bounds.minY - measuredBounds.minY) > 0.5
+        // A jump to an estimated row can change the document height
+        // too. Check whether we moved relative to both edges.
+        let gap = table.frame.height - bounds.maxY
+        let scrolled = bounds.size == measuredBounds.size && abs(bounds.minY - measuredBounds.minY) > 0.5
+            && abs(gap - measuredGap) > 0.5
         if scrolled {
             resizeAnchor = nil
         } else if !pinned, bounds.size != measuredBounds.size {
@@ -453,7 +456,7 @@ extension MessageScroll {
             reflectScrolledClipView(contentView)
         }
         measuredBounds = contentView.bounds
-        measuredHeight = table.frame.height
+        measuredGap = table.frame.height - measuredBounds.maxY
     }
 
     /// Only settle prepared hosts inside the actual viewport. AppKit
