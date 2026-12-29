@@ -128,9 +128,10 @@ verify these device checks.
 
 ### Check the first scroll
 
-Open a long conversation in the Release app. Use one with lists,
-short replies and at least one wide code block. Start at **Latest**.
-Record the window at the display refresh rate if you can.
+Launch the Release app and open a long conversation with lists,
+short replies and a wide code block. Start at the last message.
+If **Latest** appears, click it. Record the window at the display
+refresh rate if you can.
 
 1. Scroll toward older messages for several screens in one gesture.
    Follow a line of text. It should move in one direction throughout.
