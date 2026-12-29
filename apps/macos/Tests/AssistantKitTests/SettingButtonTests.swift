@@ -126,3 +126,11 @@ import Testing
     try ui.choose(replacement)
     #expect(ui.actions.isEmpty)
 }
+
+@Test @MainActor func `an action from a dismissed picker cannot change the model`() throws {
+    let ui = try SettingsMenu()
+    let next = try #require(ui.update().item(withTitle: "next"))
+    SettingButton.dismantleNSView(ui.button, coordinator: ui.target)
+    try ui.choose(next)
+    #expect(ui.actions.isEmpty)
+}

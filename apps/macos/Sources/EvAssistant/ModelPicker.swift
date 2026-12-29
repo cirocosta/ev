@@ -69,18 +69,29 @@ struct ModelPicker: View {
         .onDisappear { page.dismissModelError() }
     }
 
-    private func picker(_ field: SettingField) -> some View {
+    @ViewBuilder private func picker(_ field: SettingField) -> some View {
+        let button = SettingButton(field: field, providers: providers, selection: settings) { action in
+            switch action {
+            case let .pick(choice, effort): select(choice, effort)
+            case let .custom(id): custom = providers.first { $0.id == id }
+            }
+        }
         HStack {
             Text(field.rawValue)
             Spacer()
-            SettingButton(field: field, providers: providers, selection: settings) { action in
-                switch action {
-                case let .pick(choice, effort): select(choice, effort)
-                case let .custom(id): custom = providers.first { $0.id == id }
+            // Show the journal value immediately. Installing two AppKit
+            // menus before the catalog arrives delays the first frame.
+            Group {
+                if providers.isEmpty {
+                    Text(button.value).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 12).padding(.trailing, 28)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    button.disabled(!canEdit || page.changingModel)
                 }
             }
-            .frame(width: 204)
-            .disabled(!canEdit || page.changingModel || providers.isEmpty)
+            .frame(width: 204, height: 24)
         }
     }
 
