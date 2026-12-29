@@ -1048,6 +1048,158 @@ fn preview_pixels(bytes: &[u8]) -> (png::OutputInfo, Vec<u8>) {
 }
 
 #[tokio::test]
+async fn workspace_previews_bind_reads_to_the_chapter_and_do_not_follow_links() {
+    let (root, app) = fixture(true);
+    let dir = root.path().join("project");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "one\n").unwrap();
+    std::fs::write(root.path().join("other"), "another project").unwrap();
+    std::os::unix::fs::symlink("../other", dir.join("link")).unwrap();
+    let id = "a".repeat(32);
+    let created = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"cwd":dir}).to_string(),
+    )
+    .await;
+    let chapter = value(created).await;
+    let life = chapter["incarnation"].as_str().unwrap();
+    let cwd = app.sessions.get(&id).unwrap().cwd();
+    let get = async |suffix: &str| {
+        request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{id}/{suffix}"),
+            "",
+        )
+        .await
+    };
+    let query = format!("expected_root={cwd}&expected_incarnation={life}");
+    let route = format!("document/file?path=note.txt&{query}");
+    let reply = get(&route).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let first = value(reply).await;
+    assert_eq!(first["path"], "note.txt");
+    assert_eq!(first["content"], "one\n");
+    assert!(first.get("git_head").is_none());
+    let version = first["version"].as_str().unwrap();
+    let poll = format!("{route}&known_version={version}");
+    assert_eq!(value(get(&poll).await).await, Value::Null);
+    std::fs::write(&file, "two\n").unwrap();
+    assert_eq!(value(get(&poll).await).await["content"], "two\n");
+    for path in ["link", "../other", "/other", ".git/config"] {
+        assert!(
+            !get(&format!("document/file?path={path}&{query}"))
+                .await
+                .status()
+                .is_success()
+        );
+    }
+    assert!(
+        !get("document/file?path=note.txt")
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        value(get("file?path=link&git_head=defer").await).await["content"],
+        "another project"
+    );
+    for op in [
+        "document/file",
+        "files",
+        "files/status",
+        "files/all",
+        "changes",
+        "changes/file",
+        "document/image",
+    ] {
+        let wrong =
+            format!("{op}?path=note.txt&expected_root=/elsewhere&expected_incarnation={life}");
+        assert_eq!(get(&wrong).await.status(), StatusCode::CONFLICT, "{op}");
+        let stale = format!(
+            "{op}?path=note.txt&expected_root={cwd}&expected_incarnation={}",
+            "b".repeat(32)
+        );
+        assert_eq!(get(&stale).await.status(), StatusCode::CONFLICT, "{op}");
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn workspace_changes_stay_below_the_root_when_a_file_is_replaced() {
+    let (root, app) = fixture(true);
+    let dir = root.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("here");
+    let outside = root.path().join("outside");
+    std::fs::write(&file, "original\n").unwrap();
+    std::fs::write(&outside, "other project\n").unwrap();
+    let id = "a".repeat(32);
+    let created = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"cwd":dir}).to_string(),
+    )
+    .await;
+    let chapter = value(created).await;
+    let session = app.sessions.get(&id).unwrap();
+    session.claim("editor").unwrap();
+    for path in ["here", "../outside"] {
+        let (mut edit, _) = session.read_file(path).unwrap();
+        edit["content"] = json!("saved\n");
+        session.save_file("editor", edit).unwrap();
+    }
+    let query = format!(
+        "expected_root={}&expected_incarnation={}",
+        session.cwd(),
+        chapter["incarnation"].as_str().unwrap()
+    );
+    let get = async |suffix: &str| {
+        let reply = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{id}/changes{suffix}&{query}"),
+            "",
+        )
+        .await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        value(reply).await
+    };
+    let selected = "/file?path=here";
+    assert_eq!(
+        get(selected).await["files"][0]["net"]["hunks"][0]["lines"],
+        json!(["-original", "+saved"])
+    );
+    std::fs::remove_file(&file).unwrap();
+    let deleted = get(selected).await;
+    assert_eq!(deleted["files"][0]["removed"], 1);
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let changed = get(selected).await;
+    assert!(changed["files"][0]["net"].is_null(), "{changed}");
+    assert!(
+        changed["files"][0]["note"]
+            .as_str()
+            .is_some_and(|note| !note.is_empty())
+    );
+    let summary = get("?view=summary").await;
+    assert_eq!(summary["files"].as_array().unwrap().len(), 1, "{summary}");
+    assert_eq!(summary["outside"], 1);
+    assert!(summary["files"][0]["added"].is_null());
+    assert_eq!(
+        session.changes_summary().unwrap()["files"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads() {
     let (root, app) = fixture(true);
     let bytes = b"\x89PNG\r\n\x1a\nfixture";
@@ -2539,6 +2691,10 @@ async fn the_assistant_is_one_session_that_no_client_can_end() {
     let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("assistant-v1")), "{info}");
+    assert!(
+        capabilities.contains(&json!("workspace-preview-v1")),
+        "{info}"
+    );
 
     let first = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
     assert_eq!(first["title"], "Assistant", "{first}");
