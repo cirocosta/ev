@@ -187,7 +187,7 @@ private extension AttachmentReader {
 @MainActor @Test(arguments: [
     "```swift\nlet answer = 42\n```",
     "| Left | Right |\n| --- | --- |\n| A | B |",
-    String(repeating: "- A list item.\n", count: 12),
+    String(repeating: "- A list item.\n", count: 17),
 ])
 func `a returning view with controls or a large list starts fresh`(_ text: String) async throws {
     let reader = try AttachmentReader()
@@ -202,6 +202,26 @@ func `a returning view with controls or a large list starts fresh`(_ text: Strin
     let reused = back === first
     #expect(!reused)
     reader.check(10, host: back)
+}
+
+@MainActor @Test(arguments: [11, 16])
+func `a list stays selectable on a short reversal`(_ count: Int) async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    let text = String(repeating: "- A list item.\n", count: count)
+    reader.replace(text, count: 24, id: "row")
+    reader.settle()
+    reader.show(10)
+    let first = try reader.visible(10)
+    try await reader.evict(first, showing: 12)
+    reader.show(10)
+    let back = try reader.visible(10)
+    let reused = back === first
+    try #require(reused)
+    let field = try #require(selectableText(back, containing: "list item"))
+    let check = try field.select("item")
+    reader.check(10, host: back)
+    try check()
 }
 
 @MainActor @Test func `new content replaces detached text even with the same row ID`() async throws {
@@ -342,4 +362,48 @@ func `a returning view with controls or a large list starts fresh`(_ text: Strin
         #expect(firstTake != nil)
         #expect(secondTake == nil)
     }
+}
+
+@MainActor @Test func `recent rows keep lists ahead of cheaper text within the item limit`() throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    let text = String(repeating: "- A list item.\n", count: 16)
+    let lists = reader.replace(text, count: 16, id: "lists")
+    let prose = reader.replace("Saved prose.", count: 16, id: "text")
+    var recent = RecentRows()
+    recent.trim(to: 0 ... 15)
+    recent.keep(NSView(), row: 0, in: lists)
+    for row in 1 ... 12 {
+        recent.keep(NSView(), row: row, in: prose)
+    }
+    #expect(recent.take(0, in: lists) != nil)
+    #expect(recent.take(1, in: prose) == nil)
+    #expect(recent.take(12, in: prose) != nil)
+
+    recent.discard(from: 0)
+    for row in 0 ... 6 {
+        recent.keep(NSView(), row: row, in: lists)
+    }
+    recent.keep(NSView(), row: 7, in: prose)
+    #expect(recent.take(0, in: lists) == nil)
+    #expect(recent.take(1, in: lists) == nil)
+    #expect(recent.take(7, in: prose) != nil)
+    for row in 2 ... 6 {
+        #expect(recent.take(row, in: lists) != nil)
+    }
+}
+
+@MainActor @Test func `short lists and paragraphs leave in arrival order`() throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    let list = reader.replace(String(repeating: "- Item.\n", count: 8), count: 16, id: "list")
+    let text = reader.replace(String(repeating: "Long prose. ", count: 80), count: 16, id: "prose")
+    var recent = RecentRows()
+    recent.trim(to: 0 ... 15)
+    recent.keep(NSView(), row: 0, in: list)
+    for row in 1 ... 12 {
+        recent.keep(NSView(), row: row, in: text)
+    }
+    #expect(recent.take(0, in: list) == nil)
+    #expect(recent.take(1, in: text) != nil)
 }
