@@ -213,7 +213,9 @@ fn encode_png(image: image::DynamicImage) -> Result<Vec<u8>, Error> {
     if png.len() as u64 > pixels * 3 / 4 {
         return Ok(png);
     }
-    let unfiltered = encode(CompressionType::Level(3), FilterType::NoFilter)?;
+    // zlib-rs, which the ev binary compresses with, looks for distant
+    // repeats from level 7.
+    let unfiltered = encode(CompressionType::Level(7), FilterType::NoFilter)?;
     Ok(if unfiltered.len() < png.len() {
         unfiltered
     } else {
