@@ -49,13 +49,13 @@ package final class DictationStream: Sendable {
                     // The daemon accepts up to 100 ms of mono 24 kHz PCM16.
                     while !rest.isEmpty {
                         let chunk = rest.prefix(4800)
-                        try await send(chunk, as: .binary)
+                        guard try await send(chunk, as: .binary) else { return nil }
                         rest = rest.dropFirst(chunk.count)
                     }
                 }
                 try Task.checkCancellation()
                 finishing.store(true, ordering: .releasing)
-                try await send(Data("finish".utf8), as: .text)
+                _ = try await send(Data("finish".utf8), as: .text)
                 return nil
             }
             group.addTask { [self] in
@@ -79,7 +79,9 @@ package final class DictationStream: Sendable {
         }
     }
 
-    private func send(_ data: Data, as opcode: NWProtocolWebSocket.Opcode) async throws {
+    /// Stop writing on failure. The reader drains any server explanation
+    /// before reporting the transport error.
+    private func send(_ data: Data, as opcode: NWProtocolWebSocket.Opcode) async throws -> Bool {
         try Task.checkCancellation()
         let failed = await withTaskCancellationHandler {
             await withCheckedContinuation { next in
@@ -88,9 +90,7 @@ package final class DictationStream: Sendable {
         } onCancel: {
             close()
         }
-        if failed {
-            throw Self.disconnected
-        }
+        return !failed
     }
 
     private struct Event: Decodable {

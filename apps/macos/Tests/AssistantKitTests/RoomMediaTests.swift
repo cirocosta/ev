@@ -100,9 +100,38 @@ func `dictation preserves a server refusal next to the close frame`(close: Bool)
         try peer.waitForClose(fd, acceptReply: close)
         return Data()
     }
+    // Give the socket time to process the close before reading the refusal.
+    if close {
+        _ = try await reply
+    }
     await #expect(throws: DaemonError.invalid("Run codex login.")) { try await stream.ready() }
     stream.close()
     _ = try await reply
+}
+
+@Test(arguments: [false, true])
+func `dictation reports a refusal while starting the microphone`(hasAudio: Bool) async throws {
+    let peer = try Peer()
+    let stream = try DictationStream(daemon: Daemon(socket: peer.path))
+    defer { stream.close() }
+    async let reply = peer.exchange { fd, request in
+        let ready = peer.event(#"{"type":"ready"}"#)
+        let error = peer.event(#"{"type":"error","error":"Run codex login."}"#)
+        try peer.writeBytes(Data(response(request).utf8) + ready + error + Data([0x88, 0]), to: fd)
+        try peer.waitForClose(fd, acceptReply: true)
+        return Data()
+    }
+    // Wait for the WebSocket close acknowledgement before the reader runs.
+    _ = try await reply
+    try await stream.ready()
+    let input = DictationStream.Audio.makeStream()
+    defer { input.continuation.finish() }
+    if hasAudio {
+        input.continuation.yield(Data([1, 0]))
+    }
+    await #expect(throws: DaemonError.invalid("Run codex login.")) {
+        _ = try await stream.transcribe(input.stream) { _ in Issue.record("unexpected preview") }
+    }
 }
 
 private extension Peer {
