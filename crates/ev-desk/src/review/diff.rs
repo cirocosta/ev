@@ -1692,15 +1692,27 @@ mod tests {
             file(2, 0, Some(&patch)),
             file(3, 1, None),
             file(4, 2, Some(&patch)),
-            file(5, 0, None),
+            file(5, 1, Some(&patch)),
+            file(6, 0, None),
         ]);
-        let ids = |items: Vec<Item>| items.iter().map(Item::id).collect::<Vec<_>>();
+        let split = |item: &Item| matches!(item.source, Source::Patch { split: true, .. });
+        assert!((0..rows.len()).any(|at| split(&rows.get(at).unwrap())));
+        assert!(
+            (0..rows.len())
+                .any(|at| { matches!(rows.get(at).unwrap().content(), Content::Unified(..)) })
+        );
         for rows in [&rows, &Rows::default()] {
             for start in 0..rows.len() + 2 {
                 for end in start..rows.len() + 3 {
-                    let walked = ids(rows.walk(start..end).collect());
-                    let got = ids((start..end).filter_map(|at| rows.get(at)).collect());
-                    assert_eq!(walked, got, "{start}..{end}");
+                    let walked: Vec<_> = rows.walk(start..end).collect();
+                    let got: Vec<_> = (start..end).filter_map(|at| rows.get(at)).collect();
+                    assert_eq!(walked.len(), got.len(), "{start}..{end}");
+                    for (walked, got) in walked.iter().zip(&got) {
+                        assert_eq!((walked.id(), walked.rev()), (got.id(), got.rev()));
+                        assert_eq!(walked.depth(), got.depth());
+                        assert_eq!(walked.content(), got.content());
+                        assert_eq!(walked.shares_split_line(), got.shares_split_line());
+                    }
                 }
             }
         }
