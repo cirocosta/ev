@@ -153,11 +153,22 @@ func `restore the offset in a paragraph that briefly fits on fewer lines`(pastEn
     reader.settle(in: window)
     try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
     let y = clip.bounds.minY - table.rect(ofRow: row).minY
-    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"A new answer."}}"#)
+    let more = String(repeating: #"Another line.\n\n"#, count: 15)
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"\#(more)"}}"#)
     reader.scroll.needsLayout = true
     reader.settle(in: window)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - y) <= 0.5)
     #expect(!reader.following)
+    // Neither wrapping the draft nor a small window adjustment restores
+    // the width we had before closing the sidebar.
+    for size in [
+        NSSize(width: 780, height: 402), NSSize(width: 781, height: 402),
+        NSSize(width: 779, height: 402),
+    ] {
+        window.setContentSize(size)
+        reader.settle(in: window)
+        #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - y) <= 0.5)
+    }
     window.setContentSize(narrow)
     reader.settle(in: window)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
@@ -190,6 +201,57 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     }
 }
 
+@MainActor @Test func `saving a live reply during reflow preserves the original paragraph`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    window.setContentSize(reader.narrowSize)
+    let turn = #"{"seq":2,"type":"turn.start","turn_start":{"id":"a"}}"#
+    let text = String(repeating: #"Six words in a sentence. "#, count: 9)
+    let lines = (0 ..< 32).map { "Row \($0). " + text }.joined(separator: #"\n\n"#)
+    let delta = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"\#(lines)"}}"#
+    try reader.append([reader.sample.start, turn, reader.sample.live, delta].joined(separator: "\n"))
+    reader.settle(in: window)
+    let table = reader.table
+    let clip = reader.scroll.contentView
+    try #require(table.numberOfRows > 30)
+    clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY - 30))
+    reader.settle(in: window)
+    let row = table.rows(in: clip.bounds).location
+    let offset = clip.bounds.minY - table.rect(ofRow: row).minY
+    window.setContentSize(NSSize(width: 780, height: 420))
+    reader.settle(in: window)
+    try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+    try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#)
+    reader.settle(in: window)
+    window.setContentSize(reader.narrowSize)
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
+}
+
+@MainActor @Test func `ending a turn cannot leave a resize position behind`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    try reader.wrappingMessages(in: window)
+    try reader.append(#"{"seq":3,"type":"turn.start","turn_start":{"id":"a"}}"#)
+    reader.settle(in: window)
+    let table = reader.table
+    let clip = reader.scroll.contentView
+    clip.scroll(to: CGPoint(x: 0, y: clip.bounds.minY - 10))
+    reader.settle(in: window)
+    try #require(!reader.following)
+    try reader.append(#"{"seq":4,"type":"turn.end","turn_end":{"id":"a","status":"done"}}"#)
+    reader.settle(in: window)
+    try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+    let row = table.rows(in: clip.bounds).location
+    let y = clip.bounds.minY - table.rect(ofRow: row).minY
+    try reader.append(#"{"seq":5,"type":"message","message":{"role":"assistant","text":"A new answer."}}"#)
+    window.setContentSize(NSSize(width: 900, height: 402))
+    reader.settle(in: window)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - y) <= 0.5)
+}
+
 @MainActor @Test func `a far jump into estimated rows stays put without a wheel`() throws {
     let reader = try Reader()
     let window = reader.wideWindow(height: 420)
@@ -211,6 +273,34 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let returned = reader.following
     #expect(returned)
     #expect(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
+}
+
+@MainActor @Test func `intermediate sizes do not replace the original reading position`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let (row, offset) = try reader.readNearEnd(in: window)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    for size in [
+        NSSize(width: 600, height: 420), NSSize(width: 680, height: 420),
+        NSSize(width: 780, height: 420), NSSize(width: 780, height: 0),
+        NSSize(width: 780, height: 420), NSSize(width: 0, height: 420),
+        NSSize(width: 700, height: 420), NSSize(width: 620, height: 420), reader.narrowSize,
+    ] {
+        reader.scroll.setFrameSize(size)
+        reader.settle(in: window)
+        try #require(clip.bounds.size == size)
+        if size.width <= 0 || size.height <= 0 {
+            continue
+        }
+        let visible = table.rows(in: clip.bounds)
+        for i in visible.location ..< NSMaxRange(visible) {
+            let cell = try #require(table.view(atColumn: 0, row: i, makeIfNecessary: false))
+            #expect(table.rect(ofRow: i).height == ceil(cell.fittingSize.height))
+        }
+    }
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 
 @MainActor @Test func `wide resizing preserves the measured row and anchor across the content cap`() throws {
