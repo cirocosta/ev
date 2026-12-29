@@ -66,11 +66,11 @@ func `assistant duplicate badges use exact unfiltered names`(count: Int) throws 
 }
 
 @MainActor private func checkReopened(
-    _ field: NSSearchField, _ list: NSOutlineView, in host: NSView, book: Notebook,
+    _ field: NSSearchField, _ list: NSTableView, in host: NSView, book: Notebook,
 ) throws {
     let window = try #require(host.window)
     #expect(control(NSSearchField.self, in: host) === field)
-    #expect(control(NSOutlineView.self, in: host) === list)
+    #expect(control(NSTableView.self, in: host) === list)
     let sidebar = try #require(control(NSHostingView<AssistantList>.self, in: host))
     let box = try #require(sidebar.superview)
     #expect(sidebar.frame == box.bounds)
@@ -141,7 +141,7 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     show(false)
     #expect(control(NSSearchField.self, in: host) == nil)
     show(true)
-    let list = try #require(control(NSOutlineView.self, in: host))
+    let list = try #require(control(NSTableView.self, in: host))
     try #require(list.canBecomeKeyView)
     let field = try closeFromSearch(host, in: window) { show(false) }
     #expect(!list.canBecomeKeyView)
@@ -169,6 +169,60 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     #expect(!window.isVisible && !window.isKeyWindow)
 }
 
+@MainActor @Test func `sidebar search keeps the visible assistant and offscreen selection`() throws {
+    let book = Notebook(daemon: Daemon(http: CatalogServer()))
+    let entries = (1 ... 80).map { index in
+        let profile = Profile(
+            id: String(format: "%032x", index), name: "Assistant \(index)",
+            instructions: "", project: nil, revision: "1",
+        )
+        return CatalogEntry(config: profile, current: nil)
+    }
+    let selected = AssistantID.named(entries[39].config.id)
+    func sidebar(_ filter: String) -> AssistantList {
+        AssistantList(
+            book: book, editor: .constant(nil), filter: .constant(filter),
+            named: entries, selected: selected, loading: false, suspended: false,
+        )
+    }
+    let rect = NSRect(x: 0, y: 0, width: 228, height: 520)
+    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let host = NSHostingView(rootView: sidebar(""))
+    host.sizingOptions = []
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let list = try #require(control(NSTableView.self, in: host))
+    let row = 41 // Default, heading and 39 previous names.
+    list.scrollRowToVisible(row + 3)
+    host.layoutSubtreeIfNeeded()
+    let y = list.rect(ofRow: row).minY - list.visibleRect.minY
+    try #require(list.visibleRect.minY > 0)
+
+    func search(_ filter: String) {
+        host.rootView = sidebar(filter)
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+    }
+
+    // Hide just Default, then put it back above the viewport.
+    search("s")
+    #expect(list.numberOfRows == entries.count + 1)
+    #expect(list.selectedRow == row - 1)
+    #expect(abs(list.rect(ofRow: row - 1).minY - list.visibleRect.minY - y) <= 0.5)
+    search("")
+    #expect(abs(list.rect(ofRow: row).minY - list.visibleRect.minY - y) <= 0.5)
+
+    search("Assistant 71")
+    #expect(list.selectedRow == -1)
+    search("")
+    #expect(list.selectedRow == row)
+    search("Assistant 40")
+    #expect(list.selectedRow == 1)
+    search("")
+    #expect(list.selectedRow == row)
+}
+
 @MainActor @Test func `reopening the sidebar reflects a change of server while hidden`() async throws {
     let server = CatalogServer()
     let book = Notebook(daemon: Daemon(http: server))
@@ -181,7 +235,7 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     let host = try #require(window.contentView)
     show(false)
     show(true)
-    let list = try #require(control(NSOutlineView.self, in: host))
+    let list = try #require(control(NSTableView.self, in: host))
     let rows = list.numberOfRows
     #expect(list.selectedRow == rows - 1)
     show(false)
@@ -200,7 +254,7 @@ func `closing a focused sidebar clears the field editor and restores selection`(
     await book.refresh(acceptChange: true)
     try #require(!book.suspended && book.selection == .primary)
     show(true)
-    #expect(control(NSOutlineView.self, in: host) === list)
+    #expect(control(NSTableView.self, in: host) === list)
     #expect(list.numberOfRows == rows)
     #expect(list.selectedRow == 0)
     #expect(sidebar.rootView.named?.first?.config.name == "Notes 2")
