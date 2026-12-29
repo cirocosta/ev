@@ -120,11 +120,13 @@ final class VoiceController: NSObject {
             do {
                 try await speech.start { [weak self] text, final, problem in
                     guard let self, current(id) else { return }
-                    if let text, !text.isEmpty {
+                    if let problem {
+                        stop()
+                        notice = problem
+                    } else if final {
+                        complete(text ?? "")
+                    } else if let text {
                         partial = text
-                    }
-                    if final || problem != nil {
-                        complete(problem)
                     }
                 }
                 guard current(id) else { return }
@@ -161,12 +163,13 @@ final class VoiceController: NSObject {
         pending = Task {
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             guard current(id) else { return }
-            complete("Dictation timed out. Check the draft.")
+            stop()
+            notice = "Dictation timed out. Try again."
         }
     }
 
-    private func complete(_ problem: String?) {
-        let words = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func complete(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let context, !words.isEmpty {
             let draft = context.draft
             if draft.busy || draft.pending != nil || !context.insert(words) {
@@ -176,7 +179,7 @@ final class VoiceController: NSObject {
             }
         }
         stop()
-        notice = problem ?? (words.isEmpty ? "No speech detected." : nil)
+        notice = words.isEmpty ? "No speech detected." : nil
     }
 
     func join(_ context: Context) {
