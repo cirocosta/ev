@@ -126,6 +126,26 @@ Lock and unlock the Mac during a call. Check that capture stops and
 stays off on return. Repeat for sleep and Quit. A replay cannot
 verify these device checks.
 
+### Check the first scroll
+
+Open a long conversation in the Release app. Use one with lists,
+short replies and at least one wide code block. Start at **Latest**.
+Record the window at the display refresh rate if you can.
+
+1. Scroll toward older messages for several screens in one gesture.
+   Follow a line of text. It should move in one direction throughout.
+   Repeat with the pointer over code. A sideways gesture should pan
+   a wide block.
+2. Scroll back to the end. Keep going, then lift your fingers. The
+   last message should settle once. Check for a second jump after
+   it stops.
+3. Read an older message. Press Cmd-B twice, then Cmd-R twice.
+   Check that each pair returns you to the same line.
+
+Review the first pass frame by frame. A line can jump back for one
+frame and still finish in the right place. Relaunch before repeating
+the first pass. The app remembers row heights it has measured.
+
 ## Source map
 
 | Directory | Responsibility |
