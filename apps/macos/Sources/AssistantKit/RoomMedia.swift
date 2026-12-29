@@ -210,13 +210,13 @@ private final class Upgrade: NWProtocolFramerImplementation {
         }
         guard upgraded else { return 1 }
         framer.passThroughOutput()
-        framer.markReady()
         // The first audio frame or ping may share the last header read.
         if extra > 0, !framer.deliverInputNoCopy(length: extra, message: .init(instance: framer), isComplete: false) {
             framer.markFailed(error: .posix(.EPROTO))
             return 0
         }
         framer.passThroughInput()
+        framer.markReady()
         return 0
     }
 

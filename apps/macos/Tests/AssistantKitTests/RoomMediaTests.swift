@@ -97,8 +97,7 @@ func `dictation preserves a server refusal next to the close frame`(close: Bool)
         let message = peer.event(#"{"type":"error","error":"Run codex login."}"#)
         let tail = close ? Data([0x88, 0]) : Data()
         try peer.writeBytes(Data(response(request).utf8) + message + tail, to: fd)
-        var byte: UInt8 = 0
-        #expect(Darwin.read(fd, &byte, 1) >= 0)
+        try peer.waitForClose(fd)
         return Data()
     }
     await #expect(throws: DaemonError.invalid("Run codex login.")) { try await stream.ready() }
@@ -107,6 +106,17 @@ func `dictation preserves a server refusal next to the close frame`(close: Bool)
 }
 
 private extension Peer {
+    func waitForClose(_ fd: Int32) throws {
+        var byte: UInt8 = 0
+        while true {
+            let count = Darwin.read(fd, &byte, 1)
+            if count == 0 {
+                return
+            }
+            guard count > 0 else { throw POSIXError(.EIO) }
+        }
+    }
+
     func frame(_ opcode: UInt8, from fd: Int32) throws -> Data {
         let start = try readBytes(2, from: fd)
         guard start[0] == opcode, start[1] & 0x80 != 0 else { throw POSIXError(.EPROTO) }
@@ -164,6 +174,7 @@ func `dictation distinguishes an old daemon from an occupied microphone`(status:
         let command = try peer.frame(0x81, from: fd)
         #expect(command == Data("finish".utf8))
         try peer.writeBytes(peer.event(#"{"type":"final","text":"confirmed"}"#), to: fd)
+        try peer.waitForClose(fd)
         return first + tail
     }
     try await stream.ready()
