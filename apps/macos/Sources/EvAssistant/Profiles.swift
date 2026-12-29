@@ -51,7 +51,8 @@ struct AssistantList: View {
                 .padding(.bottom, 6)
             List(selection: Binding(get: { selected }, set: { book.select($0) })) {
                 if !book.suspended {
-                    if matches("ev Default") {
+                    let showsDefault = matches("ev Default")
+                    if showsDefault {
                         Label("Default", systemImage: "bubble.left")
                             .tag(AssistantID.primary)
                     }
@@ -81,6 +82,9 @@ struct AssistantList: View {
                             }
                         }
                     }
+                    // AppKit can reenter row measurement when the section
+                    // moves and inserts children in the same update.
+                    .id(showsDefault)
                 }
             }
             .listStyle(.sidebar)

@@ -71,6 +71,10 @@ func `assistant duplicate badges use exact unfiltered names`(count: Int) throws 
     let window = try #require(host.window)
     #expect(control(NSSearchField.self, in: host) === field)
     #expect(control(NSOutlineView.self, in: host) === list)
+    let sidebar = try #require(control(NSHostingView<AssistantList>.self, in: host))
+    let box = try #require(sidebar.superview)
+    #expect(sidebar.frame == box.bounds)
+    #expect(abs(sidebar.frame.width - 510 * 0.38) <= 1)
     #expect(list.canBecomeKeyView)
     #expect(list.selectedRow == list.numberOfRows - 1)
     #expect(field.canBecomeKeyView && field.stringValue.isEmpty)
@@ -95,18 +99,15 @@ func `assistant duplicate badges use exact unfiltered names`(count: Int) throws 
         return list.numberOfRows
     }
 
+    let all = list.numberOfRows
     let old = rows(matching: "Notes 1")
     #expect(rows(matching: "Notes 2") == old)
     #expect(rows(matching: "Notes 3") == old + 1)
+    #expect(rows(matching: "") == all)
+    #expect(list.selectedRow == all - 1)
 }
 
-@MainActor @Test(arguments: [false, true])
-func `closing a focused sidebar clears the field editor and keeps the selection`(switchWhileHidden: Bool) async throws {
-    let server = CatalogServer()
-    let book = Notebook(daemon: Daemon(http: server))
-    await book.refresh()
-    let selection = AssistantID.named(server.first.worker)
-    book.select(switchWhileHidden ? .primary : selection)
+@MainActor private func installHome(_ book: Notebook, in window: NSWindow) -> (Bool) -> Void {
     let voice = VoiceController(daemon: book.daemon)
     func home(_ showing: Bool) -> some View {
         Home(book: book, editor: .constant(nil), sidebar: .constant(showing), tasks: .constant(false))
@@ -116,18 +117,27 @@ func `closing a focused sidebar clears the field editor and keeps the selection`
 
     let host = NSHostingView(rootView: home(false))
     host.sizingOptions = []
-    let rect = NSRect(x: 0, y: 0, width: 780, height: 640)
-    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = host
-    defer { window.contentView = nil }
-
-    func show(_ showing: Bool) {
+    return { showing in
         host.rootView = home(showing)
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         window.recalculateKeyViewLoop()
     }
+}
 
+@MainActor @Test(arguments: [false, true])
+func `closing a focused sidebar clears the field editor and restores selection`(insertWhileHidden: Bool) async throws {
+    let server = CatalogServer()
+    let book = Notebook(daemon: Daemon(http: server))
+    await book.refresh()
+    let selection = AssistantID.named(insertWhileHidden ? server.second.worker : server.first.worker)
+    book.select(insertWhileHidden ? .primary : selection)
+    let rect = NSRect(x: 0, y: 0, width: 780, height: 640)
+    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    let show = installHome(book, in: window)
+    defer { window.contentView = nil }
+    let host = try #require(window.contentView)
     show(false)
     #expect(control(NSSearchField.self, in: host) == nil)
     show(true)
@@ -141,11 +151,13 @@ func `closing a focused sidebar clears the field editor and keeps the selection`
         await book.refresh()
         show(false)
     }
-    if switchWhileHidden {
+    if insertWhileHidden {
+        await server.addAssistant()
+        await book.refresh()
         book.select(selection)
     }
     #expect(book.selection == selection)
-    #expect(book.title == "Notes 3")
+    #expect(book.title == (insertWhileHidden ? "Travel" : "Notes 3"))
     #expect(!field.canBecomeKeyView)
     show(true)
     try checkReopened(field, list, in: host, book: book)
