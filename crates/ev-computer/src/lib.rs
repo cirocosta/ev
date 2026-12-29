@@ -577,6 +577,62 @@ mod tests {
         }
     }
 
+    /// Every color type a source can have, with clear and partly clear
+    /// pixels where it has an alpha, reaches a model as its 8-bit colors.
+    #[test]
+    fn every_color_type_keeps_its_colors_and_its_alpha() {
+        use image::{DynamicImage, Rgba, Rgba32FImage, imageops::FilterType};
+        let source = |alpha: fn(u32) -> f32| {
+            DynamicImage::ImageRgba32F(Rgba32FImage::from_fn(40, 24, |x, y| {
+                let shade = |n: u32| f32::from((n * 13 % 40) as u8) / 40.0;
+                Rgba([shade(x), shade(y), shade(x + y), alpha(x)])
+            }))
+        };
+        let clear = source(|x| [0.0, 0.4, 1.0][x as usize % 3]);
+        let opaque = source(|_| 1.0);
+        for (image, has_alpha) in [
+            (DynamicImage::ImageLuma8(opaque.to_luma8()), false),
+            (DynamicImage::ImageLuma16(opaque.to_luma16()), false),
+            (DynamicImage::ImageRgb8(opaque.to_rgb8()), false),
+            (DynamicImage::ImageRgb16(opaque.to_rgb16()), false),
+            (DynamicImage::ImageRgba16(opaque.to_rgba16()), false),
+            (DynamicImage::ImageLumaA8(clear.to_luma_alpha8()), true),
+            (DynamicImage::ImageLumaA16(clear.to_luma_alpha16()), true),
+            (DynamicImage::ImageRgba8(clear.to_rgba8()), true),
+            (DynamicImage::ImageRgba16(clear.to_rgba16()), true),
+        ] {
+            let kind = image.color();
+            let mut png = Vec::new();
+            image
+                .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            let window = Crop {
+                x: 3,
+                y: 2,
+                width: 30,
+                height: 20,
+            };
+            let fit = FitBox {
+                width: 15,
+                height: 15,
+            };
+            let cropped = image.crop_imm(3, 2, 30, 20);
+            let small = cropped.resize_exact(15, 10, FilterType::Triangle);
+            for (made, expected) in [
+                (clean_png(&png), &image),
+                (artifact_png(&png, None, None), &image),
+                (artifact_png(&png, Some(window), None), &cropped),
+                (artifact_png(&png, Some(window), Some(fit)), &small),
+            ] {
+                let (made, width, height) = made.unwrap();
+                let made = image::load_from_memory(&made).unwrap();
+                assert_eq!((width, height), (expected.width(), expected.height()));
+                assert_eq!(made.to_rgba8(), expected.to_rgba8(), "{kind:?}");
+                assert_eq!(made.color().has_alpha(), has_alpha, "{kind:?}");
+            }
+        }
+    }
+
     #[test]
     fn artifact_png_uses_the_first_frame_of_an_animated_gif() {
         let first = image::RgbaImage::from_fn(4, 4, |_, _| image::Rgba([10, 20, 30, 255]));
