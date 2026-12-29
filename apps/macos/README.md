@@ -111,8 +111,9 @@ This sends microphone audio to the configured provider.
 Leave Siri and macOS Dictation off. [Dictate a draft](../../docs/macos.md#dictate-a-draft)
 with the microphone button and Shift-Cmd-D. Check that the microphone
 indicator clears on release. Cancel during transcription and check
-that the draft stays unchanged. Finish another recording. Check that
-the text appears at the cursor and Cmd-Z removes it.
+that the draft stays unchanged. Finish another recording and switch
+apps while **Transcribing** is visible. Return to ev. Check that the
+text appears at the cursor and Cmd-Z removes it.
 
 Check the selected input, speaker output and interruption. Repeat
 steps 2 to 4 above. Watch the macOS microphone indicator separately

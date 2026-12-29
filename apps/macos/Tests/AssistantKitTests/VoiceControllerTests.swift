@@ -31,6 +31,7 @@ private final class PageAudio {
     let draft: Draft
     let link: LocalRoom
     var visible = true
+    var foreground = true
 
     init() throws {
         let sample = SampleChapter()
@@ -45,7 +46,7 @@ private final class PageAudio {
         VoiceController.Context(page: page, draft: draft, link: room ?? link, check: check, insert: { [draft] words in
             draft.text += (draft.text.isEmpty ? "" : " ") + words
             return true
-        }, valid: { self.visible })
+        }, valid: { self.visible }, foreground: { self.foreground })
     }
 }
 
@@ -62,7 +63,8 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     try #require(ready(), sourceLocation: sourceLocation)
 }
 
-@Test @MainActor func `dictation adds editable text only after recognition and never submits`() async throws {
+@Test(arguments: [true, false]) @MainActor
+func `dictation adds editable text only after recognition and never submits`(switchApps: Bool) async throws {
     let sample = try PageAudio()
     let mic = Recognition()
     let voice = VoiceController(allow: { true }, make: { _ in mic })
@@ -76,6 +78,11 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     #expect(sample.draft.text == "Keep my draft")
     voice.finishDictating()
     #expect(mic.finished == 1 && voice.stage == .finishing)
+    if switchApps {
+        sample.foreground = false
+        voice.deactivate()
+        #expect(voice.stage == .finishing && mic.cancelled == 0)
+    }
     update("and add this.", true, nil)
     #expect(!voice.busy)
     #expect(sample.draft.text == "Keep my draft and add this.")
@@ -268,7 +275,7 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     #expect(!voice.busy && sound.current.stops == 1)
 }
 
-@Test @MainActor func `switching apps still discards unsent dictation`() async throws {
+@Test @MainActor func `switching apps during capture discards the recording`() async throws {
     let page = try PageAudio()
     let mic = Recognition()
     let voice = VoiceController(allow: { true }, make: { _ in mic })
@@ -276,10 +283,13 @@ func waitForAudio(sourceLocation: SourceLocation = #_sourceLocation, _ ready: ()
     try await waitForAudio { voice.stage == .recording }
     let update = try #require(mic.updates.first)
     update("private", false, nil)
+    page.foreground = false
     voice.deactivate()
     update("private", true, nil)
     #expect(!voice.busy && voice.partial.isEmpty && mic.cancelled == 1)
     #expect(page.draft.text.isEmpty && voice.notice?.contains("stopped") == true)
+    voice.dictate(page.context())
+    #expect(!voice.busy && mic.updates.count == 1)
 }
 
 @Test @MainActor func `locking or sleeping ends the background call without a restart`() async throws {
@@ -557,7 +567,7 @@ func `switching apps or chapters before permission prevents a late start`(change
     #expect(!voice.busy && sample.draft.text == "last words" && sample.draft.pending == nil)
 }
 
-@Test(arguments: ["cancel", "lock", "owner", "focus"])
+@Test(arguments: ["cancel", "lock", "owner"])
 @MainActor func `leaving a finishing dictation discards its late final`(reason: String) async throws {
     let sample = try PageAudio()
     let mic = Recognition()
@@ -572,7 +582,6 @@ func `switching apps or chapters before permission prevents a late start`(change
     switch reason {
     case "lock": voice.suspend()
     case "owner": sample.visible = false
-    case "focus": voice.deactivate()
     default: voice.stop()
     }
     update("late", true, nil)

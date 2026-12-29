@@ -27,7 +27,16 @@ final class VoiceController: NSObject {
         let check: () async throws -> Void
         let insert: (String) -> Bool
         let valid: () -> Bool
+        let foreground: () -> Bool
         var record: (LiveRoom.LineKey) -> LiveRoom.CaptionRecord = { _ in .pending }
+
+        func permits(_ stage: Stage) -> Bool {
+            guard valid() else { return false }
+            switch stage {
+            case .preparing, .recording, .joining: return foreground()
+            case .idle, .finishing: return true
+            }
+        }
     }
 
     let call: LiveCall
@@ -87,7 +96,7 @@ final class VoiceController: NSObject {
     }
 
     private func begin(_ next: Stage, context: Context) -> Int? {
-        guard !busy, context.valid() else { return nil }
+        guard !busy, context.permits(next) else { return nil }
         if owner != context.page {
             tail = LiveRoom.Tail()
         }
@@ -101,7 +110,7 @@ final class VoiceController: NSObject {
 
     private func current(_ id: Int) -> Bool {
         guard ticket == id else { return false }
-        guard context?.valid() == true else {
+        guard context?.permits(stage) == true else {
             leave()
             return false
         }
@@ -273,9 +282,9 @@ final class VoiceController: NSObject {
     }
 
     func deactivate() {
-        // A call with microphone permission follows the user across apps.
-        // A pending permission prompt must not start a background recording.
-        guard stage != .idle else { return }
+        // Connected calls follow the user. A released dictation has
+        // already closed its microphone and only awaits confirmation.
+        guard stage != .idle, stage != .finishing else { return }
         let wasDictating = dictating
         stop()
         notice = wasDictating
