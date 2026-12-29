@@ -49,9 +49,30 @@ In a narrow window, Tasks opens in a popover.
 
 Sending during a turn queues the message. The composer sends plain
 text. A slash command here is a message to the assistant. Use the
-terminal or Desk to switch models or Plan mode.
+terminal or Desk to switch Plan mode.
 
 The composer grows as you type. After ten lines, scroll inside it.
+
+### Choose the model and effort
+
+1. Click the assistant's name or wave icon in the toolbar.
+2. Open **Model**. The current provider's models appear first. Open
+   another provider's submenu to switch providers.
+3. Choose a model. If it can't use the current effort, choose an
+   effort in the submenu. To change only the effort, use **Effort**.
+
+For a Claude model missing from the list, choose **Other Model…**
+under the Claude connection. Enter an exact ID such as
+`claude-fable-5-2`. Choose an effort if prompted and click **Use Model**.
+
+The checkmark follows the server's saved choice. A running turn
+finishes with its original settings. The new settings apply to the
+next turn and carry over to the assistant's next chapter. Other
+assistants keep their own settings.
+
+If both controls stay dimmed, open the latest chapter and check
+[who has control](#work-across-clients). **Unknown** means the
+conversation has no recorded value for that field.
 
 ### Send a screenshot
 
@@ -207,8 +228,9 @@ Summarize these changes in two bullets. Use no tools.
 #42 Search finds matches in task reports.
 ```
 
-Select the name in the toolbar to see the assistant ID, folder and
-chapter. If names repeat, the sidebar shows the first eight characters
+Select the name in the toolbar to see the folder and chapter.
+Click **Copy Assistant ID** beside the turn count to copy the full
+ID. If names repeat, the sidebar shows the first eight characters
 of each ID. Use the context menu to rename the assistant or edit its
 instructions.
 
