@@ -19,7 +19,9 @@ pub struct NativeWindow<A: App> {
 
 impl<A: App> NativeWindow<A> {
     /// # Safety
-    /// Call on the process's initial thread, before any SDL or Xlib use.
+    /// Call on the process's initial thread, before any SDL video or Xlib
+    /// use. Nothing else in the process may use SDL video, its event queue
+    /// or Xlib until this is dropped.
     #[allow(unsafe_code)]
     pub unsafe fn open(
         size: (u16, u16),
@@ -64,9 +66,10 @@ impl<A: App> NativeWindow<A> {
         self.script.handler().last_presentation()
     }
 
-    /// Whether there is room for another frame in flight.
-    pub fn can_build(&self) -> bool {
-        self.script.handler().presenter().can_build()
+    /// The submitted frames that [`reap`](Self::reap) has not collected. The
+    /// worker may already be done with them.
+    pub fn uncollected(&self) -> usize {
+        self.script.handler().presenter().queued.get()
     }
 
     /// Collects finished frames. True if the newest has to be drawn again.

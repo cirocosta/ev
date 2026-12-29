@@ -14,7 +14,8 @@ pub(super) struct Preview {
     graphics: RefCell<GraphicsWorker>,
     /// the last submitted frame, counted from 1
     newest: Cell<u64>,
-    queued: Cell<usize>,
+    /// submitted frames that are not collected yet
+    pub(super) queued: Cell<usize>,
     retry: Cell<bool>,
 }
 
