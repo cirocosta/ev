@@ -97,7 +97,7 @@ func `dictation preserves a server refusal next to the close frame`(close: Bool)
         let message = peer.event(#"{"type":"error","error":"Run codex login."}"#)
         let tail = close ? Data([0x88, 0]) : Data()
         try peer.writeBytes(Data(response(request).utf8) + message + tail, to: fd)
-        try peer.waitForClose(fd)
+        try peer.waitForClose(fd, acceptReply: close)
         return Data()
     }
     await #expect(throws: DaemonError.invalid("Run codex login.")) { try await stream.ready() }
@@ -106,7 +106,7 @@ func `dictation preserves a server refusal next to the close frame`(close: Bool)
 }
 
 private extension Peer {
-    func waitForClose(_ fd: Int32) throws {
+    func waitForClose(_ fd: Int32, acceptReply: Bool = false) throws {
         var byte: UInt8 = 0
         while true {
             let count = Darwin.read(fd, &byte, 1)
@@ -114,6 +114,10 @@ private extension Peer {
                 return
             }
             guard count > 0 else { throw POSIXError(.EIO) }
+            if acceptReply {
+                #expect(byte == 0x88)
+                return
+            }
         }
     }
 
@@ -142,21 +146,41 @@ private extension Peer {
     }
 }
 
-@Test(arguments: [404, 409])
-func `dictation distinguishes an old daemon from an occupied microphone`(status: Int) async throws {
+@Test(arguments: [404, 409, 503])
+func `dictation explains an old daemon, a busy microphone and shutdown`(status: Int) async throws {
     let peer = try Peer()
     let stream = try DictationStream(daemon: Daemon(socket: peer.path))
     defer { stream.close() }
     async let reply = peer.exchange { fd, _ in
         try peer.writeBytes(Data("HTTP/1.1 \(status) Error\r\nContent-Length: 0\r\n\r\n".utf8), to: fd)
+        // As in ev, keep the HTTP/1.1 connection alive. Immediate EOF
+        // can tear down Network.framework before it reads the header.
+        try peer.waitForClose(fd)
         return Data()
     }
     do {
         try await stream.ready()
         Issue.record("unexpected upgrade")
     } catch {
-        #expect(error.localizedDescription.contains(status == 404 ? "ev restart" : "in progress"))
+        let expected = switch status {
+        case 404: "ev restart"
+        case 409: "in progress"
+        default: "stopping"
+        }
+        #expect(error.localizedDescription.contains(expected))
     }
+    _ = try await reply
+}
+
+@Test func `a dropped connection during the upgrade cannot start dictation`() async throws {
+    let peer = try Peer()
+    let stream = try DictationStream(daemon: Daemon(socket: peer.path))
+    defer { stream.close() }
+    async let reply = peer.exchange { fd, _ in
+        try peer.writeBytes(Data("HTTP/1.1 101 Switching Protocols\r\n".utf8), to: fd)
+        return Data()
+    }
+    await #expect(throws: DaemonError.self) { try await stream.ready() }
     _ = try await reply
 }
 
