@@ -6,7 +6,7 @@ import Testing
 func `a quiet microphone stops the clock until the first sound`(reduce: Bool) async throws {
     let meter = VoiceMeter.Meter(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
     meter.input = .init()
-    let window = NSWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let window = MeterWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = meter
     defer { window.contentView = nil }
     meter.configure(display: .input, reduce: reduce)
@@ -37,7 +37,7 @@ func `a quiet microphone stops the clock until the first sound`(reduce: Bool) as
 func `the first frame after a long gap clears the last spoken word`() throws {
     let meter = VoiceMeter.Meter(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
     meter.input = .init()
-    let window = NSWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let window = MeterWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = meter
     defer { window.contentView = nil }
     meter.configure(display: .input, reduce: false)
@@ -59,7 +59,7 @@ func `a tap racing the last display sample keeps the clock running`() throws {
     let meter = VoiceMeter.Meter(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
     let input = InputLevel()
     meter.input = input
-    let window = NSWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let window = MeterWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = meter
     defer { window.contentView = nil }
     meter.configure(display: .input, reduce: false)
@@ -73,7 +73,7 @@ func `a tap racing the last display sample keeps the clock running`() throws {
 @MainActor @Test(arguments: [true, false])
 func `an outgoing meter cannot steal the incoming meter's wake`(mute: Bool) async throws {
     let frame = NSRect(x: 0, y: 0, width: 100, height: 24)
-    let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let window = MeterWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     let input = InputLevel()
     let old = VoiceMeter.Meter(frame: frame)
     let next = VoiceMeter.Meter(frame: frame)
@@ -95,4 +95,42 @@ func `an outgoing meter cannot steal the incoming meter's wake`(mute: Bool) asyn
     // Both views share one wake. Wait for its delivery before checking the old view.
     try await waitForAudio { next.link?.isPaused == false }
     #expect(mute ? old.link?.isPaused == true : old.link == nil)
+}
+
+/// Test the system notification without showing a window on the desktop.
+private final class MeterWindow: NSWindow {
+    var covered = false {
+        didSet {
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
+        }
+    }
+
+    override var occlusionState: NSWindow.OcclusionState {
+        covered ? [] : [.visible]
+    }
+}
+
+@MainActor @Test
+func `a covered voice meter sleeps until the call becomes visible`() throws {
+    let meter = VoiceMeter.Meter(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+    meter.input = .init()
+    let window = MeterWindow(contentRect: meter.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.covered = true
+    window.contentView = meter
+    defer { window.contentView = nil }
+    meter.configure(display: .input, reduce: false)
+    let link = try #require(meter.link)
+    #expect(link.isPaused)
+    window.covered = false
+    #expect(!link.isPaused)
+    window.covered = true
+    #expect(link.isPaused)
+    meter.configure(display: .output, reduce: false)
+    #expect(link.isPaused)
+    window.covered = false
+    #expect(!link.isPaused)
+    window.covered = true
+    meter.configure(display: .paused, reduce: false)
+    window.covered = false
+    #expect(link.isPaused)
 }

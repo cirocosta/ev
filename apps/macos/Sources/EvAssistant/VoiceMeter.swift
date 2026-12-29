@@ -60,6 +60,7 @@ struct VoiceMeter: NSViewRepresentable {
         private var mode = Display.paused
         private var quietSince: CFTimeInterval?
         private var reduce = false
+        private var visible = false
         /// Let AppKit batch samples with the rest of the frame. Only the
         /// explicit transitions between microphone states should animate.
         private let trace: CAShapeLayer = {
@@ -71,7 +72,12 @@ struct VoiceMeter: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             detach()
-            guard window != nil else { return }
+            guard let window else { return }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(visibilityChanged(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window,
+            )
+            visible = window.occlusionState.contains(.visible)
             wantsLayer = true
             trace.lineCap = .round
             trace.lineWidth = 2.5
@@ -80,6 +86,14 @@ struct VoiceMeter: NSViewRepresentable {
             link = clock
             updateClock()
             clock.add(to: .main, forMode: .common)
+        }
+
+        /// An inactive window can still be visible beside another app.
+        @objc private func visibilityChanged(_: Notification) {
+            let showing = window?.occlusionState.contains(.visible) == true
+            guard showing != visible else { return }
+            visible = showing
+            updateClock()
         }
 
         override func viewDidChangeEffectiveAppearance() {
@@ -95,13 +109,19 @@ struct VoiceMeter: NSViewRepresentable {
         }
 
         func detach() {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSWindow.didChangeOcclusionStateNotification,
+                object: nil,
+            )
+            visible = false
             input.remove(self)
             link?.invalidate()
             link = nil
         }
 
         func resumeInput() {
-            guard mode == .input, let link else { return }
+            guard visible, mode == .input, let link else { return }
             quietSince = nil
             link.isPaused = false
             tick()
@@ -116,6 +136,10 @@ struct VoiceMeter: NSViewRepresentable {
 
         private func updateClock() {
             input.remove(self)
+            guard visible else {
+                link?.isPaused = true
+                return
+            }
             history = LevelHistory()
             quietSince = nil
             link?.isPaused = mode == .paused || reduce && mode == .connecting
@@ -157,7 +181,7 @@ struct VoiceMeter: NSViewRepresentable {
         }
 
         func draw(at now: CFTimeInterval) {
-            guard bounds.width > 0, bounds.height > 0 else { return }
+            guard visible, bounds.width > 0, bounds.height > 0 else { return }
             let level: Double = switch mode {
             case .output: Loudness.shared.value(at: now)
             case .input: input.value(at: now)
