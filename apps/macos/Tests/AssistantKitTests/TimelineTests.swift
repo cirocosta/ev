@@ -37,7 +37,7 @@ import Testing
         show(view, [caption])
     }
 
-    private func show(_ view: Conversation, _ captions: [VoiceCaption]) {
+    func show(_ view: Conversation, _ captions: [VoiceCaption]) {
         let binding = Binding(
             get: { [weak self] in self?.following ?? true },
             set: { [weak self] in self?.following = $0 },

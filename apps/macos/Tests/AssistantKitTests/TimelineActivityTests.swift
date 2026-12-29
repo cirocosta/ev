@@ -129,4 +129,63 @@ import Testing
         #expect(reader.cell(7) == ObjectIdentifier(saved))
         try check()
     }
+
+    @Test(arguments: [false, true])
+    func `changing the target or lineage drops open groups and selections with matching IDs`(
+        changeTarget: Bool,
+    ) throws {
+        let reader = try Reader()
+        let window = NSWindow(
+            contentRect: reader.scroll.frame,
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false,
+        )
+        defer { window.contentView = nil }
+        window.contentView = reader.scroll
+        let first = reader.sample
+        let message = #"{"seq":3,"type":"message","message":{"role":"assistant","text":"Select this word."}}"#
+        let body = [group(2, count: 1), message]
+        try reader.append(([first.start] + body + [first.live]).joined(separator: "\n"))
+        reader.scroll.toggle(key(2))
+        window.displayIfNeeded()
+        let table = reader.table
+        try #require(table.numberOfRows == 4)
+        let old = try (0 ..< 4).map { i in try #require(table.view(atColumn: 0, row: i, makeIfNecessary: true)) }
+        let selected = try #require(selectableText(old[3]))
+        let check = try selected.select("this")
+        try check()
+
+        let next = changeTarget ? SampleChapter() : first
+        let log = changeTarget ? first.log : newID()
+        var journal = try next.journal()
+        let live = next.live.replacingOccurrences(of: next.log, with: log)
+        let data = next.line(([next.start] + body + [live]).joined(separator: "\n"))
+        let view = try #require(try journal.receive(lineage: log, bytes: data))
+        reader.show(view, [])
+        window.displayIfNeeded()
+        try #require(table.numberOfRows == 2)
+        for i in 0 ..< 2 {
+            let cell = try #require(table.view(atColumn: 0, row: i, makeIfNecessary: true))
+            #expect(!old.contains { $0 === cell })
+        }
+        let new = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
+        let text = try #require(selectableText(new))
+        #expect((text.view as? NSTextField)?.currentEditor() == nil)
+        #expect(text.view.accessibilitySelectedText()?.isEmpty ?? true)
+        #expect(selected.view.window == nil)
+    }
+
+    @Test func `an open summary survives a preamble merging it into an earlier run`() throws {
+        let reader = try Reader()
+        let note = #"{"seq":3,"type":"message","message":{"role":"assistant","phase":"commentary","text":"Next"}}"#
+        let thought = #"{"seq":4,"type":"reasoning","reasoning":{"text":"Public summary"}}"#
+        let lines = [reader.sample.start, group(2, count: 1), note, thought, reader.sample.live]
+        try reader.append(lines.joined(separator: "\n"))
+        reader.scroll.toggle(ChatRow.Key(message: "reasoning-4", part: 0))
+        #expect(reader.table.numberOfRows == 4)
+        let tool = #""role":"assistant","tool_calls":[{"id":"last","name":"read_file"}]"#
+        try reader.append(#"{"seq":5,"type":"message","message":{\#(tool)}}"#)
+        #expect(reader.table.numberOfRows == 6)
+    }
 }
