@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct AssistantList: View {
     let book: Notebook
     @Binding var editor: ProfileEdit?
+    let visible: Bool
     @State private var filter = ""
 
     var body: some View {
@@ -61,6 +62,11 @@ struct AssistantList: View {
                 .disabled(book.loading || book.suspended)
             }.buttonStyle(.plain).padding(16)
         }
+        .onChange(of: visible) { _, showing in
+            if !showing {
+                filter = ""
+            }
+        }
     }
 
     /// Filtering the list must not hide a name collision.
@@ -94,7 +100,8 @@ private struct AssistantSearch: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ field: NSSearchField, context _: Context) {
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        field.isEnabled = context.environment.isEnabled
         if field.stringValue != text {
             field.stringValue = text
         }
