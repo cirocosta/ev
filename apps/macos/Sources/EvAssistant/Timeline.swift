@@ -10,8 +10,14 @@ struct Timeline: NSViewRepresentable {
     @Binding var selection: CardSheet.Selection?
     @Binding var following: Bool
     var captions: [VoiceCaption] = []
+    var outline = ActivityOutline()
+    var disclose: (ChatRow.Key, String?) -> Void = { _, _ in }
 
-    private var start: Int {
+    private var parts: Int {
+        outline.position(view.parts)
+    }
+
+    fileprivate var start: Int {
         page.chapter.previous == nil ? 0 : 1
     }
 
@@ -24,17 +30,16 @@ struct Timeline: NSViewRepresentable {
     }
 
     fileprivate var count: Int {
-        start + view.parts + captions.count + (extra ? 1 : 0)
+        start + parts + captions.count + (extra ? 1 : 0)
     }
 
     fileprivate func caption(at row: Int) -> VoiceCaption? {
-        let offset = row - start - view.parts
+        let offset = row - start - parts
         return captions.indices.contains(offset) ? captions[offset] : nil
     }
 
-    func edits(from old: Timeline) -> (removed: Range<Int>, added: Range<Int>) {
-        let stable = view.unchangedRows(from: old.view)
-        var first = start + stable
+    func edits(from old: Timeline, stable: Int) -> (removed: Range<Int>, added: Range<Int>) {
+        var first = start + outline.position(stable)
         if stable == view.parts, stable == old.view.parts {
             for (new, prior) in zip(captions, old.captions) {
                 guard new == prior else { break }
@@ -91,16 +96,24 @@ struct Timeline: NSViewRepresentable {
     }
 
     @ViewBuilder private func content(_ number: Int) -> some View {
-        let index = number - start
+        let location = outline.locate(number - start)
+        let index = location.index
         if index < 0 {
             Earlier(book: book)
         } else if index < view.rows.count {
             let row = view.rows[index]
-            if row.first, let date = row.date, showDate(date, at: index) {
+            if location.line == nil, row.first, let date = row.date, showDate(date, at: index) {
                 Stamp(date: date)
             }
-            Bubble(row: row, daemon: book.daemon, target: view.target) { [selection = $selection] card in
-                selection.wrappedValue = CardSheet.Selection(card: card)
+            if let run = row.run {
+                let id = row.id
+                ActivityRow(run: run, line: location.line, expanded: location.expanded) { [disclose] section in
+                    disclose(id, section)
+                }
+            } else {
+                Bubble(row: row, daemon: book.daemon, target: view.target) { [selection = $selection] card in
+                    selection.wrappedValue = CardSheet.Selection(card: card)
+                }
             }
         } else if let reply = view.reply, index < view.parts {
             let part = index - view.rows.count
@@ -136,7 +149,7 @@ private struct Earlier: View {
     }
 }
 
-final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+final class MessageScroll: NSScrollView {
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
     private var source: Timeline?
@@ -206,15 +219,22 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         )
     }
 
-    func apply(_ next: Timeline) {
+    func apply(_ input: Timeline) {
+        var next = input
+        next.disclose = { [weak self] id, section in self?.toggle(id, section: section) }
         let old = source
+        let stable = old.map { next.view.unchangedRows(from: $0.view) } ?? 0
+        if let old, next.view.target == old.view.target, next.view.lineage == old.view.lineage {
+            next.outline = old.outline
+            next.outline.update(next.view.rows, from: stable)
+        }
         let jump = next.following && !pinned
         pinned = next.following
         source = next
         updating = true
         defer { updating = false }
         if let old {
-            let (removed, added) = next.edits(from: old)
+            let (removed, added) = next.edits(from: old, stable: stable)
             if removed.isEmpty, added.isEmpty, !jump {
                 return
             }
@@ -224,7 +244,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
                let caption = next.caption(at: added.lowerBound),
                old.caption(at: added.lowerBound)?.key == caption.key
             {
-                reviseCaption(added.lowerBound, next)
+                revise(added.lowerBound, next)
             } else if !removed.isEmpty || !added.isEmpty {
                 if let row = anchor?.row, row >= removed.upperBound {
                     anchor?.row = row + added.count - removed.count
@@ -240,7 +260,7 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     /// Changing words within one line does not require a table edit.
     /// Keep the prior height for comparison so only a wrap moves rows.
-    private func reviseCaption(_ row: Int, _ next: Timeline) {
+    private func revise(_ row: Int, _ next: Timeline) {
         heights[row]?.key = nil
         if let cell = prepared[row] ?? table.view(atColumn: 0, row: row, makeIfNecessary: false) {
             rewrap(cell, content: next.row(row, width: width))
@@ -439,12 +459,18 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     @objc private func scrolled(_: Notification) {
+        updateFollowing()
+    }
+
+    private func updateFollowing() {
         let bottom = table.frame.height - contentView.bounds.maxY <= 0.5
         guard pinned != bottom else { return }
         pinned = bottom
         source?.following = pinned
     }
+}
 
+extension MessageScroll: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_: NSTableView, heightOfRow row: Int) -> CGFloat {
         heights[row]?.height ?? table.rowHeight
     }
@@ -490,5 +516,26 @@ final class MessageScroll: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         view.sizingOptions = [.intrinsicContentSize]
         view.safeAreaRegions = []
         return view
+    }
+}
+
+extension MessageScroll {
+    func toggle(_ key: ChatRow.Key, section: String? = nil) {
+        guard !updating, var next = source else { return }
+        let count = next.count
+        guard let header = next.outline.toggle(key, section: section, rows: next.view.rows) else { return }
+        let anchor = top()
+        let bounce = stretch
+        let row = next.start + header
+        let delta = next.count - count
+        updating = true
+        defer { updating = false }
+        source = next
+        revise(row, next)
+        let first = row + 1
+        replace(first ..< (first + max(0, -delta)), with: first ..< (first + max(0, delta)), previousCount: count)
+        // Even at the bottom, leave the disclosure under the pointer.
+        measure(around: anchor, bounce: bounce)
+        updateFollowing()
     }
 }
