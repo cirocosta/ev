@@ -403,11 +403,12 @@ impl Provisioner {
                 cancellation,
             )
             .await
-            .map_err(|_| {
-                invalid(format!(
+            .map_err(|error| match error {
+                Error::Cancelled => error,
+                _ => invalid(format!(
                     "branch {} was not fetched into the repository's cache; check it out in a new session, then retry",
                     definition.base_branch
-                ))
+                )),
             })?;
             run_git(
                 &cache,
