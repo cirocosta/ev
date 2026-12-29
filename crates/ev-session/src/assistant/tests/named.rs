@@ -302,15 +302,46 @@ fn a_named_assistant_compacts_with_a_summary_and_goes_on() {
         ]
     );
 
+    // the summary's record is its fixed text: neither the conversation
+    // nor the assistant's own instructions go into it.
+    let recorded = events
+        .iter()
+        .map(|e| &e["prompt"])
+        .find(|prompt| prompt["scope"] == "compaction-summary")
+        .unwrap();
+    assert_eq!(
+        *recorded,
+        json!({
+            "turn":end["turn_end"]["id"],"scope":"compaction-summary",
+            "instructions":summary.instructions,"tools":[],
+        })
+    );
+    assert!(!summary.instructions.contains("Custom-instructions"));
+
     // the journal opens again.
     let id = chapter.id();
     drop(chapter);
     fixture.manager.shutdown().unwrap();
-    fixture.manager = Manager::open(config).unwrap();
+    fixture.manager = Manager::open(config.clone()).unwrap();
     assert_eq!(
         fixture.manager.get(&id).unwrap().events()[..events.len()],
         events
     );
+
+    // an ev that doesn't know a scope refuses the journal and leaves it.
+    fixture.manager.shutdown().unwrap();
+    let path = fixture.manager.path(&id);
+    let later = fs::read_to_string(&path)
+        .unwrap()
+        .replace("compaction-summary", "a-later-scope");
+    fs::write(&path, &later).unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    let refused = fixture.manager.get(&id).err().unwrap();
+    assert!(
+        refused.message.contains("invalid prompt scope"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), later);
 }
 
 #[test]
