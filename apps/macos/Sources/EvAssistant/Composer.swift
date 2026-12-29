@@ -60,7 +60,7 @@ struct Composer: View {
         canDictate && !draft.hasContent && !draft.uploading && view.turn == nil && view.question == nil
     }
 
-    private func voiceContext(forCall: Bool) -> VoiceController.Context {
+    private var voiceContext: VoiceController.Context {
         let room = LocalRoom(daemon: book.daemon, target: page.target)
         #if DEBUG
             let playback = RoomDemo.isOn
@@ -71,22 +71,22 @@ struct Composer: View {
             page: page.id, draft: draft, link: room, check: { try await room.check() },
             insert: { [draft, insertion] in insertion.insert($0, into: draft.text) },
             valid: { [book, page, expected = view.lineage] in
-                (forCall || NSApp.isActive || playback)
-                    && book.page === page && book.writable && page.view?.lineage == expected
+                book.page === page && book.writable && page.view?.lineage == expected
                     && page.view?.closed == false && !page.draft.busy && page.draft.pending == nil
             },
+            foreground: { NSApp.isActive || playback },
             record: { [weak page] in page?.view?.caption($0) ?? .pending },
         )
     }
 
     private func join() {
         guard canJoin else { return }
-        voice.join(voiceContext(forCall: true))
+        voice.join(voiceContext)
     }
 
     private func dictate() {
         guard canDictate else { return }
-        voice.dictate(voiceContext(forCall: false))
+        voice.dictate(voiceContext)
     }
 
     private var stopCommand: StopTurn? {

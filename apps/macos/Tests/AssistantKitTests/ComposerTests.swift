@@ -423,9 +423,11 @@ func `dictation keeps the composer anchored until the text is accepted`(width: D
     let anchor = ui.field.convert(ui.field.bounds, to: nil)
     let insertion = DraftInsertion()
     insertion.field = try #require(ui.editor as? DraftText)
+    var foreground = true
     voice.dictate(.init(
         page: UUID(), draft: ui.draft, link: CallFixture(), check: {},
         insert: { insertion.insert($0, into: ui.draft.text) }, valid: { true },
+        foreground: { foreground },
     ))
     try await waitForAudio { voice.stage == .recording }
     let result = try #require(speech.updates.first)
@@ -435,6 +437,8 @@ func `dictation keeps the composer anchored until the text is accepted`(width: D
     #expect(ui.draft.text.isEmpty)
     #expect(ui.field.convert(ui.field.bounds, to: nil) == anchor)
     voice.finishDictating()
+    foreground = false
+    voice.deactivate()
     result(words, true, nil)
     ui.settle()
     #expect(ui.field.frame.height > anchor.height)
@@ -455,7 +459,7 @@ func `dictation keeps the composer anchored until the text is accepted`(width: D
     mic.start = {
         voice.dictate(.init(
             page: UUID(), draft: ui.draft, link: CallFixture(), check: {},
-            insert: { _ in true }, valid: { true },
+            insert: { _ in true }, valid: { true }, foreground: { true },
         ))
     }
     func mouse(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {

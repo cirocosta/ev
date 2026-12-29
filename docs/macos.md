@@ -98,8 +98,10 @@ access and a network connection.
 3. Review the draft. The final words replace the selection or appear
    at the cursor. Cmd-Z undoes the edit. Press Return to send.
 
-Press Esc or click the cancel button to discard the recording, even
-while transcribing. Switching apps also cancels unfinished dictation.
+Switching apps during capture cancels dictation. Once **Transcribing**
+appears you can switch apps. The confirmed text goes into the same draft.
+Press Esc or click cancel to discard the recording, even while transcribing.
+
 If the connection fails, the preview disappears and the draft stays
 unchanged. If the server lacks `/v1/dictation`, install the current
 ev build and [restart the server](server.md#restart-or-stop).
