@@ -180,6 +180,19 @@ See [editor reads, save conflicts and image uploads](http-files.md)
 for examples. The [records example](http-files.md#inspect-the-result)
 also shows how to page through a journal.
 
+With `workspace-preview-v1` in `/v1/info`, pass `expected_incarnation`
+and `expected_root` (the chapter's absolute `cwd`) to the files, changes
+and document GET routes. A mismatch returns 409. Both fields are required
+for `document/file`. Read only relative paths there. The server refuses
+links below the root. A matching `known_version` returns HTTP 200 with
+JSON `null`. Keep the editor's broader `file` route for trusted paths.
+
+For `changes` and `changes/file`, supplying `expected_root` also limits
+the working files read for the diff. Only paths inside that root appear.
+The optional `outside` count reports omitted files. Pass a relative path
+for a single patch. If a file has become a link, its row has a note and
+no patch. Ordinary editor requests keep their existing behavior.
+
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/sessions/{id}/file` | client | Read UTF-8 text, version and optional Git baseline. Limit 2.5 MiB. |
@@ -189,6 +202,7 @@ also shows how to page through a journal.
 | `GET /v1/sessions/{id}/files/status` | client | Read Git status for a directory listing. |
 | `GET /v1/sessions/{id}/files/all` | client | List up to 50,000 working tree paths. |
 | `GET /v1/sessions/{id}/image` | client | Read a PNG, JPEG, GIF or WebP file. Limit 8 MiB. |
+| `GET /v1/sessions/{id}/document/file` | client | Preview workspace text by `path`. Returns content and version. Limit 2.5 MiB. |
 | `GET /v1/sessions/{id}/document/image` | client | Read a document image with `path` and `expected_root`. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/transcript` | client | Read a committed journal as UTF-8 JSONL. Limit 2.5 MiB. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/records` | client | Stream committed journal records after `after` in their stored form. |

@@ -201,6 +201,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::SESSION_INPUTS_CAPABILITY,
         ev_protocol::session_labels::CAPABILITY,
         ev_protocol::ASSISTANT_CAPABILITY,
+        "workspace-preview-v1",
     ];
     if providers.goals {
         capabilities.push("goals-v2");

@@ -538,12 +538,12 @@ impl Session {
     }
 
     pub fn changes(&self) -> Result<Value> {
-        Ok(self.read_changes(true, None))
+        Ok(self.read_changes(true, None, None))
     }
 
     /// The same file rows and net counts, without constructing patch hunks.
     pub fn changes_summary(&self) -> Result<Value> {
-        Ok(self.read_changes(false, None))
+        Ok(self.read_changes(false, None, None))
     }
 
     /// The recorded net patch for an absolute path or one relative to this session.
@@ -552,10 +552,24 @@ impl Session {
             let owner = lock(&self.inner);
             Path::new(text(&owner.state.session, "cwd")).join(path)
         };
-        self.read_changes(true, Some(&path))
+        self.read_changes(true, Some(&path), None)
     }
 
-    fn read_changes(&self, hunks: bool, selected: Option<&Path>) -> Value {
+    /// A workspace browser reads only this chapter's root, even when the
+    /// journal also mentions files opened in a general-purpose editor.
+    pub fn workspace_changes(&self, root: &str, hunks: bool, path: Option<&str>) -> Result<Value> {
+        self.verify_workspace()?;
+        if !root.starts_with('/') || self.cwd() != root {
+            return Err(SessionError::conflict("The workspace changed"));
+        }
+        if let Some(path) = path {
+            components(path)?;
+        }
+        let selected = path.map(|name| Path::new(root).join(name));
+        Ok(self.read_changes(hunks, selected.as_deref(), Some(root)))
+    }
+
+    fn read_changes(&self, hunks: bool, selected: Option<&Path>, root: Option<&str>) -> Value {
         // file edits and tool results with edit facts both name an "edit".
         let events = self.events_mentioning("\"edit\"");
         let mut edits: BTreeMap<String, FoldedEdit> = BTreeMap::new();
@@ -606,11 +620,30 @@ impl Session {
             }
         }
         let mut changes = Vec::new();
+        let mut outside = 0;
         for path in order {
             let edit = edits.remove(&path).expect("ordered edit");
-            changes.push(render_change(&path, &edit, hunks));
+            let scoped = if let Some(root) = root {
+                let Some(name) = Path::new(&path)
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .filter(|name| components(name).is_ok())
+                else {
+                    outside += 1;
+                    continue;
+                };
+                Some((root, name))
+            } else {
+                None
+            };
+            changes.push(render_change(&path, &edit, hunks, scoped));
         }
-        json!({"files":changes})
+        let mut result = json!({"files":changes});
+        if outside > 0 {
+            result["outside"] = json!(outside);
+        }
+        result
     }
 }
 #[cfg(test)]
@@ -621,10 +654,29 @@ thread_local! {
 
 type FoldedEdit = (Value, usize, usize, String, bool);
 
+fn changed_text(path: &str, scoped: Option<(&str, &str)>) -> Option<(String, bool)> {
+    if let Some((root, name)) = scoped {
+        // A recorded file or one of its parents may have become a link.
+        // Only a missing entry counts as a deletion.
+        return match OpenFile::open(root, name) {
+            Ok(mut file) => file.read_text().ok().map(|(text, _)| (text, false)),
+            Err(error) if error.code == ErrorCode::NotFound => Some((String::new(), true)),
+            Err(_) => None,
+        };
+    }
+    let text = if change_path!("exists", path).exists() {
+        ev_tools::files::read_text(change_path!("read", path)).ok()?
+    } else {
+        String::new()
+    };
+    Some((text, !change_path!("exists", path).exists()))
+}
+
 fn render_change(
     path: &str,
     (first, count, human, last, chained): &FoldedEdit,
     hunks: bool,
+    scoped: Option<(&str, &str)>,
 ) -> Value {
     let mut value = json!({"path":path,"edits":count,"human_edits":human,"created":first["created"].as_bool().unwrap_or(false)});
     if !hunks {
@@ -636,13 +688,12 @@ fn render_change(
     {
         value["note"] = json!("Its first version was not kept, so only its steps show.");
     } else {
-        let gone = !change_path!("exists", path).exists();
-        let after = if gone {
-            String::new()
-        } else if let Ok(text) = ev_tools::files::read_text(change_path!("read", path)) {
-            text
-        } else {
-            value["note"] = json!("It is not a text file now.");
+        let Some((after, gone)) = changed_text(path, scoped) else {
+            value["note"] = if scoped.is_some() {
+                json!("This file cannot be previewed as workspace text.")
+            } else {
+                json!("It is not a text file now.")
+            };
             return value;
         };
         let (added, removed) = if hunks {
@@ -658,7 +709,7 @@ fn render_change(
         value["added"] = json!(added);
         value["removed"] = json!(removed);
         let mut notes = Vec::new();
-        if !change_path!("exists", path).exists() {
+        if gone {
             notes.push("It is gone now.");
         }
         if !chained {

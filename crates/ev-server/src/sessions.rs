@@ -23,6 +23,26 @@ fn workspace(call: &Call) -> Result<Arc<Session>, ServerError> {
     Ok(session)
 }
 
+// a file browser can outlive a chapter. check the session we will read,
+// even when the same directory is used by its replacement.
+fn browse_root(call: &Call, session: &Session) -> Result<String, ServerError> {
+    if let Some(expected) = call.query.get("expected_incarnation") {
+        session.check_incarnation(expected)?;
+    }
+    let root = session.cwd();
+    if let Some(expected) = call.query.get("expected_root")
+        && expected != &root
+    {
+        return Err(ServerError::conflict("The workspace changed"));
+    }
+    Ok(root)
+}
+
+fn listing_root(call: &Call) -> Result<String, ServerError> {
+    let session = workspace(call)?;
+    browse_root(call, &session)
+}
+
 pub(crate) async fn list(call: Call) -> Reply {
     #[cfg(test)]
     let queued = std::time::Instant::now();
@@ -513,7 +533,11 @@ pub(crate) fn verdicts(call: &Call) -> Reply {
 }
 pub(crate) fn changes(call: &Call) -> Reply {
     let session = session(call)?;
-    let changes = if call.query("view") == "summary" {
+    let summary = call.query("view") == "summary";
+    let root = browse_root(call, &session)?;
+    let changes = if call.query.contains_key("expected_root") {
+        session.workspace_changes(&root, !summary, None)?
+    } else if summary {
         session.changes_summary()?
     } else {
         session.changes()?
@@ -523,9 +547,17 @@ pub(crate) fn changes(call: &Call) -> Reply {
 
 pub(crate) fn file_change(call: &Call) -> Reply {
     let session = session(call)?;
+    let root = browse_root(call, &session)?;
     let path = call.query("path");
     if path.is_empty() {
         return Err(ServerError::invalid("recorded file path is required"));
+    }
+    if call.query.contains_key("expected_root") {
+        return Ok(json_response(session.workspace_changes(
+            &root,
+            true,
+            Some(path),
+        )?));
     }
     Ok(json_response(session.file_change(path)))
 }
@@ -554,26 +586,43 @@ pub(crate) fn save_file(call: &Call) -> Reply {
     Ok(json_response(session.save_file(&call.client, request)?))
 }
 pub(crate) fn list_files(call: &Call) -> Reply {
-    let session = workspace(call)?;
-    crate::files::list(&call.app.listings, &session.cwd(), call.query("path"))
+    crate::files::list(&call.app.listings, &listing_root(call)?, call.query("path"))
 }
 pub(crate) fn file_status(call: &Call) -> Reply {
-    let session = workspace(call)?;
     Ok(json_response(crate::files::status(
-        &session.cwd(),
+        &listing_root(call)?,
         call.query("path"),
     )?))
 }
 pub(crate) fn all_files(call: &Call) -> Reply {
-    Ok(json_response(crate::files::all(&workspace(call)?.cwd())?))
+    Ok(json_response(crate::files::all(&listing_root(call)?)?))
 }
 pub(crate) fn image(call: &Call) -> Reply {
     let session = workspace(call)?;
     let (data, mime) = crate::files::image(&session.cwd(), call.query("path"))?;
     Ok(bytes_response(data, mime, "no-store"))
 }
+pub(crate) fn document_file(call: &Call) -> Reply {
+    if !call.query("expected_root").starts_with('/')
+        || call.query("expected_incarnation").is_empty()
+    {
+        return Err(ServerError::invalid(
+            "Specify the document workspace and incarnation",
+        ));
+    }
+    // unlike editor reads, a preview can originate in an assistant reply.
+    // walk the captured root without following links below it.
+    let file = ev_session::read_file(&listing_root(call)?, call.query("path"))?;
+    if file["version"] == call.query("known_version") {
+        return Ok(json_response(Value::Null));
+    }
+    Ok(json_response(file))
+}
 pub(crate) fn document_image(call: &Call) -> Reply {
     let session = workspace(call)?;
+    if let Some(expected) = call.query.get("expected_incarnation") {
+        session.check_incarnation(expected)?;
+    }
     let root = session.cwd();
     if !root.starts_with('/') || call.query("expected_root") != root {
         return Err(ServerError::conflict("The image workspace changed"));
