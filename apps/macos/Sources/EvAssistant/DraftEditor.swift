@@ -49,6 +49,53 @@ final class DraftText: NSTextView {
     var changed: (String) -> Void = { _ in }
     var submit: () -> Void = {}
 
+    private var resizeAnchor: (location: Int, offset: CGFloat)?
+
+    /// firstRect returns zero when the window already clips the old
+    /// line. Ask TextKit for the insertion point in document coordinates.
+    private var caretY: CGFloat? {
+        guard let manager = textLayoutManager,
+              let start = manager.textSelections.first?.textRanges.first?.location else { return nil }
+        let caret = NSTextRange(location: start)
+        var y: CGFloat?
+        manager.enumerateTextSegments(in: caret, type: .selection, options: .rangeNotRequired) { _, rect, _, _ in
+            y = rect.midY
+            return false
+        }
+        return y
+    }
+
+    private var visibleCaret: (location: Int, offset: CGFloat)? {
+        guard window != nil, !hasMarkedText(), selectedRange().location != textStorage?.length,
+              let y = caretY, visibleRect.minY ... visibleRect.maxY ~= y else { return nil }
+        return (selectedRange().location, y - visibleRect.minY)
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        if size.width != frame.width {
+            resizeAnchor = visibleCaret
+        }
+        // TextKit can grow the document after revealing the insertion
+        // point. Follow that growth only while editing at the visible end.
+        let follow = size.height > frame.height && abs(visibleRect.maxY - bounds.maxY) <= 0.5
+        super.setFrameSize(size)
+        if follow, window != nil, !hasMarkedText(), selectedRange().location == textStorage?.length,
+           let clip = enclosingScrollView?.contentView, clip.bounds.height > 0, clip.bounds.maxY < bounds.height - 0.5
+        {
+            scroll(NSPoint(x: 0, y: bounds.height - clip.bounds.height))
+        }
+    }
+
+    override func layout() {
+        // A second pass can refine estimated heights above the caret.
+        let anchor = resizeAnchor ?? (frame.height > visibleRect.height ? visibleCaret : nil)
+        resizeAnchor = nil
+        super.layout()
+        guard let anchor, selectedRange().location == anchor.location, !hasMarkedText(),
+              let y = caretY, abs(y - anchor.offset - visibleRect.minY) > 0.5 else { return }
+        scroll(NSPoint(x: 0, y: y - anchor.offset))
+    }
+
     override var undoManager: UndoManager? {
         history
     }

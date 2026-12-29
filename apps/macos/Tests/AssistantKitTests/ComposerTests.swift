@@ -168,6 +168,55 @@ func `a long composer shows ten whole lines after typing or restoring a draft`(r
     #expect(abs(caret.minY - visible.minY) <= 1)
 }
 
+@MainActor @Test func `a long composer follows a visible end but leaves a reader at the top`() throws {
+    let ui = try DraftWindow(width: 780)
+    defer { ui.window.contentView = nil }
+    let editor = ui.editor
+    ui.type(String(repeating: "The composer should keep the last line in view. ", count: 40) + "Here")
+    let end = editor.selectedRange()
+    for reading in [false, true] {
+        if reading {
+            editor.scroll(NSPoint.zero)
+            ui.settle()
+        }
+        for width: CGFloat in [372, 600, 432, 780] {
+            ui.window.setContentSize(NSSize(width: width, height: 480))
+            ui.settle()
+            #expect(editor.selectedRange() == end)
+            if reading {
+                #expect(editor.visibleRect.minY == 0)
+            } else {
+                let last = editor.firstRect(forCharacterRange: end, actualRange: nil)
+                let visible = ui.window.convertToScreen(ui.field.convert(ui.field.bounds, to: nil))
+                #expect(last.height >= 15)
+                #expect(abs(last.minY - visible.minY) <= 1)
+            }
+        }
+    }
+}
+
+@MainActor @Test(arguments: [0, 5])
+func `wrapping preserves a visible caret or selection within a long draft`(length: Int) throws {
+    let ui = try DraftWindow(width: 780)
+    defer { ui.window.contentView = nil }
+    let line = "Read this short message with one longer thought, then keep going. "
+    let editor = ui.editor
+    ui.type(String(repeating: line + "\n", count: 20) + "Typing")
+    let selection = NSRange(location: (line.utf16.count + 1) * 13 + 14, length: length)
+    editor.setSelectedRange(selection)
+    editor.scrollRangeToVisible(selection)
+    ui.settle()
+    let initial = editor.firstRect(forCharacterRange: selection, actualRange: nil)
+    try #require(initial.height >= 15)
+    for width: CGFloat in [510, 372, 500, 510, 540, 780] {
+        ui.window.setContentSize(NSSize(width: width, height: 480))
+        ui.settle()
+        #expect(editor.selectedRange() == selection)
+        let current = editor.firstRect(forCharacterRange: selection, actualRange: nil)
+        #expect(abs(initial.minY - current.minY) <= 1)
+    }
+}
+
 @MainActor @Test func `the composer keeps a selection while the sidebar changes width`() throws {
     let ui = try DraftWindow(width: 780)
     defer { ui.window.contentView = nil }
