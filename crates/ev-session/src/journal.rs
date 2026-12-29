@@ -729,7 +729,7 @@ pub(crate) fn decode(line: &[u8]) -> Value {
 /// `event` as one JSON line, in an allocation of exactly its length: a
 /// loaded session keeps every line, and a vector grown while encoding
 /// would keep up to twice the line and reallocate along the way.
-pub(crate) fn encode(event: &Value) -> Result<Bytes> {
+pub(crate) fn encode(event: &(impl serde::Serialize + ?Sized)) -> Result<Bytes> {
     thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }

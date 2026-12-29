@@ -8,7 +8,7 @@ use crate::{
     Value, json, lock, now, text, valid_id,
 };
 
-use super::fork_history::{branch_blob_references, branch_event, fork_events, fork_origin};
+use super::fork_history::{fold_source, fork_events, fork_origin};
 use super::validate_history;
 #[cfg(test)]
 use super::{BEFORE_FORK_STAGING, FORK_CAPTURES};
@@ -56,7 +56,7 @@ impl Manager {
         }
         #[cfg(test)]
         FORK_CAPTURES.set(FORK_CAPTURES.get() + 1);
-        let source_events = self.capture_lifecycle(source)?;
+        let (source_events, source_lines) = self.capture_lifecycle_lines(source)?;
         let header = &source_events.first().ok_or_else(SessionError::not_found)?["session"];
         let incarnation = header["incarnation"].as_str();
         crate::input::check_expected_incarnation(
@@ -64,10 +64,11 @@ impl Manager {
             expected,
             "session_incarnation_mismatch",
         )?;
-        let mut source_state = validate_history(&source_events)?;
+        let (mut source_state, original) = fold_source(&source_events, &source_lines, seq)?;
         self.verify_fork_source(header, &source_state)?;
-        let (mut events, original, consumed) = fork_events(&source_events, target, seq)?;
-        let references = branch_blob_references(&events);
+        let (mut branch, consumed) =
+            fork_events(&source_events, original.as_ref(), target, seq, labels)?;
+        let references = &branch.references;
 
         // Without an incarnation, the in-fence path retains the existing
         // legacy journal semantics. Only identity-fenced sources can stage.
@@ -77,7 +78,7 @@ impl Manager {
             // Check for an existing volume reader before starting the copy.
             drop(self.hold_volume(header)?);
             drop(operation);
-            let staged = self.stage_branch_blobs(source, &references);
+            let staged = self.stage_branch_blobs(source, references);
             operation = self.operation();
             // A durable matching target wins even if the private copy failed.
             if let Some(existing) =
@@ -96,29 +97,23 @@ impl Manager {
         let stage = match staged {
             Some(stage) => stage,
             None if references.is_empty() => self.branch_stage()?,
-            None => self.stage_branch_blobs(source, &references)?,
+            None => self.stage_branch_blobs(source, references)?,
         };
-        Self::organize_fork(&mut events[0]["session"], &original, labels);
         let origin = fork_origin(&source_state, source, seq);
-        let mut branch = validate_history(&events)?;
         let time = json!(now());
-        branch_event(
-            &mut events,
-            &mut branch,
+        branch.record(
             &time,
             "meta",
             "meta",
             json!({"title":origin.fork_title,"client":"ev"}),
         )?;
-        branch_event(
-            &mut events,
-            &mut branch,
+        branch.record(
             &time,
             ev_protocol::TYPE_FORK_ORIGIN,
             "fork_origin",
             json!(origin),
         )?;
-        self.publish_branch(&stage, target, &events)?;
+        self.publish_branch(&stage, target, branch.lines)?;
         drop(stage);
         // publishing removed its stage from the sessions directory.
         let fork = self.load_locked(target)?;
@@ -126,25 +121,6 @@ impl Manager {
         drop(volume_hold);
         drop(operation);
         Ok(fork)
-    }
-
-    /// Give a fork's header the labels asked for, or those of the source at
-    /// the selected message. a source without labels of its own keeps the
-    /// project it was recorded with, which its labels derive from.
-    fn organize_fork(
-        header: &mut Value,
-        original: &AuthoritativeState,
-        labels: Option<&[ev_protocol::session_labels::Label]>,
-    ) {
-        if let Some(labels) = labels {
-            header["labels"] = json!(labels);
-            header["fork_labels_override"] = json!(labels);
-        }
-        if let Some(id) = original.view.effective_project_id() {
-            header["project_id"] = json!(id);
-        } else if let Some(header) = header.as_object_mut() {
-            header.remove("project_id");
-        }
     }
 
     fn existing_fork(

@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::archive::normalize_review;
-use super::fork_history::{branch_event, fork_events};
+use super::fork_history::{fold_source, fork_events};
 use super::*;
 use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
@@ -689,22 +689,35 @@ fn fork_retry_repairs_a_published_boundary_or_refuses_a_missing_origin() {
         let id = text(&source.info(), "id").to_owned();
         let target = new_id();
         let original = source.events();
-        let (mut events, _, _) = fork_events(&original, &target, boundary).unwrap();
+        let lines = lock(&source.inner).journal.lines().to_vec();
+        let (_, state) = fold_source(&original, &lines, boundary).unwrap();
+        let (mut branch, _) =
+            fork_events(&original, state.as_ref(), &target, boundary, None).unwrap();
         if provenance {
-            let mut state = validate_history(&events).unwrap();
-            branch_event(&mut events, &mut state, &json!(now()), ev_protocol::TYPE_FORK_ORIGIN, "fork_origin", json!({
+            branch.record(&json!(now()), ev_protocol::TYPE_FORK_ORIGIN, "fork_origin", json!({
                 "session":id,"seq":boundary,"title":"Original title","fork_title":"Fork of original title"
             })).unwrap();
         }
         if !proof {
-            events[0]["session"]
+            let mut header = crate::journal::decode(&branch.lines[0]);
+            header["session"]
                 .as_object_mut()
                 .unwrap()
                 .remove("fork_source_incarnation");
+            branch.lines[0] = crate::journal::encode(&header).unwrap();
         }
+        let events: Vec<Value> = branch
+            .lines
+            .iter()
+            .map(|line| crate::journal::decode(line))
+            .collect();
         fixture
             .manager
-            .publish_branch(&fixture.manager.branch_stage().unwrap(), &target, &events)
+            .publish_branch(
+                &fixture.manager.branch_stage().unwrap(),
+                &target,
+                branch.lines,
+            )
             .unwrap();
         if !provenance {
             let error = fixture.manager.fork(&id, &target, boundary).err().unwrap();

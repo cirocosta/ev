@@ -54,18 +54,26 @@ impl Manager {
     }
 
     pub(crate) fn capture_lifecycle(&self, id: &str) -> Result<Vec<Value>> {
+        Ok(self.capture_lifecycle_lines(id)?.0)
+    }
+
+    /// Every record of a session, decoded, and the journal line of each.
+    pub(super) fn capture_lifecycle_lines(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<Value>, Vec<bytes::Bytes>)> {
         if let Some(lines) = self.capture_loaded_lines(id) {
-            return Ok(lines?
-                .iter()
-                .map(|line| crate::journal::decode(line))
-                .collect());
+            let lines = lines?;
+            let records = lines.iter().map(|line| crate::journal::decode(line));
+            return Ok((records.collect(), lines));
         }
-        let mut records = Vec::new();
-        self.fold_unloaded_lifecycle(id, |text, _| {
+        let (mut records, mut lines) = (Vec::new(), Vec::new());
+        self.fold_unloaded_lifecycle(id, |text, line| {
             records.push(serde_json::from_str(text)?);
+            lines.push(line);
             Ok(())
         })?;
-        Ok(records)
+        Ok((records, lines))
     }
 
     /// Replay a journal without retaining every decoded record.
