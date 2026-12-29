@@ -159,6 +159,12 @@ final class MessageScroll: NSScrollView {
     private var measurement: Measurement?
     private var heights: [Int: RowHeight] = [:]
     private var prepared: [Int: NSView] = [:]
+    private var recent = RecentRows()
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        recent = RecentRows()
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     /// Code and tables pan sideways. Let the conversation handle the
     /// vertical part of a gesture that starts over either one.
@@ -266,6 +272,7 @@ final class MessageScroll: NSScrollView {
     }
 
     private func replace(_ removed: Range<Int>, with added: Range<Int>, previousCount: Int) {
+        recent = RecentRows()
         for index in removed {
             heights[index] = nil
             prepared[index] = nil
@@ -296,6 +303,7 @@ final class MessageScroll: NSScrollView {
         let bounce = stretch
         super.layout()
         if contentSize.width > 0, width != contentSize.width {
+            recent = RecentRows()
             width = contentSize.width
             column.width = width
             if let source {
@@ -383,17 +391,22 @@ extension MessageScroll {
         }
     }
 
-    private func measurementKey(in hostWindow: NSWindow?) -> Measurement {
+    private func prepareMeasurement(in hostWindow: NSWindow?) -> Measurement {
         let appearance = if hostWindow == nil, let measurement {
             measurement.appearance
         } else {
             effectiveAppearance.name
         }
-        return Measurement(
+        let key = Measurement(
             width: Timeline.measurementWidth(width),
             scale: hostWindow?.backingScaleFactor ?? measurement?.scale ?? 1,
             appearance: appearance,
         )
+        if measurement != key {
+            recent = RecentRows()
+            measurement = key
+        }
+        return key
     }
 
     /// Measure just the viewport and a small margin. A nil anchor means
@@ -404,8 +417,7 @@ extension MessageScroll {
         let viewport = contentView.bounds
         guard width > 0, viewport.height > 0, count > 0, count == source?.count else { return }
         let hostWindow = window
-        let key = measurementKey(in: hostWindow)
-        measurement = key
+        let key = prepareMeasurement(in: hostWindow)
         var changes = IndexSet()
         let row = min(anchor?.row ?? count - 1, count - 1)
         let current = height(row, key: key, changes: &changes)
@@ -437,6 +449,7 @@ extension MessageScroll {
             }
         }
         prepared = prepared.filter { (first ... last).contains($0.key) }
+        recent.trim(to: first ... last)
         restore(anchor, row: row, offset: offset, bounce: bounce)
         if settle, hostWindow != nil {
             if !changes.isEmpty {
@@ -483,7 +496,7 @@ extension MessageScroll {
         if let existing = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
             cell = existing
         } else if let source {
-            cell = prepared[row] ?? host(source.row(row, width: width))
+            cell = prepared[row] ?? recent.take(row, in: source) ?? host(source.row(row, width: width))
             prepared[row] = cell
         } else {
             return table.rowHeight
@@ -530,9 +543,13 @@ extension MessageScroll: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_: NSTableView, didRemove view: NSTableRowView, forRow row: Int) {
         // AppKit can evict visible hosts while the clip is zero points
         // wide. Reuse them on restore. Ordinary edits discard stale hosts.
-        guard !updating, contentView.bounds.width == 0, row >= 0,
+        guard !updating, row >= 0,
               let cell = view.view(atColumn: 0) as? NSView else { return }
-        prepared[row] = cell
+        if contentView.bounds.width == 0 {
+            prepared[row] = cell
+        } else if let source, heights[row]?.attached == true, heights[row]?.key == measurement {
+            recent.keep(cell, row: row, in: source)
+        }
     }
 
     func tableView(_: NSTableView, didAdd _: NSTableRowView, forRow row: Int) {
@@ -546,7 +563,7 @@ extension MessageScroll: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         guard let source, row < source.count else { return nil }
-        if let cell = prepared.removeValue(forKey: row) {
+        if let cell = prepared.removeValue(forKey: row) ?? recent.take(row, in: source) {
             return cell
         }
         // Keep new hosts at the same width as measured rows until
