@@ -15,6 +15,15 @@ package final class Page: Identifiable {
     package private(set) var connected = false
     package private(set) var reconnecting = false
     package private(set) var failure: String?
+    package private(set) var changingModel = false
+    package private(set) var modelError: String?
+    @ObservationIgnored private var modelReceipt: ModelReceipt?
+
+    private struct ModelReceipt {
+        let selection: ModelSelection
+        let through: UInt64
+        let lineage: String
+    }
 
     init(chapter: Chapter, draft: Draft) {
         self.chapter = chapter
@@ -40,7 +49,13 @@ package final class Page: Identifiable {
                         )
                         try Task.checkCancellation()
                     }
+                    if modelError != nil, view?.settings != current.settings {
+                        modelError = nil
+                    }
                     view = current
+                    if modelReceipt != nil {
+                        checkModel()
+                    }
                     reconnecting = false
                     connected = !current.closed
                 }
@@ -49,6 +64,46 @@ package final class Page: Identifiable {
             return
         } catch {
             failure = error.localizedDescription
+        }
+    }
+
+    /// Keep a write on its original page even if the popover closes.
+    package func changeModel(from displayed: ModelSelection, to next: ModelSelection, in book: Notebook) async {
+        guard book.page === self, book.writable, let view, !view.closed, !changingModel,
+              view.controller.isEmpty || view.controller == book.daemon.client else { return }
+        guard displayed == view.settings else {
+            modelError = "The model or effort changed. Choose again."
+            return
+        }
+        guard next != displayed else { return }
+        changingModel = true
+        modelError = nil
+        do {
+            let seq = try await book.daemon.configure(target, from: displayed, to: next)
+            modelReceipt = ModelReceipt(selection: next, through: seq, lineage: view.lineage)
+            checkModel()
+        } catch {
+            changingModel = false
+            guard self.view?.settings != next else { return }
+            switch error {
+            case let DaemonError.refused(status, _, _, message) where (400 ..< 500).contains(status) && status != 408:
+                modelError = message
+            default:
+                // A lost reply may follow a committed change. Never replay it.
+                modelError = "Couldn’t confirm the change. Check the model and effort before trying again."
+            }
+        }
+    }
+
+    /// The receipt is a high-water mark. The journal can arrive before
+    /// the receipt or include a newer selection from another client.
+    private func checkModel() {
+        guard let receipt = modelReceipt, let view,
+              view.cursor >= receipt.through || view.lineage != receipt.lineage || view.closed else { return }
+        modelReceipt = nil
+        changingModel = false
+        if view.settings != receipt.selection {
+            modelError = "The settings changed again. Showing the current model and effort."
         }
     }
 }

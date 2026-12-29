@@ -62,7 +62,35 @@ func `catalog and revision guards`() async throws {
     #expect(chapter.owner == .named(created.id))
     let target = Target(domain: domain, chapter: chapter)
     try await checkControl(daemon, chapter: chapter, target: target)
+    try await checkModel(daemon, chapter: chapter, target: target)
     try await checkPhoto(daemon, target: target)
+}
+
+private func checkModel(_ daemon: Daemon, chapter: Chapter, target: Target) async throws {
+    let providers = try await daemon.modelProviders(on: target.domain)
+    let stream = daemon.follow(domain: target.domain, chapter: chapter)
+    let initial = try await stream.first { _ in true }
+    guard case let .conversation(view) = initial else {
+        Issue.record("no initial settings")
+        return
+    }
+    let provider = try #require(providers.first { $0.id == view.settings.choice.provider })
+    let model = try #require(provider.catalog.models.first { $0 != view.settings.choice.model })
+    let next = ModelSelection(
+        choice: ModelChoice(provider: provider.id, model: model),
+        effort: provider.catalog.efforts(for: model).first ?? view.settings.effort,
+    )
+    let seq = try await daemon.configure(target, from: view.settings, to: next)
+    #expect(seq > view.cursor)
+    let replay = try await daemon.follow(domain: target.domain, chapter: chapter).first { _ in true }
+    guard case let .conversation(updated) = replay else {
+        Issue.record("no updated settings")
+        return
+    }
+    #expect(updated.cursor >= seq)
+    #expect(updated.target == target)
+    #expect(updated.settings == next)
+    #expect(updated.controller.isEmpty)
 }
 
 private func checkControl(_ daemon: Daemon, chapter: Chapter, target: Target) async throws {

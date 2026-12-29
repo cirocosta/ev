@@ -167,7 +167,19 @@ package extension Daemon {
         }
     }
 
-    private func send(_ command: some Encodable & Sendable, to target: Target) async throws {
+    /// A model name belongs to a connection. Send them together even when
+    /// only the name changes. An effort pick leaves both fields alone.
+    internal func configure(_ target: Target, from old: ModelSelection, to new: ModelSelection) async throws -> UInt64 {
+        let choice = old.choice == new.choice ? nil : new.choice
+        let effort = old.effort == new.effort ? nil : new.effort
+        let command = Command.changeSettings(
+            provider: choice?.provider, model: choice?.model, effort: effort, expectedIncarnation: target.incarnation,
+        )
+        return try await send(command, to: target)
+    }
+
+    @discardableResult
+    private func send(_ command: some Encodable & Sendable, to target: Target) async throws -> UInt64 {
         let body = try JSONEncoder().encode(command)
         try await verify(target.domain)
         try Task.checkCancellation()
@@ -175,5 +187,6 @@ package extension Daemon {
         guard let seq = result.seq, seq > 0, result.input == nil else {
             throw DaemonError.invalid("Could not confirm the command. Check the conversation.")
         }
+        return seq
     }
 }
