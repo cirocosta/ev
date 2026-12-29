@@ -393,14 +393,25 @@ impl Provisioner {
             )
             .await
             .map_err(|_| invalid("the commit is not in the repository's fetched history"))?;
+            // a cache can hold the commit and not the branch: ev used to
+            // name its refs otherwise, and what those hold proves nothing.
+            let base = cache_ref(&definition.base_branch);
             run_git(
                 &cache,
-                &[
-                    "merge-base",
-                    "--is-ancestor",
-                    commit,
-                    &cache_ref(&definition.base_branch),
-                ],
+                &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+                true,
+                cancellation,
+            )
+            .await
+            .map_err(|_| {
+                invalid(format!(
+                    "branch {} was not fetched into the repository's cache; check it out in a new session, then retry",
+                    definition.base_branch
+                ))
+            })?;
+            run_git(
+                &cache,
+                &["merge-base", "--is-ancestor", commit, &base],
                 true,
                 cancellation,
             )
@@ -1207,6 +1218,78 @@ mod tests {
             let gone = provisioner.resolve(&definition, &cancellation).await;
             assert!(gone.is_err(), "{gone:?}");
         }
+    }
+
+    /// A cache from before `cache_ref` has the commit and the branch's old
+    /// ref. Only a new fetch says what the branch holds now.
+    #[tokio::test]
+    async fn a_ref_of_an_older_cache_proves_no_history() {
+        let (source, state) = (private_directory(), private_directory());
+        let path = source.path();
+        literal_repository(path, |tree| {
+            let who = "Fixture <fixture@example.invalid> 1700000000 +0000";
+            format!("tree {tree}\nauthor {who}\ncommitter {who}\n\nfirst\n")
+        });
+        let provisioner = Provisioner::new(state.path().join("projects")).unwrap();
+        let volumes = Volumes::open(state.path().join("volumes")).unwrap();
+        let cancellation = CancellationToken::new();
+        let definition = Definition {
+            repository: path.to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let commit = provisioner
+            .resolve(&definition, &cancellation)
+            .await
+            .unwrap();
+        let cache = provisioner.cache(&definition.endpoint_hash());
+        let age = || {
+            git(
+                &cache,
+                &["update-ref", "refs/remotes/origin/main", &commit],
+                None,
+            );
+            git(&cache, &["update-ref", "-d", &cache_ref("main")], None);
+        };
+        let version = || provisioner.version_volume(&volumes, &definition, &commit, &cancellation);
+        age();
+        let error = version().await.unwrap_err().to_string();
+        assert!(error.contains("branch main was not fetched"), "{error}");
+        assert_eq!(volumes.list().unwrap(), []);
+        let staged = stdfs::read_dir(state.path().join("volumes/init")).unwrap();
+        assert_eq!(staged.count(), 0);
+
+        // another branch's commit is refused for what it is.
+        let other = git(
+            path,
+            &["commit-tree", "main^{tree}", "-p", "main", "-m", "other"],
+            None,
+        );
+        git(path, &["branch", "other", &other], None);
+        for branch in ["other", "main"] {
+            let definition = Definition {
+                base_branch: branch.into(),
+                ..definition.clone()
+            };
+            provisioner
+                .resolve(&definition, &cancellation)
+                .await
+                .unwrap();
+        }
+        let error = provisioner
+            .version_volume(&volumes, &definition, &other, &cancellation)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not in the history of branch main"),
+            "{error}"
+        );
+        assert_eq!(volumes.list().unwrap(), []);
+
+        // the fetch above answers for main, and a sealed version needs no ref.
+        let volume = version().await.unwrap();
+        age();
+        assert_eq!(version().await.unwrap(), volume);
     }
 
     #[tokio::test]
