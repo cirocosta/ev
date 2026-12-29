@@ -181,6 +181,11 @@ final class VoiceController: NSObject {
     }
 
     private func complete(_ text: String) {
+        guard stage == .finishing else {
+            stop()
+            notice = "Dictation ended before you finished. Try again."
+            return
+        }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let context, !words.isEmpty {
             let draft = context.draft
