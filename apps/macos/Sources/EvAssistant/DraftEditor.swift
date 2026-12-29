@@ -43,19 +43,35 @@ struct ImagePaste {
 /// Preserve the text system's editing, selection, undo and plain text
 /// paste. Only image data takes the attachment path.
 final class DraftText: NSTextView {
+    fileprivate static let lineHeight: CGFloat = 19
     private let history = UndoManager()
     private var replacing = false
     var attach: (ImagePaste) -> Void = { _ in }
     var changed: (String) -> Void = { _ in }
     var submit: () -> Void = {}
 
-    private var resizeAnchor: (location: Int, offset: CGFloat)?
+    private struct Anchor {
+        let selection: NSRange
+        let reader: Int?
+        let offset: CGFloat
+    }
 
-    /// firstRect returns zero when the window already clips the old
-    /// line. Ask TextKit for the insertion point in document coordinates.
-    private var caretY: CGFloat? {
-        guard let manager = textLayoutManager,
-              let start = manager.textSelections.first?.textRanges.first?.location else { return nil }
+    private var resizeAnchor: Anchor?
+    private var reading: (anchor: Anchor, top: CGFloat)?
+
+    /// Reuse the original character across rewraps. Picking a new line on
+    /// every resize slowly walks backwards through a paragraph.
+    private var stationaryReader: Anchor? {
+        guard let reading, reading.top == visibleRect.minY,
+              reading.anchor.selection == selectedRange() else { return nil }
+        return reading.anchor
+    }
+
+    /// firstRect is zero outside the viewport. Get the line in document
+    /// coordinates so we can find it even after a large width change.
+    private func lineY(at index: Int) -> CGFloat? {
+        guard let manager = textLayoutManager, let content = manager.textContentManager,
+              let start = content.location(content.documentRange.location, offsetBy: index) else { return nil }
         let caret = NSTextRange(location: start)
         // The clip view scrolls in pixels. Align both readings so a half
         // pixel never turns into a full pixel on the next resize.
@@ -68,15 +84,34 @@ final class DraftText: NSTextView {
         return y
     }
 
-    private var visibleCaret: (location: Int, offset: CGFloat)? {
-        guard window != nil, selectedRange().location != textStorage?.length,
-              let y = caretY, visibleRect.minY ... visibleRect.maxY ~= y else { return nil }
-        return (selectedRange().location, y - visibleRect.minY)
+    private var visibleCaret: Anchor? {
+        let selection = selectedRange()
+        guard window != nil, let length = textStorage?.length, selection.location < length,
+              let y = lineY(at: selection.location), visibleRect.minY ... visibleRect.maxY ~= y else { return nil }
+        return Anchor(selection: selection, reader: nil, offset: y - visibleRect.minY)
+    }
+
+    private var readingLine: Anchor? {
+        let rect = visibleRect
+        guard window != nil, rect.minY > 0, rect.maxY < bounds.maxY - 0.5 else { return nil }
+        // Read the logical line start one line down. The left edge can
+        // give the wrong line for bidirectional text.
+        let point = NSPoint(x: rect.midX, y: rect.minY + Self.lineHeight)
+        guard let manager = textLayoutManager, let content = manager.textContentManager,
+              let block = manager.textLayoutFragment(for: point),
+              let line = block.textLineFragment(
+                  forVerticalOffset: point.y - block.layoutFragmentFrame.minY, requiresExactMatch: false,
+              ) else { return nil }
+        let start = content.offset(from: content.documentRange.location, to: block.rangeInElement.location)
+        guard start != NSNotFound, line.characterRange.location != NSNotFound else { return nil }
+        let index = start + line.characterRange.location
+        guard let y = lineY(at: index), rect.minY ... rect.maxY ~= y else { return nil }
+        return Anchor(selection: selectedRange(), reader: index, offset: y - rect.minY)
     }
 
     override func setFrameSize(_ size: NSSize) {
         if size.width != frame.width {
-            resizeAnchor = resizeAnchor ?? visibleCaret
+            resizeAnchor = resizeAnchor ?? stationaryReader ?? visibleCaret ?? readingLine
         }
         // TextKit can grow the document after revealing the insertion
         // point. Follow that growth only while editing at the visible end.
@@ -90,16 +125,23 @@ final class DraftText: NSTextView {
     }
 
     override func layout() {
-        // A second pass can refine estimated heights above the caret.
-        let anchor = resizeAnchor ?? (frame.height > visibleRect.height ? visibleCaret : nil)
+        // Later passes can revise estimated heights above the visible line.
+        let anchor = resizeAnchor ?? stationaryReader ?? (frame.height > visibleRect.height ? visibleCaret : nil)
         resizeAnchor = nil
         super.layout()
-        guard let anchor, selectedRange().location == anchor.location else { return }
+        reading = nil
+        guard let anchor, selectedRange() == anchor.selection else { return }
+        defer {
+            if anchor.reader != nil {
+                reading = (anchor, visibleRect.minY)
+            }
+        }
         // Revealing short lines between long paragraphs can revise
         // heights above the caret twice. Bound the corrections and let
         // NSTextView resize its drawing area after each scroll.
         for _ in 0 ..< 3 {
-            guard let y = caretY, y - anchor.offset != visibleRect.minY else { return }
+            let index = anchor.reader ?? anchor.selection.location
+            guard let y = lineY(at: index), y - anchor.offset != visibleRect.minY else { return }
             let before = visibleRect.minY
             scroll(NSPoint(x: 0, y: y - anchor.offset))
             guard before != visibleRect.minY else { return }
@@ -138,6 +180,8 @@ final class DraftText: NSTextView {
     }
 
     @objc private func syncDraft() {
+        reading = nil
+        resizeAnchor = nil
         if !replacing {
             changed(string)
         }
@@ -146,6 +190,8 @@ final class DraftText: NSTextView {
     func replace(_ text: String) {
         guard text != string else { return }
         // Unmarking can call didChangeText with the old draft.
+        reading = nil
+        resizeAnchor = nil
         replacing = true
         defer { replacing = false }
         if hasMarkedText() {
@@ -191,7 +237,7 @@ struct DraftEditor: NSViewRepresentable {
         // The composer's 15 pt SwiftUI text measures 19 pt per line.
         // AppKit uses the default style for restored strings and
         // typing attributes for the first edit in an empty field.
-        paragraph.minimumLineHeight = 19
+        paragraph.minimumLineHeight = DraftText.lineHeight
         paragraph.lineSpacing = 3
         field.defaultParagraphStyle = paragraph
         field.typingAttributes[.paragraphStyle] = paragraph

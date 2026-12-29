@@ -117,6 +117,40 @@ func `wrapping preserves a visible caret or selection within a long draft`(lengt
     }
 }
 
+@MainActor @Test(arguments: [false, true])
+func `resizing keeps the line in view when the caret is offscreen`(atEnd: Bool) throws {
+    let ui = try DraftWindow(width: 780)
+    defer { ui.window.contentView = nil }
+    let line = "A thought that wraps differently when toggling a sidebar. "
+    let text = (1 ... 60).map { "Line \($0) " + String(repeating: line, count: 1 + $0 % 6) }
+    ui.type(text.joined(separator: "\n"))
+    let editor = ui.editor
+    if !atEnd {
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count / 2, length: 0))
+        editor.scrollRangeToVisible(editor.selectedRange())
+        ui.settle()
+    }
+    let selection = editor.selectedRange()
+    for top: CGFloat in [600, 1205] {
+        editor.scroll(NSPoint(x: 0, y: top))
+        ui.settle()
+        let point = NSPoint(x: 10, y: editor.visibleRect.minY + 20)
+        let location = editor.characterIndexForInsertion(at: point)
+        let reading = NSRange(location: location, length: 0)
+        let original = editor.firstRect(forCharacterRange: reading, actualRange: nil)
+        try #require(original.height >= 15)
+        for width: CGFloat in [544, 416, 780, 416, 544, 780] {
+            ui.window.setContentSize(NSSize(width: width, height: 480))
+            ui.settle()
+            editor.needsLayout = true
+            ui.settle()
+            let current = editor.firstRect(forCharacterRange: reading, actualRange: nil)
+            #expect(editor.selectedRange() == selection)
+            #expect(abs(current.minY - original.minY) <= 1)
+        }
+    }
+}
+
 @MainActor @Test func `a block of short lines stays put between long paragraphs`() throws {
     let ui = try DraftWindow(width: 416)
     defer { ui.window.contentView = nil }
