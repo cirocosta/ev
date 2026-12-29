@@ -429,6 +429,53 @@ func `measuring new rows preserves the wheel distance`(delta: CGFloat) throws {
     #expect(reader.cell(0) == first)
 }
 
+@MainActor @Test(arguments: ["##", "``"])
+func `a skipped delta can turn a paragraph into a heading or code`(prefix: String) throws {
+    let reader = try Reader()
+    let fresh = try Reader()
+    let windows = [reader, fresh].map { item in
+        let window = NSWindow(contentRect: item.scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = item.scroll
+        return window
+    }
+    defer { windows.forEach { $0.contentView = nil } }
+    let sample = reader.sample
+    var journal = try sample.journal()
+    func receive(_ frames: String) throws -> Conversation {
+        try #require(try journal.receive(lineage: sample.log, bytes: sample.line(frames)))
+    }
+    let turn = #"{"seq":2,"type":"turn.start","turn_start":{"id":"a"}}"#
+    let first = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"\#(prefix)"}}"#
+    let original = try receive([sample.start, turn, sample.live, first].joined(separator: "\n"))
+    try #require(original.reply?.blocks == [.paragraph(prefix)])
+    reader.show(original, [])
+    windows[0].displayIfNeeded()
+    let cell = try #require(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    let oldText = try #require(selectableText(cell))
+    let selected = try oldText.select(prefix)
+    try selected()
+
+    let marker = prefix == "##" ? " " : "`"
+    _ = try receive(#"{"type":"text","text":{"turn":"a","offset":2,"delta":"\#(marker)"}}"#)
+    let rest = prefix == "##" ? "New heading" : #"swift\nlet value = 42\n```"#
+    let final = try receive(#"{"type":"text","text":{"turn":"a","offset":3,"delta":"\#(rest)"}}"#)
+    let expected: MarkdownBlock = prefix == "##" ?
+        .heading(2, "New heading") : .code(language: "swift", text: "let value = 42")
+    try #require(final.reply?.blocks == [expected])
+    reader.show(final, [])
+    fresh.show(final, [])
+    windows.forEach { $0.displayIfNeeded() }
+    #expect(reader.cell(0) == ObjectIdentifier(cell))
+    let reference = try #require(fresh.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    let words = prefix == "##" ? "New heading" : "let value = 42"
+    let updated = try #require(selectableText(cell, containing: words))
+    #expect(updated.stringValue == selectableText(reference, containing: words)?.stringValue)
+    #expect(reader.table.rect(ofRow: 0).height == fresh.table.rect(ofRow: 0).height)
+    #expect(updated.view !== oldText.view)
+    let check = try updated.select(words)
+    try check()
+}
+
 @MainActor @Test func `a gentle scroll stops following the next message`() throws {
     let reader = try Reader()
     let sample = reader.sample
