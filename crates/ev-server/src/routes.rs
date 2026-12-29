@@ -338,6 +338,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/notifications/events", CLIENT, Empty, Async(notifications::events)),
         route(M::POST, "/v1/notifications/read", CLIENT, JSON, Blocking(notifications::read)),
         route(M::POST, "/v1/notifications/{}/act", CLIENT, JSON, Blocking(notifications::act)),
+        route(M::GET, "/v1/dictation", LOCAL, Empty, Async(voice::dictation::open)),
         route(M::GET, "/v1/voice", LOCAL, Empty, Async(voice::state)),
         route(M::PATCH, "/v1/voice", LOCAL, JSON, Async(voice::control)),
         route(M::GET, "/v1/voice/events", LOCAL, Empty, Async(voice::events)),

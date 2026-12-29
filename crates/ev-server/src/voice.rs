@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 use crate::routes::{Call, Pending, json_response};
 use crate::{App, error::ServerError};
 
+pub(crate) mod dictation;
 pub(crate) mod room;
 
 pub(crate) struct Service {
@@ -37,6 +38,7 @@ pub(crate) struct Service {
     current: tokio::sync::Mutex<Option<Running>>,
     generation: AtomicU64,
     rooms: room::Rooms,
+    dictation: dictation::Slot,
     next_room: AtomicU64,
     #[cfg(test)]
     fixture: std::sync::OnceLock<(Arc<dyn TokenSource>, RealtimeConfig)>,
@@ -95,6 +97,7 @@ impl Service {
             current: tokio::sync::Mutex::new(None),
             generation: AtomicU64::new(0),
             rooms: room::Rooms::default(),
+            dictation: dictation::Slot::default(),
             next_room: AtomicU64::new(0),
             #[cfg(test)]
             fixture: std::sync::OnceLock::new(),
@@ -267,7 +270,7 @@ impl Service {
     }
 
     pub async fn close(&self) {
-        self.rooms.close().await;
+        tokio::join!(self.rooms.close(), self.dictation.close());
         self.generation.fetch_add(1, Ordering::AcqRel);
         let mut current = self.current.lock().await;
         close_current(&mut current).await;

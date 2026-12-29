@@ -249,6 +249,7 @@ the Desk demo, the binary protocol and reconnect rules.
 | `GET /v1/notifications/events` | client | Stream a notification snapshot followed by updates as NDJSON. |
 | `POST /v1/notifications/read` | client | Mark selected `ids` or `all` notifications read. |
 | `POST /v1/notifications/{id}/act` | client | Submit the observed notification `state` and selected `action`. |
+| `GET /v1/dictation` | local | Upgrade to one [Codex dictation](dictation.md#local-socket) over WebSocket. |
 | `GET /v1/voice` | local | Read local voice service state. |
 | `PATCH /v1/voice` | local | Set either `active` or `muted`. |
 | `GET /v1/voice/events` | local | Stream local voice state followed by updates as NDJSON. |
