@@ -1,6 +1,8 @@
-import AssistantKit
+import AppKit
+@testable import AssistantKit
 @testable import EvAssistant
 import Foundation
+import SwiftUI
 import Testing
 
 @MainActor @Test(arguments: [0, 10, 100, 195, 499, 500, 501, 1000])
@@ -30,4 +32,91 @@ func `assistant duplicate badges use exact unfiltered names`(count: Int) throws 
     #expect(!duplicates.contains("default"))
     #expect(!duplicates.contains("EV"))
     #expect(entries.map { $0.config.name.unicodeScalars.map(\.value) } == names.map { $0.unicodeScalars.map(\.value) })
+}
+
+@MainActor private func control<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+    if let field = view as? T {
+        return field
+    }
+    for child in view.subviews {
+        if let field = control(type, in: child) {
+            return field
+        }
+    }
+    return nil
+}
+
+@MainActor private func closeFromSearch(
+    _ host: NSView, in window: NSWindow, close: () -> Void,
+) throws -> NSSearchField {
+    let field = try #require(control(NSSearchField.self, in: host))
+    try #require(field.canBecomeKeyView)
+    try #require(window.makeFirstResponder(field))
+    let editor = try #require(field.currentEditor())
+    try #require(window.firstResponder === editor)
+    editor.string = "Notes 1"
+    field.sendAction(field.action, to: field.target)
+    try #require(field.stringValue == "Notes 1")
+    close()
+    #expect(window.firstResponder !== editor)
+    #expect(field.currentEditor() == nil)
+    #expect(field.window == nil)
+    #expect(!field.canBecomeKeyView)
+    return field
+}
+
+@MainActor @Test func `closing a focused sidebar clears the field editor and keeps the selection`() async throws {
+    let server = CatalogServer()
+    let book = Notebook(daemon: Daemon(http: server))
+    await book.refresh()
+    let selection = AssistantID.named(server.first.worker)
+    book.select(selection)
+    try #require(book.selection == selection)
+    let voice = VoiceController(daemon: book.daemon)
+    func home(_ showing: Bool) -> some View {
+        Home(book: book, editor: .constant(nil), sidebar: .constant(showing), tasks: .constant(false))
+            .environment(voice)
+            .environment(\.scenePhase, .inactive)
+    }
+
+    let host = NSHostingView(rootView: home(false))
+    host.sizingOptions = []
+    let rect = NSRect(x: 0, y: 0, width: 780, height: 640)
+    let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+
+    func show(_ showing: Bool) {
+        host.rootView = home(showing)
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        window.recalculateKeyViewLoop()
+    }
+
+    show(false)
+    #expect(control(NSSearchField.self, in: host) == nil)
+    show(true)
+    let list = try #require(control(NSOutlineView.self, in: host))
+    try #require(list.canBecomeKeyView)
+    let field = try closeFromSearch(host, in: window) { show(false) }
+    #expect(!list.canBecomeKeyView)
+    window.setContentSize(NSSize(width: 510, height: 640))
+    await server.rename()
+    await book.refresh()
+    show(false)
+    #expect(book.selection == selection)
+    #expect(book.title == "Notes 2")
+    #expect(!field.canBecomeKeyView)
+    show(true)
+    #expect(control(NSSearchField.self, in: host) === field)
+    #expect(control(NSOutlineView.self, in: host) === list)
+    #expect(list.canBecomeKeyView)
+    #expect(field.isEnabled && field.canBecomeKeyView)
+    #expect(field.stringValue.isEmpty)
+    #expect(book.selection == selection)
+    try #require(window.makeFirstResponder(list))
+    show(false)
+    #expect(window.firstResponder !== list)
+    #expect(!list.canBecomeKeyView)
+    #expect(!window.isVisible && !window.isKeyWindow)
 }
