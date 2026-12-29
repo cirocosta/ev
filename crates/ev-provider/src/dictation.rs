@@ -8,7 +8,10 @@ use ev_protocol::providers::Connection;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// The transcription engine the dictation role selects. The role's
@@ -30,7 +33,7 @@ impl Engine {
 /// The dictation role's connection and engine, rechecked before an engine
 /// reads credentials so a disabled or changed role stops a dictation.
 pub struct Policy {
-    providers: Store,
+    providers: Arc<Store>,
     connection: Connection,
     engine: Engine,
 }
@@ -41,7 +44,11 @@ impl Policy {
         codex_home: PathBuf,
         environment: BTreeMap<String, String>,
     ) -> Result<Self, Error> {
-        let providers = Store::new(home, codex_home, environment);
+        Self::from_store(Arc::new(Store::new(home, codex_home, environment)))
+    }
+
+    /// Use the serving machine's configuration and Codex login.
+    pub fn from_store(providers: Arc<Store>) -> Result<Self, Error> {
         let (connection, _) = providers.resolve("dictation")?;
         let engine = Engine::of(&connection.adapter).ok_or_else(|| {
             Error::Protocol("dictation requires the configured Codex subscription".into())
