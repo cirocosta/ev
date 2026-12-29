@@ -8,6 +8,17 @@ extension Timeline {
         let removed: Range<Int>
         let added: Range<Int>
         let revised: IndexSet
+
+        /// A saved reply replaces the live paragraphs in place.
+        func position(of row: Int) -> Int {
+            if row >= removed.upperBound {
+                return row + added.count - removed.count
+            }
+            if removed.contains(row) {
+                return min(row, max(added.lowerBound, added.upperBound - 1))
+            }
+            return row
+        }
     }
 
     func edits(from old: Timeline, stable: Int) -> Edits {

@@ -132,9 +132,7 @@ final class MessageScroll: NSScrollView {
     private var measuredBounds = NSRect.zero
     private var measuredGap: CGFloat = 0
     private typealias Anchor = (row: Int, offset: CGFloat)
-    // A wider or taller viewport can put the requested position past
-    // the end. Restore it on resize, never on an unrelated append.
-    private var resizeAnchor: Anchor?
+    private var resizeAnchor: ResizeAnchor?
     private var width: CGFloat = 0
     private var updating = false
     private var attachedPending = false
@@ -207,6 +205,8 @@ final class MessageScroll: NSScrollView {
         if let old, next.view.target == old.view.target, next.view.lineage == old.view.lineage {
             next.outline = old.outline
             next.outline.update(next.view.rows, from: stable)
+        } else {
+            resizeAnchor = nil
         }
         let jump = next.following && !pinned
         pinned = next.following
@@ -231,12 +231,9 @@ final class MessageScroll: NSScrollView {
                 revise(added.lowerBound, next)
             } else if !removed.isEmpty || !added.isEmpty {
                 if let row = anchor?.row {
-                    if row >= removed.upperBound {
-                        anchor?.row = row + added.count - removed.count
-                    } else if removed.contains(row) {
-                        anchor?.row = min(row, max(added.lowerBound, added.upperBound - 1))
-                    }
+                    anchor?.row = edits.position(of: row)
                 }
+                resizeAnchor = resizeAnchor?.applying(edits)
                 replace(removed, with: added, previousCount: old.count)
             }
             for row in edits.revised {
@@ -259,13 +256,6 @@ final class MessageScroll: NSScrollView {
     }
 
     private func replace(_ removed: Range<Int>, with added: Range<Int>, previousCount: Int) {
-        if let row = resizeAnchor?.row {
-            if removed.contains(row) {
-                resizeAnchor = nil
-            } else if row >= removed.upperBound {
-                resizeAnchor?.row = row + added.count - removed.count
-            }
-        }
         for index in removed {
             heights[index] = nil
             prepared[index] = nil
@@ -292,12 +282,9 @@ final class MessageScroll: NSScrollView {
         guard !updating else { return super.layout() }
         updating = true
         defer { updating = false }
-        var anchor = pinned ? nil : top()
+        let anchor = pinned ? nil : top()
         let bounce = stretch
         super.layout()
-        if !pinned, width != contentSize.width || measuredBounds.size != contentView.bounds.size {
-            anchor = takeResizeAnchor() ?? anchor
-        }
         if contentSize.width > 0, width != contentSize.width {
             width = contentSize.width
             column.width = width
@@ -312,7 +299,7 @@ final class MessageScroll: NSScrollView {
                 }
             }
         }
-        measure(around: anchor, bounce: bounce)
+        reflow(around: anchor, bounce: bounce)
     }
 
     private func rewrap<Content: View>(_ host: NSView, content: Content) {
@@ -321,10 +308,26 @@ final class MessageScroll: NSScrollView {
 }
 
 extension MessageScroll {
-    private func takeResizeAnchor() -> Anchor? {
-        defer { resizeAnchor = nil }
+    private func reflow(around current: Anchor?, bounce: CGFloat) {
+        let old = NSSize(width: measurement?.width ?? 0, height: measuredBounds.height)
+        let size = NSSize(width: Timeline.measurementWidth(width), height: contentView.bounds.height)
+        guard !pinned, bounce == 0, old != size, size.height > 0, contentView.bounds.width > 0 else {
+            return measure(around: current, bounce: bounce)
+        }
         // AppKit can clamp the origin before delivering a resize.
-        return resizeAnchor ?? top(in: measuredBounds)
+        let saved = resizeAnchor
+        let restoring = saved?.returns(from: old, to: size) == true
+        let anchor = restoring ? saved?.position : top(in: measuredBounds) ?? current
+        measure(around: anchor)
+        guard let anchor, saved == nil || restoring, anchor.row < table.numberOfRows else { return }
+        let rect = table.rect(ofRow: anchor.row)
+        // At the exact end of a shortened paragraph top() would pick
+        // the next row, losing the original in-paragraph offset.
+        if anchor.offset >= rect.height || abs(contentView.bounds.minY - rect.minY - anchor.offset) > 0.5 {
+            resizeAnchor = ResizeAnchor(position: anchor, before: old, after: size)
+        } else {
+            resizeAnchor = nil
+        }
     }
 
     private func top(in viewport: NSRect? = nil) -> Anchor? {
@@ -350,7 +353,7 @@ extension MessageScroll {
     }
 
     @objc private func moved(_: Notification) {
-        guard !updating, var anchor = top() else { return }
+        guard !updating, let anchor = top() else { return }
         updating = true
         defer { updating = false }
         // Keyboard and accessibility scrolling can skip didLiveScroll.
@@ -363,10 +366,8 @@ extension MessageScroll {
             && abs(gap - measuredGap) > 0.5
         if scrolled {
             resizeAnchor = nil
-        } else if !pinned, bounds.size != measuredBounds.size {
-            anchor = takeResizeAnchor() ?? anchor
         }
-        measure(around: anchor, bounce: stretch)
+        reflow(around: anchor, bounce: stretch)
         if scrolled {
             updateFollowing()
         }
@@ -443,13 +444,6 @@ extension MessageScroll {
         let height = contentView.bounds.height
         let bottom = max(0, table.frame.height - height)
         let position = anchor == nil ? max(0, rect.maxY - height) : min(bottom, max(0, rect.minY + offset))
-        // At the exact end of a shortened row, top() would pick the next
-        // row and lose the offset just as it would past the end.
-        if let anchor, !pinned, bounce == 0, resizeAnchor == nil,
-           anchor.offset >= rect.height || abs(position - rect.minY - anchor.offset) > 0.5
-        {
-            resizeAnchor = anchor
-        }
         let y = position + bounce
         if abs(y - contentView.bounds.minY) > 0.5 {
             contentView.scroll(to: CGPoint(x: 0, y: y))
