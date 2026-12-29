@@ -399,7 +399,7 @@ func `measuring new rows preserves the wheel distance`(delta: CGFloat) throws {
     #expect(table.rect(ofRow: 0).height == height)
 }
 
-@MainActor @Test func `a live block grows without replacing an earlier cell`() throws {
+@MainActor @Test func `a live block keeps its cell until a replacement or saved reply`() throws {
     let reader = try Reader()
     let sample = reader.sample
     let table = reader.table
@@ -409,15 +409,22 @@ func `measuring new rows preserves the wheel distance`(delta: CGFloat) throws {
     try reader.append([sample.start, reply, turn, sample.live, text].joined(separator: "\n"))
     #expect(table.numberOfRows == 3)
     let first = try #require(reader.cell(0, create: true))
+    let live = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
     let spinner = try #require(reader.cell(2, create: true))
     let before = table.rect(ofRow: 1)
     try reader.append(#"{"type":"text","text":{"turn":"a","offset":6,"delta":"\nLine 2\nLine 3\nLine 4"}}"#)
     #expect(reader.cell(0) == first)
+    #expect(reader.cell(1) == ObjectIdentifier(live))
     #expect(table.rect(ofRow: 1).height > before.height)
     #expect(reader.cell(2) == spinner)
 
+    try reader.append(#"{"type":"live","live":{"lineage":"\#(sample.log)","text":"Replacement."}}"#)
+    let replacement = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
+    #expect(live !== replacement)
+    #expect(table.rect(ofRow: 1).height == before.height)
     try reader.append(#"{"seq":4,"type":"message","message":{"role":"assistant","text":"Saved.\n\nDone."}}"#)
     #expect(table.numberOfRows == 4)
+    #expect(reader.cell(1, create: true) != ObjectIdentifier(replacement))
     #expect(reader.cell(3) == spinner)
     #expect(reader.cell(0) == first)
 }

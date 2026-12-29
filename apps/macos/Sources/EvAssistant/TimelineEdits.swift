@@ -52,7 +52,18 @@ extension Timeline {
         let here = outline.locate(number - start)
         let there = old.outline.locate(prior - old.start)
         guard view.rows.indices.contains(here.index), old.view.rows.indices.contains(there.index) else {
-            return false
+            // Only an append to the same stream can keep its text views.
+            // Starting or ending a block also changes its bubble corners.
+            let part = here.index - view.rows.count
+            guard let reply = view.reply, let before = old.view.reply,
+                  reply.generation == before.generation,
+                  part == there.index - old.view.rows.count,
+                  reply.blocks.count == before.blocks.count, reply.blocks.indices.contains(part)
+            else { return false }
+            if reply.blocks[part] != before.blocks[part] {
+                revised.insert(number)
+            }
+            return true
         }
         let row = view.rows[here.index]
         let before = old.view.rows[there.index]

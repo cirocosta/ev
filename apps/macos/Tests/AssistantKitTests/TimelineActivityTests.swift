@@ -46,6 +46,38 @@ import Testing
         #expect(abs(table.frame.height - scroll.contentView.bounds.maxY) <= 0.5)
     }
 
+    @Test func `streaming below open calls keeps the reader on the same line`() throws {
+        let reader = try Reader()
+        let scroll = reader.scroll
+        scroll.setFrameSize(NSSize(width: 510, height: 225))
+        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        window.contentView = scroll
+        let turn = #"{"seq":2,"type":"turn.start","turn_start":{"id":"a"}}"#
+        let text = ###"{"type":"text","text":{"turn":"a","offset":0,"delta":"## Title\nFirst"}}"###
+        try reader.append([reader.sample.start, turn, group(3), reader.sample.live, text].joined(separator: "\n"))
+        scroll.toggle(key(3))
+        window.displayIfNeeded()
+        let table = reader.table
+        try #require(table.numberOfRows == 8)
+        try #require(!reader.following)
+        let offset = table.rect(ofRow: 5).minY - scroll.contentView.bounds.minY
+        let title = try #require(table.view(atColumn: 0, row: 5, makeIfNecessary: true))
+        let field = try #require(selectableText(title))
+        let selected = try field.select("Title")
+        let body = try #require(table.view(atColumn: 0, row: 6, makeIfNecessary: true))
+        let words = String(repeating: " second", count: 80)
+        try reader.append(#"{"type":"text","text":{"turn":"a","offset":14,"delta":"\#(words)"}}"#)
+        window.displayIfNeeded()
+        #expect(reader.cell(5) == ObjectIdentifier(title))
+        #expect(reader.cell(6) == ObjectIdentifier(body))
+        #expect(selectableText(body)?.stringValue == "First" + words)
+        #expect(table.rect(ofRow: 6).height == ceil(body.fittingSize.height))
+        #expect(abs(table.rect(ofRow: 5).minY - scroll.contentView.bounds.minY - offset) <= 0.5)
+        #expect(!reader.following)
+        try selected()
+    }
+
     @Test func `two independent runs map nested disclosures and captions through inserts and removals`() throws {
         let reader = try Reader()
         let scroll = reader.scroll
