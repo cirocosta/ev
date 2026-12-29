@@ -272,61 +272,79 @@ extension AssistantScroll: NSMenuDelegate {
 }
 
 private final class AssistantCell: NSTableCellView {
-    // A single accessible cell avoids building a constraint graph for
-    // an icon, a name and a short disambiguating ID on every insertion.
-    private var item: AssistantItem?
+    private let symbol = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let badge = NSTextField(labelWithString: "")
+    private var canEdit = false
     private static let idle = NSImage(systemSymbolName: "bubble.left", accessibilityDescription: nil)
     private static let busy = NSImage(systemSymbolName: "ellipsis.bubble.fill", accessibilityDescription: nil)
-    private static let line: NSParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        return style
-    }()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for view in [symbol, name, badge] {
+            addSubview(view)
+        }
+        imageView = symbol
+        textField = name
+        name.lineBreakMode = .byTruncatingTail
+        badge.lineBreakMode = .byTruncatingTail
+        badge.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        badge.textColor = .secondaryLabelColor
+        // Expose one name, badge and running state per row.
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityChildren([])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError()
+    }
 
     override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { needsDisplay = true }
+        didSet {
+            badge.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
+        }
+    }
+
+    /// Hit testing must find the accessible row, including over its
+    /// icon and labels. The individual subviews have no AX children.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
     }
 
     override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
         if selector == #selector(accessibilityPerformShowMenu) {
-            return item?.profile != nil
+            return canEdit
         }
         return super.isAccessibilitySelectorAllowed(selector)
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
-        guard item?.profile != nil, let sidebar = enclosingScrollView as? AssistantScroll else { return false }
+        guard canEdit, let sidebar = enclosingScrollView as? AssistantScroll else { return false }
         return sidebar.showMenu(for: self)
     }
 
     func show(_ row: AssistantItem) {
-        item = row
+        symbol.image = row.running ? Self.busy : Self.idle
+        name.stringValue = row.name
+        badge.stringValue = row.badge ?? ""
+        badge.isHidden = row.badge == nil
+        canEdit = row.profile != nil
         toolTip = row.profile?.id
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
         setAccessibilityValue([row.name, row.badge, row.running ? "Running" : nil].compactMap(\.self)
             .joined(separator: ", "))
-        needsDisplay = true
+        needsLayout = true
     }
 
-    override func draw(_: NSRect) {
-        guard let item else { return }
-        let active = backgroundStyle == .emphasized
-        let color = active ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor
-        let icon = item.running ? Self.busy : Self.idle
-        let image = icon?.withSymbolConfiguration(.init(paletteColors: [color]))
-        image?.draw(in: NSRect(x: 4, y: bounds.midY - 8, width: 18, height: 16))
-        let bottom = bounds.midY.rounded() - (item.badge == nil ? 8 : 1)
-        let width = max(0, bounds.width - 30)
-        (item.name as NSString).draw(in: NSRect(x: 29, y: bottom, width: width, height: 17), withAttributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
-            .foregroundColor: color, .paragraphStyle: Self.line,
-        ])
-        if let badge = item.badge {
-            (badge as NSString).draw(in: NSRect(x: 29, y: bottom - 15, width: width, height: 14), withAttributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
-                .foregroundColor: active ? color : NSColor.secondaryLabelColor, .paragraphStyle: Self.line,
-            ])
-        }
+    /// These rows have fixed heights. No text measurement or per-row
+    /// constraint graph is needed while scrolling or opening the sidebar.
+    override func layout() {
+        super.layout()
+        symbol.frame = NSRect(x: 4, y: bounds.midY - 8, width: 18, height: 16)
+        let bottom = bounds.midY.rounded() - (badge.isHidden ? 8 : 1)
+        let width = max(0, bounds.width - 28)
+        name.frame = NSRect(x: 27, y: bottom, width: width, height: 17)
+        badge.frame = NSRect(x: 27, y: bottom - 15, width: width, height: 14)
     }
 }
