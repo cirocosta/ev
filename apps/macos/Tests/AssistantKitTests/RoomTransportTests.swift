@@ -38,6 +38,23 @@ private let socket = ProcessInfo.processInfo.environment["EV_MAC_TEST_SOCKET"]
     }
 }
 
+@Test(.enabled(if: socket != nil))
+func `local dictation can finish without audio or report the server setup`() async throws {
+    let path = try #require(socket)
+    let stream = try DictationStream(daemon: Daemon(socket: path))
+    defer { stream.close() }
+    do {
+        try await stream.ready()
+    } catch let DaemonError.invalid(detail) {
+        #expect(detail.contains("codex login") || detail.contains("Enable dictation"))
+        return
+    }
+    let empty = DictationStream.Audio.makeStream()
+    empty.continuation.finish()
+    let text = try await stream.transcribe(empty.stream) { _ in Issue.record("unexpected preview") }
+    #expect(text.isEmpty)
+}
+
 /// Admission alone never attaches sound or contacts a voice provider.
 @Test(.enabled(if: socket != nil))
 func `a local room stays bound to one client and attempt`() async throws {

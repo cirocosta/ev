@@ -88,6 +88,95 @@ private func response(_ request: String) throws -> String {
     }
 }
 
+@Test(arguments: [false, true])
+func `dictation preserves a server refusal next to the close frame`(close: Bool) async throws {
+    let peer = try Peer()
+    let stream = try DictationStream(daemon: Daemon(socket: peer.path))
+    defer { stream.close() }
+    async let reply = peer.exchange { fd, request in
+        let message = peer.event(#"{"type":"error","error":"Run codex login."}"#)
+        let tail = close ? Data([0x88, 0]) : Data()
+        try peer.writeBytes(Data(response(request).utf8) + message + tail, to: fd)
+        var byte: UInt8 = 0
+        #expect(Darwin.read(fd, &byte, 1) >= 0)
+        return Data()
+    }
+    await #expect(throws: DaemonError.invalid("Run codex login.")) { try await stream.ready() }
+    stream.close()
+    _ = try await reply
+}
+
+private extension Peer {
+    func frame(_ opcode: UInt8, from fd: Int32) throws -> Data {
+        let start = try readBytes(2, from: fd)
+        guard start[0] == opcode, start[1] & 0x80 != 0 else { throw POSIXError(.EPROTO) }
+        var length = Int(start[1] & 127)
+        if length == 126 {
+            let bytes = try readBytes(2, from: fd)
+            length = Int(bytes[0]) * 256 + Int(bytes[1])
+        }
+        let mask = try readBytes(4, from: fd)
+        return try Data(readBytes(length, from: fd).enumerated().map { $1 ^ mask[$0 % 4] })
+    }
+
+    func event(_ json: String) -> Data {
+        let data = Data(json.utf8)
+        if data.count < 126 {
+            return Data([0x81, UInt8(data.count)]) + data
+        }
+        return Data([0x81, 126, UInt8(data.count >> 8), UInt8(data.count & 255)]) + data
+    }
+}
+
+@Test(arguments: [404, 409])
+func `dictation distinguishes an old daemon from an occupied microphone`(status: Int) async throws {
+    let peer = try Peer()
+    let stream = try DictationStream(daemon: Daemon(socket: peer.path))
+    defer { stream.close() }
+    async let reply = peer.exchange { fd, _ in
+        try peer.writeBytes(Data("HTTP/1.1 \(status) Error\r\nContent-Length: 0\r\n\r\n".utf8), to: fd)
+        return Data()
+    }
+    do {
+        try await stream.ready()
+        Issue.record("unexpected upgrade")
+    } catch {
+        #expect(error.localizedDescription.contains(status == 404 ? "ev restart" : "in progress"))
+    }
+    _ = try await reply
+}
+
+@Test @MainActor func `dictation streams whole samples and keeps the final separate from the preview`() async throws {
+    let peer = try Peer()
+    let stream = try DictationStream(daemon: Daemon(socket: peer.path))
+    defer { stream.close() }
+    let words = String(repeating: "long preview ", count: 100)
+    let samples = Data(repeating: 11, count: 4800) + Data([1, 2, 3, 4])
+    async let reply = peer.exchange { fd, request in
+        #expect(request.hasPrefix("GET /v1/dictation HTTP/1.1\r\n"))
+        #expect(request.contains("\r\nX-Ev-Client: mac-"))
+        #expect(!request.contains("X-Ev-Voice-Attempt"))
+        try peer.writeBytes(Data(response(request).utf8) + peer.event(#"{"type":"ready"}"#), to: fd)
+        let first = try peer.frame(0x82, from: fd)
+        #expect(first.count == 4800)
+        try peer.writeBytes(peer.event(#"{"type":"preview","text":"\#(words)"}"#), to: fd)
+        let tail = try peer.frame(0x82, from: fd)
+        let command = try peer.frame(0x81, from: fd)
+        #expect(command == Data("finish".utf8))
+        try peer.writeBytes(peer.event(#"{"type":"final","text":"confirmed"}"#), to: fd)
+        return first + tail
+    }
+    try await stream.ready()
+    let input = DictationStream.Audio.makeStream()
+    input.continuation.yield(samples)
+    input.continuation.finish()
+    var preview = ""
+    let final = try await stream.transcribe(input.stream) { preview = $0 }
+    let received = try await reply
+    #expect(received == samples)
+    #expect(preview == words && final == "confirmed")
+}
+
 /// Exercise the actual Network.framework protocol stack. A plain Unix
 /// listener can split the header and write the ping in the same packet.
 private final class Peer: Sendable {
@@ -121,15 +210,17 @@ private final class Peer: Sendable {
         unlink(path)
     }
 
-    func exchange() async throws -> Data {
+    typealias Exchange = @Sendable (Int32, String) throws -> Data
+
+    func exchange(_ handle: Exchange? = nil) async throws -> Data {
         try await withCheckedThrowingContinuation { result in
             DispatchQueue.global().async {
-                result.resume(with: Result { try self.serve() })
+                result.resume(with: Result { try self.serve(handle) })
             }
         }
     }
 
-    private func serve() throws -> Data {
+    private func serve(_ handle: Exchange?) throws -> Data {
         var event = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
         guard poll(&event, 1, 4000) > 0 else { throw POSIXError(.ETIMEDOUT) }
         let fd = accept(listener, nil, nil)
@@ -144,6 +235,9 @@ private final class Peer: Sendable {
             header += try readBytes(1, from: fd)
         }
         guard let text = String(data: header, encoding: .ascii) else { throw POSIXError(.EPROTO) }
+        if let handle {
+            return try handle(fd, text)
+        }
         let reply = try Data(response(text).utf8)
         try writeBytes(reply.prefix(13), to: fd)
         usleep(20000)
@@ -164,14 +258,14 @@ private final class Peer: Sendable {
         return Data(payload.enumerated().map { $1 ^ mask[$0 % 4] })
     }
 
-    private func readBytes(_ count: Int, from fd: Int32) throws -> Data {
+    func readBytes(_ count: Int, from fd: Int32) throws -> Data {
         var data = Data(count: count)
         let read = data.withUnsafeMutableBytes { recv(fd, $0.baseAddress, count, MSG_WAITALL) }
         guard read == count else { throw POSIXError(.EIO) }
         return data
     }
 
-    private func writeBytes(_ bytes: Data, to fd: Int32) throws {
+    func writeBytes(_ bytes: Data, to fd: Int32) throws {
         let sent = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         guard sent == bytes.count else { throw POSIXError(.EIO) }
     }
