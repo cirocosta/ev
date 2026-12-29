@@ -1,0 +1,78 @@
+import AssistantKit
+import Foundation
+
+extension Timeline {
+    /// One splice for added or removed rows. Revisions name the rows
+    /// that keep their hosts, in their positions after the splice.
+    struct Edits {
+        let removed: Range<Int>
+        let added: Range<Int>
+        let revised: IndexSet
+    }
+
+    func edits(from old: Timeline, stable: Int) -> Edits {
+        guard start == old.start, view.target == old.view.target, view.lineage == old.view.lineage else {
+            return Edits(removed: 0 ..< old.count, added: 0 ..< count, revised: [])
+        }
+        var first = start + outline.position(stable)
+        if stable == view.parts, stable == old.view.parts {
+            for (new, prior) in zip(captions, old.captions) {
+                guard new == prior else { break }
+                first += 1
+            }
+        }
+        // A reply can grow above a selected live caption.
+        var tail = 0
+        if extra == old.extra, !extra || work == old.work && view.activity == old.view.activity {
+            tail = extra ? 1 : 0
+            while count - tail > first, old.count - tail > first,
+                  let line = caption(at: count - tail - 1),
+                  old.caption(at: old.count - tail - 1) == line
+            {
+                tail += 1
+            }
+        }
+        // A late result replaces a whole run in the journal. Keep its
+        // disclosure, open calls and any later paragraphs in the table.
+        var revised = IndexSet()
+        while first < count - tail, first < old.count - tail,
+              reuse(first, from: old, at: first, revised: &revised)
+        {
+            first += 1
+        }
+        while first < count - tail, first < old.count - tail,
+              reuse(count - tail - 1, from: old, at: old.count - tail - 1, revised: &revised)
+        {
+            tail += 1
+        }
+        return Edits(removed: first ..< old.count - tail, added: first ..< count - tail, revised: revised)
+    }
+
+    private func reuse(_ number: Int, from old: Timeline, at prior: Int, revised: inout IndexSet) -> Bool {
+        let here = outline.locate(number - start)
+        let there = old.outline.locate(prior - old.start)
+        guard view.rows.indices.contains(here.index), old.view.rows.indices.contains(there.index) else {
+            return false
+        }
+        let row = view.rows[here.index]
+        let before = old.view.rows[there.index]
+        guard row.id == before.id, here.line?.id == there.line?.id else { return false }
+        if let line = here.line {
+            if line != there.line || here.expanded != there.expanded {
+                revised.insert(number)
+            }
+        } else if row.block == nil || row.block != before.block || row.last != before.last ||
+            stamp(at: here.index) != old.stamp(at: there.index)
+        {
+            revised.insert(number)
+        }
+        return true
+    }
+
+    func stamp(at index: Int) -> Date? {
+        let row = view.rows[index]
+        guard row.first, let date = row.date else { return nil }
+        guard index > 0, let last = view.rows[index - 1].date else { return date }
+        return date.timeIntervalSince(last) >= 600 || !Calendar.current.isDate(date, inSameDayAs: last) ? date : nil
+    }
+}

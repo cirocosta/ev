@@ -17,48 +17,25 @@ struct Timeline: NSViewRepresentable {
         outline.position(view.parts)
     }
 
-    fileprivate var start: Int {
+    var start: Int {
         page.chapter.previous == nil ? 0 : 1
     }
 
-    private var work: Bool {
+    var work: Bool {
         view.turn != nil && view.question == nil
     }
 
-    private var extra: Bool {
+    var extra: Bool {
         view.parts == 0 && captions.isEmpty && view.turn == nil || work
     }
 
-    fileprivate var count: Int {
+    var count: Int {
         start + parts + captions.count + (extra ? 1 : 0)
     }
 
-    fileprivate func caption(at row: Int) -> VoiceCaption? {
+    func caption(at row: Int) -> VoiceCaption? {
         let offset = row - start - parts
         return captions.indices.contains(offset) ? captions[offset] : nil
-    }
-
-    func edits(from old: Timeline, stable: Int) -> (removed: Range<Int>, added: Range<Int>) {
-        var first = start + outline.position(stable)
-        if stable == view.parts, stable == old.view.parts {
-            for (new, prior) in zip(captions, old.captions) {
-                guard new == prior else { break }
-                first += 1
-            }
-        }
-        // A reply can grow above a selected live caption. Keep the common
-        // tail, stopping before it overlaps the unchanged prefix.
-        var tail = 0
-        if extra == old.extra, !extra || work == old.work && view.activity == old.view.activity {
-            tail = extra ? 1 : 0
-            while count - tail > first, old.count - tail > first,
-                  let line = caption(at: count - tail - 1),
-                  old.caption(at: old.count - tail - 1) == line
-            {
-                tail += 1
-            }
-        }
-        return (first ..< old.count - tail, first ..< count - tail)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView _: MessageScroll, context _: Context) -> CGSize? {
@@ -102,12 +79,15 @@ struct Timeline: NSViewRepresentable {
             Earlier(book: book)
         } else if index < view.rows.count {
             let row = view.rows[index]
-            if location.line == nil, row.first, let date = row.date, showDate(date, at: index) {
+            if location.line == nil, let date = stamp(at: index) {
                 Stamp(date: date)
             }
             if let run = row.run {
                 let id = row.id
-                ActivityRow(run: run, line: location.line, expanded: location.expanded) { [disclose] section in
+                ActivityRow(
+                    title: run.title, failures: run.failures,
+                    line: location.line, expanded: location.expanded,
+                ) { [disclose] section in
                     disclose(id, section)
                 }
             } else {
@@ -131,11 +111,6 @@ struct Timeline: NSViewRepresentable {
         } else {
             Greeting(book: book, draft: page.draft)
         }
-    }
-
-    private func showDate(_ date: Date, at index: Int) -> Bool {
-        guard index > 0, let last = view.rows[index - 1].date else { return true }
-        return date.timeIntervalSince(last) >= 600 || !Calendar.current.isDate(date, inSameDayAs: last)
     }
 }
 
@@ -234,8 +209,9 @@ final class MessageScroll: NSScrollView {
         updating = true
         defer { updating = false }
         if let old {
-            let (removed, added) = next.edits(from: old, stable: stable)
-            if removed.isEmpty, added.isEmpty, !jump {
+            let edits = next.edits(from: old, stable: stable)
+            let (removed, added) = (edits.removed, edits.added)
+            if removed.isEmpty, added.isEmpty, edits.revised.isEmpty, !jump {
                 return
             }
             var anchor = pinned ? nil : top()
@@ -246,10 +222,17 @@ final class MessageScroll: NSScrollView {
             {
                 revise(added.lowerBound, next)
             } else if !removed.isEmpty || !added.isEmpty {
-                if let row = anchor?.row, row >= removed.upperBound {
-                    anchor?.row = row + added.count - removed.count
+                if let row = anchor?.row {
+                    if row >= removed.upperBound {
+                        anchor?.row = row + added.count - removed.count
+                    } else if removed.contains(row) {
+                        anchor?.row = min(row, max(added.lowerBound, added.upperBound - 1))
+                    }
                 }
                 replace(removed, with: added, previousCount: old.count)
+            }
+            for row in edits.revised {
+                revise(row, next)
             }
             measure(around: anchor, bounce: bounce)
         } else {
