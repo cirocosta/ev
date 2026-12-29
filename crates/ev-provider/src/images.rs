@@ -98,6 +98,13 @@ pub(crate) struct Budget<'a> {
     request: &'a Request,
     skip: usize,
 }
+/// The content of one message, as the parts of a request.
+pub(crate) struct Parts {
+    pub(crate) values: Vec<Value>,
+    /// Every image it shows was read: the same message with as many images
+    /// left out has these parts again.
+    pub(crate) complete: bool,
+}
 impl<'a> Budget<'a> {
     pub(crate) fn new(request: &'a Request) -> Self {
         Self {
@@ -105,25 +112,33 @@ impl<'a> Budget<'a> {
             skip: left_out_of(request),
         }
     }
+    /// How many images of `message`, the earliest, the request leaves out.
+    /// Takes the messages of a request in order, each once.
+    pub(crate) fn left_out(&mut self, message: &Message) -> usize {
+        let count = self.skip.min(message.attachments.len());
+        self.skip -= count;
+        count
+    }
     pub(crate) fn parts(
-        &mut self,
+        &self,
         message: &Message,
+        left_out: usize,
         chat: bool,
         vision: Option<bool>,
         model: &str,
-    ) -> Vec<Value> {
+    ) -> Parts {
         let mut parts = Vec::new();
+        let mut complete = true;
         if !message.text.is_empty() {
             parts.push(json!({"type":if chat {"text"} else if message.role=="assistant" {"output_text"} else {"input_text"},"text":message.text}));
         }
-        for attachment in &message.attachments {
+        for (index, attachment) in message.attachments.iter().enumerate() {
             let note = if vision == Some(false) {
                 Some(format!(
                     "[model {model:?} does not support image input; image {:?} retained in session]",
                     attachment.name
                 ))
-            } else if self.skip > 0 {
-                self.skip -= 1;
+            } else if index < left_out {
                 Some(format!(
                     "[image {:?} is left out of this request to fit its image limits]",
                     attachment.name
@@ -143,12 +158,16 @@ impl<'a> Budget<'a> {
                 parts.push(image_part(&attachment.mime, &data, chat));
             } else {
                 let note = note.unwrap_or_else(|| {
+                    complete = false;
                     format!("[image {:?} is no longer available]", attachment.name)
                 });
                 parts.push(json!({"type":if chat {"text"} else {"input_text"},"text":note}));
             }
         }
-        parts
+        Parts {
+            values: parts,
+            complete,
+        }
     }
 }
 
@@ -183,6 +202,13 @@ mod tests {
             size: 1,
             ..Attachment::default()
         }
+    }
+    /// The parts of the first message of `request`.
+    fn parts_of(request: &Request, chat: bool, vision: Option<bool>, model: &str) -> Vec<Value> {
+        let mut images = Budget::new(request);
+        let message = &request.messages[0];
+        let left_out = images.left_out(message);
+        images.parts(message, left_out, chat, vision, model).values
     }
     #[test]
     fn image_free_history_is_borrowed_without_copying_provider_replay() {
@@ -267,8 +293,7 @@ mod tests {
             blobs: Some(Arc::new(|id: &str| Ok(id.as_bytes().to_vec()))),
             ..Request::default()
         };
-        Budget::new(&request)
-            .parts(&request.messages[0], false, None, "model")
+        parts_of(&request, false, None, "model")
             .iter()
             .filter(|part| part["type"] == "input_image")
             .map(|part| part["image_url"].as_str().unwrap().to_owned())
@@ -319,8 +344,7 @@ mod tests {
             &[1, 1, 16, 16],
         ] {
             let request = request(sizes);
-            let notes = Budget::new(&request)
-                .parts(&request.messages[0], true, None, "model")
+            let notes = parts_of(&request, true, None, "model")
                 .iter()
                 .filter(|part| {
                     part["text"]
@@ -351,8 +375,7 @@ mod tests {
                 blobs: Some(Arc::new(move |_: &str| Ok(data.clone()))),
                 ..Request::default()
             };
-            let parts =
-                |chat| Budget::new(&request).parts(&request.messages[0], chat, None, "model");
+            let parts = |chat| parts_of(&request, chat, None, "model");
             assert_eq!(
                 parts(false),
                 [json!({"type":"input_image","image_url":expected})]
@@ -381,7 +404,7 @@ mod tests {
             ..Request::default()
         };
         for chat in [false, true] {
-            let parts = Budget::new(&request).parts(&request.messages[0], chat, None, "model");
+            let parts = parts_of(&request, chat, None, "model");
             assert_eq!(parts.len(), 10);
             for part in &parts[..4] {
                 assert!(part["text"].as_str().unwrap().contains("is left out"));
@@ -414,13 +437,118 @@ mod tests {
             })),
             ..Request::default()
         };
-        let parts =
-            Budget::new(&request).parts(&request.messages[0], true, Some(false), "text-only");
+        let parts = parts_of(&request, true, Some(false), "text-only");
         assert!(
             parts[0]["text"]
                 .as_str()
                 .unwrap()
                 .contains("does not support image input")
         );
+    }
+
+    /// Both adapters read an image for the first request that shows it, and
+    /// again only while it cannot be read.
+    #[test]
+    fn a_later_call_reads_only_new_and_missing_images() {
+        use std::sync::Mutex;
+        type Encode = Box<dyn Fn(&Request) -> Vec<u8>>;
+        let chat = |vision| -> Encode {
+            let mut config = crate::chat::Config::new(
+                "router".into(),
+                "claude-sonnet-5".into(),
+                "https://example.com/images".into(),
+                Arc::new(|| Ok(String::new())),
+            );
+            config.vision = vision;
+            let chat = crate::chat::Chat::new(config).unwrap();
+            Box::new(move |request| chat.encode(request, false).unwrap())
+        };
+        let codex = || -> Encode {
+            let codex = crate::codex::Codex::new(crate::codex::Config {
+                model: "gpt-test".into(),
+                effort: "high".into(),
+                home: "/none".into(),
+                codex_home: "/none".into(),
+                version: "test".into(),
+            });
+            let codex = codex.unwrap();
+            Box::new(move |request| codex.encode(request, false).unwrap())
+        };
+        let text = |role: &str, text: &str| Message {
+            role: role.into(),
+            text: text.into(),
+            tool_call_id: "c".into(),
+            ..Message::default()
+        };
+        for (reads_images, new) in [
+            (true, &(|| chat(None)) as &dyn Fn() -> Encode),
+            (false, &|| chat(Some(false))),
+            (true, &codex),
+        ] {
+            let kept = new();
+            let reads = Arc::new(Mutex::new(Vec::new()));
+            let missing = Arc::new(Mutex::new("1".to_owned()));
+            let (log, gone) = (reads.clone(), missing.clone());
+            let mut request = Request {
+                blobs: Some(Arc::new(move |id: &str| {
+                    log.lock().unwrap().push(id.to_owned());
+                    if *gone.lock().unwrap() == id {
+                        return Err(Error::Protocol("missing".into()));
+                    }
+                    Ok(id.as_bytes().to_vec())
+                })),
+                ..Request::default()
+            };
+            let call = |request: &Request, expected: &[&str]| {
+                let sent = kept(request);
+                let read = std::mem::take(&mut *reads.lock().unwrap());
+                let expected = if reads_images { expected } else { &[] };
+                assert_eq!(read, expected);
+                let first = new()(request);
+                reads.lock().unwrap().clear();
+                assert_eq!(
+                    String::from_utf8(sent).unwrap(),
+                    String::from_utf8(first).unwrap()
+                );
+            };
+            request.messages.push(Arc::new(Message {
+                attachments: (0..3).map(image).collect(),
+                ..text("user", "")
+            }));
+            request
+                .messages
+                .push(Arc::new(text("assistant", "looking")));
+            request.messages.push(Arc::new(text("tool", "one")));
+            // the second image is missing, so its message is built again.
+            call(&request, &["0", "1", "2"]);
+            call(&request, &["0", "1", "2"]);
+            missing.lock().unwrap().clear();
+            call(&request, &["0", "1", "2"]);
+            call(&request, &[]);
+            // a tool's image has a message of its own after the group.
+            for index in 3..8 {
+                request.messages.push(Arc::new(text("assistant", "again")));
+                request.messages.push(Arc::new(Message {
+                    attachments: vec![image(index)],
+                    ..text("tool", "shot")
+                }));
+                request.messages.push(Arc::new(text("tool", "two")));
+                call(&request, &[&index.to_string()]);
+                request.messages.push(Arc::new(text("assistant", "more")));
+                request.messages.push(Arc::new(text("tool", "three")));
+                call(&request, &[]);
+                call(&request, &[]);
+            }
+            // the ninth image ages the first four out, which reads none.
+            request.messages.push(Arc::new(Message {
+                attachments: vec![image(8)],
+                ..text("tool", "shot")
+            }));
+            call(&request, &["8"]);
+            call(&request, &[]);
+            // compaction shrinks the history, which shows the first again.
+            request.messages.truncate(1);
+            call(&request, &["0", "1", "2"]);
+        }
     }
 }

@@ -171,9 +171,8 @@ impl Chat {
         Ok(body)
     }
     /// Append the message array to `json`, reusing what `sent` holds for
-    /// each message equal to the one before at its position. A message with
-    /// images is always built: its parts depend on the images after it. So
-    /// is one with a breakpoint, which a later call leaves out.
+    /// each message equal to the one before at its position. One with a
+    /// breakpoint is always built, as a later call leaves it out.
     fn messages(
         &self,
         request: &Request,
@@ -182,20 +181,31 @@ impl Chat {
         json: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let messages: Vec<_> = images::messages(request).collect();
-        // which text parts these have is known only once built.
         let mut images = Budget::new(request);
+        let left_out: Vec<_> = messages.iter().map(|m| images.left_out(m)).collect();
+        // whether an image becomes a note, a text part, is known only once
+        // it is read.
         let mut shown = BTreeMap::new();
         for (index, message) in messages.iter().enumerate() {
-            if !message.attachments.is_empty() {
-                shown.insert(index, self.message(message, breakpoints, &mut images)?);
+            if !message.attachments.is_empty()
+                && reused(sent, index, message, left_out[index]).is_none()
+            {
+                let built = self.message(message, left_out[index], breakpoints, &images)?;
+                shown.insert(index, built);
             }
         }
         let marks = if breakpoints {
             marks(&messages, |index| {
-                shown.get(&index).map_or_else(
-                    || !content_is_null(&messages[index]),
-                    |message| text_part(message).is_some(),
-                )
+                let message = &messages[index];
+                match shown.get(&index) {
+                    Some((built, _)) => text_part(built).is_some(),
+                    None if message.attachments.is_empty() => !content_is_null(message),
+                    None => {
+                        !message.text.is_empty()
+                            || left_out[index] > 0
+                            || self.config.vision == Some(false)
+                    }
+                }
             })
         } else {
             Vec::new()
@@ -215,17 +225,16 @@ impl Chat {
                 json.push(b',');
             }
             let marked = marks.contains(&index);
-            let known = reused(sent, index, &message);
+            let left_out = left_out[index];
+            let known = reused(sent, index, &message, left_out);
             if let Some(known) = known.filter(|_| !marked) {
                 json.extend_from_slice(&known.items);
                 continue;
             }
             let known = known.is_some();
-            let shown = shown.remove(&index);
-            let plain = shown.is_none() && !marked;
-            let mut value = match shown {
-                Some(value) => value,
-                None => self.message(&message, breakpoints, &mut images)?,
+            let (mut value, complete) = match shown.remove(&index) {
+                Some(built) => built,
+                None => self.message(&message, left_out, breakpoints, &images)?,
             };
             if marked {
                 mark(&mut value);
@@ -235,9 +244,10 @@ impl Chat {
             if known {
                 continue;
             }
-            let entry = plain.then(|| Encoded {
+            let entry = (complete && !marked).then(|| Encoded {
                 message,
                 items: json[start..].to_vec(),
+                left_out,
             });
             if index < sent.len() {
                 sent[index] = entry;
@@ -248,15 +258,21 @@ impl Chat {
         json.push(b']');
         Ok(())
     }
-    /// One message of `images::messages`, without a breakpoint.
+    /// One message of `images::messages`, without a breakpoint and without
+    /// its first `left_out` images. Whether every other image could be read.
     fn message(
         &self,
         message: &Message,
+        left_out: usize,
         breakpoints: bool,
-        images: &mut Budget,
-    ) -> Result<Value, Error> {
+        images: &Budget,
+    ) -> Result<(Value, bool), Error> {
+        let mut complete = true;
         let content = if !message.attachments.is_empty() {
-            Value::Array(images.parts(message, true, self.config.vision, &self.config.model))
+            let (vision, model) = (self.config.vision, &self.config.model);
+            let parts = images.parts(message, left_out, true, vision, model);
+            complete = parts.complete;
+            Value::Array(parts.values)
         } else if content_is_null(message) {
             Value::Null
         } else {
@@ -290,7 +306,7 @@ impl Chat {
                 }
             }
         }
-        Ok(projected)
+        Ok((projected, complete))
     }
     async fn execute(
         &self,
