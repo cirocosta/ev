@@ -645,7 +645,6 @@ pub(super) fn post(input: &crate::Input, target: Option<(&Node, u32)>) -> Result
 }
 #[allow(clippy::too_many_lines)] // keep capture geometry, pixels and revalidation in one transaction.
 pub(super) fn capture(target: Option<(&Node, u32)>, path: &str) -> Result<Value> {
-    use image::ImageEncoder;
     let x = X::new()?;
     let (rect, window) = if let Some((node, pid)) = target {
         let window = x.correlate(node, pid)?;
@@ -727,8 +726,19 @@ pub(super) fn capture(target: Option<(&Node, u32)>, path: &str) -> Result<Value>
     if image.data.len() != usize::from(width) * usize::from(height) * 4 {
         return Err(Failure::new("ACTION_FAILED", "unexpected X11 image stride"));
     }
-    let mut rgb = Vec::with_capacity(image.data.len() / 4 * 3);
-    for pixel in image.data.as_chunks::<4>().0 {
+    let png = capture_png(&image.data, width, height)?;
+    std::fs::write(path, png).map_err(error)?;
+    Ok(
+        json!({"scope":if target.is_some() {"visible_screen_region"} else {"desktop"},"origin":{"x":px,"y":py},"logical_width":width,"logical_height":height,"pixels_per_point_x":1,"pixels_per_point_y":1,"coordinate_space":"screen_pixels","note":"visible crop can contain unrelated content; not isolated window pixels"}),
+    )
+}
+
+/// Encode a screen's 32-bit little-endian pixels, whose fourth byte means
+/// nothing, or refuse what no later step would take.
+fn capture_png(pixels: &[u8], width: u16, height: u16) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    let mut rgb = Vec::with_capacity(pixels.len() / 4 * 3);
+    for pixel in pixels.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
     let mut png = Vec::new();
@@ -746,10 +756,7 @@ pub(super) fn capture(target: Option<(&Node, u32)>, path: &str) -> Result<Value>
             "capture exceeds encoded limit",
         ));
     }
-    std::fs::write(path, png).map_err(error)?;
-    Ok(
-        json!({"scope":if target.is_some() {"visible_screen_region"} else {"desktop"},"origin":{"x":px,"y":py},"logical_width":width,"logical_height":height,"pixels_per_point_x":1,"pixels_per_point_y":1,"coordinate_space":"screen_pixels","note":"visible crop can contain unrelated content; not isolated window pixels"}),
-    )
+    Ok(png)
 }
 
 pub(super) fn diagnostics() -> Value {
@@ -772,6 +779,30 @@ pub(super) fn diagnostics() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_keeps_its_colors_and_is_refused_past_the_encoded_limit() {
+        let png = capture_png(&[3, 2, 1, 0, 6, 5, 4, 9], 2, 1).unwrap();
+        let image = image::load_from_memory(&png).unwrap();
+        assert_eq!(image.color(), image::ColorType::Rgb8);
+        assert_eq!(image.as_bytes(), [1, 2, 3, 4, 5, 6]);
+
+        // noise doesn't compress: 3 bytes a pixel stay 3 bytes.
+        let mut seed = 0x2545_F491_u32;
+        let noise: Vec<u8> = (0..2600 * 2600)
+            .flat_map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed.to_le_bytes()
+            })
+            .collect();
+        let refused = capture_png(&noise, 2600, 2600).unwrap_err();
+        assert_eq!(refused.code, "LIMIT_EXCEEDED");
+        let fits = &noise[..2300 * 2300 * 4];
+        assert!(capture_png(fits, 2300, 2300).is_ok());
+    }
+
     #[test]
     #[ignore = "enables Caps Lock and Num Lock only on the disposable Xvfb owned by linux-live.sh"]
     fn lock_keys_enable_for_owned_workflow() {
