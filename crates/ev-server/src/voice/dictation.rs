@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use axum::{body::Body, http::Request};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
 use ev_provider::dictation::{Policy, Subscription};
 use ev_voice::transcription::{Audio, Client, Credentials, MAX_RECORDING_DURATION};
 use futures_util::{SinkExt, StreamExt};
@@ -68,14 +71,15 @@ pub(crate) fn open(mut call: Call) -> Pending {
             .ok_or_else(|| ServerError::invalid("dictation requires an HTTP/1 upgrade"))?;
         let service = super::service(&call.app).clone();
         let slot = &service.dictation;
-        let owner = slot
-            .owner
-            .clone()
-            .try_lock_owned()
-            .map_err(|_| ServerError::conflict("dictation already in use"))?;
+        let owner = slot.owner.clone().try_lock_owned();
         if slot.stop.is_cancelled() || *call.app.shutdown.borrow() {
-            return Err(ServerError::conflict("server is stopping"));
+            return Err(ServerError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "server is stopping",
+            ));
         }
+        let owner = owner.map_err(|_| ServerError::conflict("dictation already in use"))?;
         let shutdown = call.app.shutdown.subscribe();
         tokio::spawn(async move {
             let cancelled = Arc::new(AtomicBool::new(false));

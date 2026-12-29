@@ -119,6 +119,7 @@ selects the local provider.
 Open a WebSocket at `GET /v1/dictation` on the server's Unix socket.
 Send [`X-Ev-Client`](http-api-routes.md) with the upgrade. The
 server accepts one dictation at a time. A second request gets HTTP 409.
+If the server is stopping, it returns HTTP 503.
 The server uses its own dictation settings and Codex subscription.
 
 1. Wait for `{"type":"ready"}` before starting capture. The server

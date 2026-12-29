@@ -1,6 +1,5 @@
 use super::super::service;
 use super::*;
-use axum::http::StatusCode;
 use ev_voice::transcription::fixture as upstream;
 use std::path::PathBuf;
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
@@ -160,6 +159,16 @@ async fn disabled_and_missing_login_fail_before_ready() {
     let error = event(&mut mac).await;
     assert_eq!(error["type"], "error");
     assert!(error["error"].as_str().unwrap().contains("codex login"));
+}
+
+#[tokio::test]
+async fn a_stopping_server_is_distinct_from_an_occupied_microphone() {
+    let server = Server::new();
+    service(&server.app).dictation.close().await;
+    let Err(Error::Http(response)) = server.connect().await else {
+        panic!("admitted a new dictation on shutdown")
+    };
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

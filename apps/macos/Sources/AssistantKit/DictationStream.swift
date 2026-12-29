@@ -113,6 +113,7 @@ package final class DictationStream: Sendable {
                 switch request.refusedStatus {
                 case 404: throw DaemonError.unavailable("Update the ev server and run ev restart to enable dictation.")
                 case 409: throw DaemonError.unavailable("Another dictation is in progress. Finish it and try again.")
+                case 503: throw DaemonError.unavailable("The ev server is stopping. Try again after it restarts.")
                 default: throw Self.disconnected
                 }
             }
