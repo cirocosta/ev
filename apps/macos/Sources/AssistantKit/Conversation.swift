@@ -23,7 +23,8 @@ package final class ChatRow: Identifiable, Sendable {
     init(index: Int, item: FeedItem, run: ActivityRun) {
         self.index = index
         id = Key(message: item.id, part: 0)
-        self.item = item
+        // The window needs the identity and date, never the call payload.
+        self.item = FeedItem(id: item.id, seq: item.seq, time: item.time, kind: .notice(run.title))
         date = EvTime.parse(item.time)
         self.run = run
         block = nil

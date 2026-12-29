@@ -66,7 +66,7 @@ struct ActivityRow: View {
     }
 
     private func detail(_ line: ActivityRun.Line) -> some View {
-        let words = line.subject.isEmpty ? line.title : "\(line.title) \(line.subject)"
+        let words = line.words
         let subject = Text(verbatim: line.subject.isEmpty ? "" : " " + line.subject).foregroundColor(.secondary)
         return HStack(alignment: .firstTextBaseline, spacing: 7) {
             symbol(line)
@@ -82,6 +82,21 @@ struct ActivityRow: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .contextMenu { CopyText(text: words) }
+        .accessibilityLabel(Text(verbatim: words))
+        .accessibilityValue(Text(verbatim: line.note))
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") { line.copy(to: .general) }
+        }
+    }
+}
+
+extension ActivityRun.Line {
+    var words: String {
+        subject.isEmpty ? title : "\(title) \(subject)"
+    }
+
+    @MainActor func copy(to board: NSPasteboard) {
+        board.clearContents()
+        board.setString(words, forType: .string)
     }
 }
