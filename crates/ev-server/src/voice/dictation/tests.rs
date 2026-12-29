@@ -148,9 +148,15 @@ async fn disabled_and_missing_login_fail_before_ready() {
             .unwrap()
             .contains("Enable dictation")
     );
-    assert!(mac.next().await.unwrap().unwrap().is_close());
+    // The client may not have delivered the error to its application
+    // yet. It must still be able to exchange a control frame.
+    let ping = Message::Ping(vec![1].into());
+    mac.send(ping).await.unwrap();
+    let reply = timeout(WAIT, mac.next()).await.unwrap().unwrap().unwrap();
+    assert_eq!(reply, Message::Pong(vec![1].into()));
     assert!(service(&server.app).dictation.owner.try_lock().is_err());
-    mac.flush().await.unwrap();
+    mac.close(None).await.unwrap();
+    assert!(mac.next().await.unwrap().unwrap().is_close());
     server.idle().await;
     let (mut config, revision) = settings.config().unwrap();
     config.defaults.dictation.enabled = true;
@@ -159,6 +165,12 @@ async fn disabled_and_missing_login_fail_before_ready() {
     let error = event(&mut mac).await;
     assert_eq!(error["type"], "error");
     assert!(error["error"].as_str().unwrap().contains("codex login"));
+    // Abandoning a terminal reply must not hold the microphone slot.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    server.idle().await;
+    assert!(mac.next().await.unwrap().unwrap().is_close());
 }
 
 #[tokio::test]

@@ -141,19 +141,22 @@ async fn exchange(
         Ok(text) => json!({"type":"final","text":text}),
         Err(reason) => json!({"type":"error","error":reason}),
     };
-    if send(&mut socket, event).await.is_ok() {
-        // An immediate EOF can overtake a coalesced upgrade and final
-        // message in Network.framework. Complete the close handshake.
-        let _ = timeout(Duration::from_secs(1), async {
-            if socket.close(None).await.is_ok() {
-                while let Some(Ok(frame)) = socket.next().await {
-                    if frame.is_close() {
-                        break;
-                    }
-                }
+    if send(&mut socket, event).await.is_err() {
+        return;
+    }
+    // Network.framework can handle a close before it delivers the
+    // preceding text. Let the client close after reading the result.
+    let receipt = timeout(Duration::from_secs(1), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if frame.is_close() {
+                let _ = socket.flush().await;
+                break;
             }
-        })
-        .await;
+        }
+    })
+    .await;
+    if receipt.is_err() {
+        let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
     }
 }
 
