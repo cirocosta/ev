@@ -130,8 +130,13 @@ struct DraftEditor: NSViewRepresentable {
         field.font = .systemFont(ofSize: 15)
         field.textColor = .labelColor
         let paragraph = NSMutableParagraphStyle()
+        // The composer's 15 pt SwiftUI text measures 19 pt per line.
+        // AppKit uses the default style for restored strings and
+        // typing attributes for the first edit in an empty field.
+        paragraph.minimumLineHeight = 19
         paragraph.lineSpacing = 3
         field.defaultParagraphStyle = paragraph
+        field.typingAttributes[.paragraphStyle] = paragraph
         field.textContainerInset = .zero
         field.isVerticallyResizable = true
         field.isHorizontallyResizable = false
