@@ -173,7 +173,7 @@ impl State {
         }
         if !matches!(
             prompt.scope.as_str(),
-            "system" | "append" | "diagram" | "claude-system"
+            "system" | "append" | "diagram" | "claude-system" | "compaction-summary"
         ) {
             return Err("invalid prompt scope".into());
         }

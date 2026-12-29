@@ -243,6 +243,76 @@ fn named_assistants_freeze_prompt_sources_from_execution_until_completion() {
     );
 }
 
+/// A provider without its own compaction gets a summary request, whose
+/// prompt a named assistant records like any other it sends.
+#[test]
+fn a_named_assistant_compacts_with_a_summary_and_goes_on() {
+    let root = std::env::temp_dir().join(format!("ev-assistant-compact-{}", crate::new_id()));
+    fs::create_dir(&root).unwrap();
+    let script = Script::default();
+    let mut config = crate::tests::private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config.clone()).unwrap();
+    let mut fixture = Fixture { root, manager };
+    let create = request("Custom", None);
+    fixture.manager.create_assistant(&create).unwrap();
+    let chapter = named(&fixture.manager, &create.id, CHAPTER_BYTES);
+    let say = |text: &str| {
+        script.reply(Message {
+            role: "assistant".into(),
+            text: text.into(),
+            ..Default::default()
+        });
+    };
+    for turn in ["one", "two", "three"] {
+        say(turn);
+        chapter.submit("desk", input(turn)).unwrap();
+        done(&chapter);
+    }
+    *lock(&script.failure) = Some(ev_provider::Error::ContextLimit("full".into()));
+    say("the summary");
+    say("the answer");
+    chapter.submit("desk", input("four")).unwrap();
+    done(&chapter);
+
+    let events = chapter.events();
+    let end = events.iter().rfind(|e| e["type"] == "turn.end").unwrap();
+    assert_eq!(end["turn_end"]["status"], "done", "{end}");
+    let last = events.iter().rfind(|e| e["type"] == "message").unwrap();
+    assert_eq!(last["message"]["text"], "the answer");
+    let checkpoint = events.iter().find(|e| e["type"] == "compact").unwrap();
+    assert_eq!(checkpoint["compact"]["summary"], "the summary");
+    let requests = script.requests();
+    let [summary, answer] = &requests[requests.len() - 2..] else {
+        panic!("{} requests", requests.len());
+    };
+    assert!(answer.instructions.contains("Custom-instructions"));
+    // what each request sent is what the journal says it sent.
+    let prompts: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "prompt")
+        .map(|e| (&e["prompt"]["scope"], &e["prompt"]["instructions"]))
+        .collect();
+    assert_eq!(
+        prompts,
+        [
+            (&json!("system"), &json!(answer.instructions)),
+            (&json!("compaction-summary"), &json!(summary.instructions)),
+            (&json!("system"), &json!(answer.instructions)),
+        ]
+    );
+
+    // the journal opens again.
+    let id = chapter.id();
+    drop(chapter);
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    assert_eq!(
+        fixture.manager.get(&id).unwrap().events()[..events.len()],
+        events
+    );
+}
+
 #[test]
 fn an_unreadable_assistant_does_not_hide_the_others() {
     use std::os::unix::fs::PermissionsExt as _;
