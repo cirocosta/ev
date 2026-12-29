@@ -64,7 +64,7 @@ package final class ChatRow: Identifiable, Sendable {
 package final class LiveReply: Sendable {
     package let blocks: [MarkdownBlock]
     private let settled: Int
-    private let generation: Int
+    package let generation: Int
 
     init(_ stream: Streamed, parser: inout GrowingMarkdown) {
         generation = stream.generation
