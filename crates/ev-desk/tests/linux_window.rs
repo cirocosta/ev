@@ -189,22 +189,22 @@ mod linux {
         rig.settle(None);
         assert_eq!(rig.preview.serial(), repaired);
 
-        // hide with two frames in flight, so the newest is discarded. it may be
-        // drawn before the window hides, so try again until one is not.
-        let discarded = (0..50).any(|_| {
-            assert!(rig.preview.submit());
-            assert!(rig.preview.submit());
-            assert_eq!(rig.preview.uncollected(), 2);
-            rig.preview.handle(&SdlEvent::Hide).unwrap();
-            let again = rig.collect();
-            if !again {
-                rig.preview.handle(&SdlEvent::Reveal).unwrap();
-                rig.settle(None);
-            }
-            again
-        });
-        assert!(discarded, "the discarded frame asks for another");
+        // hide with two frames in the queue. the worker may draw them before
+        // the window hides or discard them, and both are fine.
+        assert!(rig.preview.submit());
+        assert!(rig.preview.submit());
+        assert_eq!(rig.preview.uncollected(), 2);
+        rig.preview.handle(&SdlEvent::Hide).unwrap();
+        rig.collect();
+        // a hidden window takes no frame. the refused one is still wanted, but
+        // it waits until the window shows again.
         let hidden = rig.preview.serial();
+        assert!(rig.preview.submit());
+        assert_eq!(
+            (rig.preview.serial(), rig.preview.uncollected()),
+            (hidden, 0)
+        );
+        assert!(rig.collect(), "the refused frame is still wanted");
         rig.settle(None);
         assert_eq!(
             rig.preview.serial(),
