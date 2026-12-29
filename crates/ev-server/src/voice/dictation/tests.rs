@@ -149,6 +149,9 @@ async fn disabled_and_missing_login_fail_before_ready() {
             .unwrap()
             .contains("Enable dictation")
     );
+    assert!(mac.next().await.unwrap().unwrap().is_close());
+    assert!(service(&server.app).dictation.owner.try_lock().is_err());
+    mac.flush().await.unwrap();
     server.idle().await;
     let (mut config, revision) = settings.config().unwrap();
     config.defaults.dictation.enabled = true;
@@ -182,6 +185,7 @@ async fn finish_waits_for_the_confirmed_transcript() {
         result = event(&mut mac).await;
     }
     assert_eq!(result, json!({"type":"final","text":"confirmed"}));
+    drop(mac);
     server.idle().await;
 }
 
@@ -215,6 +219,7 @@ async fn a_provider_disconnect_after_preview_is_an_error() {
     let (mut mac, provider) = speaking(&server).await;
     drop(provider);
     assert_eq!(event(&mut mac).await["type"], "error");
+    drop(mac);
     server.idle().await;
 }
 
@@ -231,11 +236,12 @@ async fn bad_frames_release_the_slot_and_silence_finishes_without_a_provider() {
         let mut mac = server.ready().await;
         let oversize = frame.len() > FRAME;
         mac.send(frame).await.unwrap();
-        server.idle().await;
         // Oversize frames can fail in the WebSocket decoder before a reply.
         if !oversize {
             assert_eq!(event(&mut mac).await["type"], "error");
         }
+        drop(mac);
+        server.idle().await;
     }
     let mut mac = server.ready().await;
     mac.send(Message::text("finish")).await.unwrap();
@@ -260,6 +266,7 @@ async fn timeout_releases_a_silent_client_and_a_stalled_final() {
         tokio::time::advance(if finishing { FINISH } else { IDLE } + Duration::from_secs(1)).await;
         tokio::time::resume();
         assert_eq!(event(&mut mac).await["type"], "error");
+        drop(mac);
         server.idle().await;
     }
 }

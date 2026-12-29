@@ -137,8 +137,20 @@ async fn exchange(
         Ok(text) => json!({"type":"final","text":text}),
         Err(reason) => json!({"type":"error","error":reason}),
     };
-    let _ = send(&mut socket, event).await;
-    let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+    if send(&mut socket, event).await.is_ok() {
+        // An immediate EOF can overtake a coalesced upgrade and final
+        // message in Network.framework. Complete the close handshake.
+        let _ = timeout(Duration::from_secs(1), async {
+            if socket.close(None).await.is_ok() {
+                while let Some(Ok(frame)) = socket.next().await {
+                    if frame.is_close() {
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+    }
 }
 
 fn client(service: &Service, cancel: &AtomicBool) -> Result<Client, Failure> {
