@@ -727,17 +727,17 @@ pub(super) fn capture(target: Option<(&Node, u32)>, path: &str) -> Result<Value>
     if image.data.len() != usize::from(width) * usize::from(height) * 4 {
         return Err(Failure::new("ACTION_FAILED", "unexpected X11 image stride"));
     }
-    let mut rgba = Vec::with_capacity(image.data.len());
+    let mut rgb = Vec::with_capacity(image.data.len() / 4 * 3);
     for pixel in image.data.as_chunks::<4>().0 {
-        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+        rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(
-            &rgba,
+            &rgb,
             u32::from(width),
             u32::from(height),
-            image::ExtendedColorType::Rgba8,
+            image::ExtendedColorType::Rgb8,
         )
         .map_err(error)?;
     if png.len() > 16 << 20 {
