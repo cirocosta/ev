@@ -117,6 +117,39 @@ arguments, full paths and tool output stay out of these labels.
 Use `ev show --transcript --last 1 SESSION` to review the latest turn
 from a terminal.
 
+### Explore the workspace
+
+Click a citation such as `Sources/Cards.swift:18-20` to preview the
+current file above your draft. You can also expand a tool summary
+and click **Preview File** beside a successful file read or edit.
+Press Esc to return to the same place in chat, or click **Show in
+Files** to browse the chapter's folder.
+
+| Shortcut | Action |
+| --- | --- |
+| Cmd-1 | Show Files. Expand folders to see their contents and Git status. |
+| Cmd-2 | Show Changes. Select a recorded edit and switch between Diff and Source. |
+| Cmd-0 | Toggle the navigator. In a narrow window it opens over the file. |
+| Cmd-P | Open Quickly. Type a name or a path, optionally followed by `:18` or `:18-20`. |
+| Cmd-[ | Return to chat. |
+
+Click **Open in Separate Window** to keep the file beside the
+conversation. Changing chapters closes that window. **Changes**
+compares each recorded edit's starting text with the working file.
+A shell command can change a file without recording an edit.
+Use **Reload Workspace** to check for new files and refresh the diff.
+
+To ask about a passage, click the first line and Shift-click the last.
+Click **Ask About Lines**. The draft now has a reference you can reopen
+or remove. When you send, the message includes the relative path and
+line numbers. This does not attach the file. In a diff, only lines in
+the working file have current line numbers.
+
+The browser is read-only. It uses the chapter's server and stays inside
+its workspace. It can preview UTF-8 text up to 2.5 MiB and PNG, JPEG,
+GIF or WebP images up to 8 MiB. If the app asks you to update the
+server, use a server with the `workspace-preview-v1` capability.
+
 ## Dictate a draft
 
 The Mac sends audio through the [local ev server](dictation.md#local-socket)

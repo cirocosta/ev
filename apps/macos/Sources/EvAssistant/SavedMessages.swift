@@ -107,8 +107,8 @@ struct SavedMessages: View {
                 Spacer()
                 Text(pending ? "Unconfirmed" : "Unsent").font(.callout)
             }
-            if !draft.text.isEmpty {
-                Text(draft.text).lineLimit(4).textSelection(.enabled)
+            if !draft.message.isEmpty {
+                Text(draft.message).lineLimit(4).textSelection(.enabled)
             }
             ForEach(draft.attachments.enumerated(), id: \.offset) { _, file in
                 Label(file.name, systemImage: "photo").lineLimit(1)
@@ -141,10 +141,10 @@ struct SavedMessages: View {
                 }
             }
         }
-        if !draft.text.isEmpty {
+        if !draft.message.isEmpty {
             Button("Copy Text") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(draft.text, forType: .string)
+                NSPasteboard.general.setString(draft.message, forType: .string)
             }
         }
         DiscardButton(draft: draft)

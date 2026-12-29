@@ -2,7 +2,8 @@
 
 A SwiftUI client for the assistants on this Mac. The ev server runs
 the model and tools. See [Using ev Assistant](../../docs/macos.md)
-for [model selection](../../docs/macos.md#choose-the-model-and-effort),
+for [workspace browsing](../../docs/macos.md#explore-the-workspace),
+[model selection](../../docs/macos.md#choose-the-model-and-effort),
 [dictation](../../docs/macos.md#dictate-a-draft)
 and [Live Voice](../../docs/macos.md#talk-to-the-assistant) examples.
 
@@ -64,7 +65,8 @@ the [repository version](../../CONTRIBUTING.md#check-platform-specific-code).
 The default suite uses local fixtures. Set `EV_MAC_TEST_SOCKET` to
 include the daemon tests. Use a disposable server. The tests create
 named assistants, open chapters, check control from two clients,
-change a model, upload a test image and reserve and release a voice room.
+change a model, read and update a test file, upload a test image and
+reserve and release a voice room.
 The model test needs a second model on the default provider. It checks
 the saved choice without sending a prompt. The tests also check
 dictation setup without sending audio. Use a server from this checkout.
@@ -175,6 +177,23 @@ Review the first pass frame by frame. A line can jump back for one
 frame and still finish in the right place. Relaunch before repeating
 the first pass. The app remembers row heights it has measured.
 
+### Check the workspace
+
+Open an assistant with a test project and a server from this checkout.
+Ask for a review of a file with line references. Leave a draft in the
+composer and scroll back while the response is still arriving.
+
+1. Open a citation, then click **Show in Files**. Check that the
+   navigator reveals the file and the same lines stay selected.
+2. Use Cmd-P to open a long file at a line number. Scroll and toggle
+   wrapping. Change another line on disk. Check that the current line
+   stays in view when the preview updates.
+3. Have the assistant edit a test file. Open Changes with Cmd-2,
+   select added lines and switch to Source. **Ask About Lines** must
+   keep the existing draft and wait for Send.
+4. Detach the window and choose a different assistant in chat. Check
+   that the old reader closes and its references stay in the old draft.
+
 ## Source map
 
 | Directory | Responsibility |
@@ -191,6 +210,13 @@ drafts. A [follower](Sources/AssistantKit/Follow.swift) reads one
 chapter. Its [journal](Sources/AssistantKit/Conversation.swift) applies
 complete events in order before publishing a view. The UI can skip a
 redraw without losing a record.
+
+[Workspace](Sources/EvAssistant/WorkspaceWindow.swift) binds both
+windows to the current chapter. [WorkspaceFiles](Sources/AssistantKit/WorkspaceFiles.swift)
+checks the server and sends the expected root and incarnation on each
+request. [SourceLines](Sources/AssistantKit/SourceLines.swift) indexes
+text and diff hunks off the main actor. The [reader](Sources/EvAssistant/SourceReader.swift)
+draws visible rows and restores the top line separately for each view.
 
 The [model picker](Sources/EvAssistant/ModelPicker.swift) reads the
 available models from `/v1/models`. The chapter journal supplies the

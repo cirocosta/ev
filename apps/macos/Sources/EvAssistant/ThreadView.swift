@@ -5,6 +5,7 @@ import SwiftUI
 struct ThreadView: View {
     let book: Notebook
     let page: Page
+    let workspace: Workspace
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,7 +15,7 @@ struct ThreadView: View {
                 Label("Reconnecting…", systemImage: "arrow.clockwise").font(.callout).padding(6)
             }
             if let view = page.view {
-                ConversationView(view: view, book: book, page: page)
+                ConversationView(view: view, book: book, page: page, workspace: workspace)
             } else if page.failure == nil {
                 ProgressView("Reading messages…").frame(maxHeight: .infinity)
             } else {
@@ -35,13 +36,14 @@ private struct Feed: View {
     let view: Conversation
     let book: Notebook
     let page: Page
+    let workspace: Workspace
     @Binding var selection: CardSheet.Selection?
     @Binding var following: Bool
 
     var body: some View {
         Timeline(
             view: view, book: book, page: page, selection: $selection, following: $following,
-            captions: voice.captions(for: view, page: page.id),
+            captions: voice.captions(for: view, page: page.id), workspace: workspace,
         )
         .onChange(of: view.cursor) { voice.published(view, page: page.id) }
     }
@@ -51,17 +53,26 @@ private struct ConversationView: View {
     let view: Conversation
     let book: Notebook
     let page: Page
+    let workspace: Workspace
     @State private var following = true
     @State private var selection: CardSheet.Selection?
     @FocusState private var focus: ConversationField?
 
     var body: some View {
-        Feed(view: view, book: book, page: page, selection: $selection, following: $following)
+        Feed(view: view, book: book, page: page, workspace: workspace, selection: $selection, following: $following)
             .sheet(item: $selection) { item in
                 CardSheet(card: item.card, page: page, book: book)
             }
             .overlay(alignment: .bottom) {
-                if !following {
+                if let browser = workspace.browser, browser.mode == .peek, let document = browser.document {
+                    GeometryReader { bounds in
+                        QuickLookCard(browser: browser, document: document)
+                            .frame(maxWidth: 725)
+                            .frame(height: min(500, bounds.size.height * 0.68))
+                            .padding(.horizontal, 18).padding(.bottom, 6)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    }
+                } else if !following {
                     Button("Latest", systemImage: "arrow.down") {
                         following = true
                     }
@@ -86,13 +97,38 @@ private struct ConversationView: View {
                         pendingQuestions
                     }
                     if !view.closed && book.newer == nil || page.draft.hasContent || page.draft.pending != nil {
-                        Composer(book: book, page: page, view: view, draft: page.draft, focus: $focus)
+                        Composer(
+                            book: book,
+                            page: page,
+                            view: view,
+                            draft: page.draft,
+                            focus: $focus,
+                            workspace: workspace,
+                        )
                     }
                 }
                 .frame(maxWidth: 750)
                 .padding(.horizontal, 18).padding(.bottom, 17).padding(.top, 5)
                 .frame(maxWidth: .infinity)
+                .onChange(of: workspace.browsing) { _, browsing in
+                    if browsing {
+                        focus = nil
+                    } else if view.question == nil {
+                        focus = .message
+                    }
+                }
+                .onChange(of: workspace.browser?.mode) { _, mode in
+                    if mode == .peek, view.question == nil {
+                        focus = .message
+                    }
+                }
+                .onChange(of: workspace.browser?.askRevision) { _, revision in
+                    if let revision, revision > 0, view.question == nil {
+                        focus = .message
+                    }
+                }
                 .onChange(of: view.question?.id, initial: true) { previous, question in
+                    guard !workspace.browsing else { return }
                     let responder = (NSApp.keyWindow ?? NSApp.mainWindow)?.firstResponder
                     // Loading a chapter must not interrupt arrow keys or type selection.
                     if let table = responder as? NSTableView, table.enclosingScrollView is AssistantScroll {
