@@ -44,15 +44,24 @@ struct ActivityOutline {
     /// Follow its stable key through the journal's changed suffix.
     mutating func update(_ rows: [ChatRow], from first: Int) {
         guard let start = groups.firstIndex(where: { $0.index >= first }) else { return }
-        var open = Set(groups[start...].map(\.key))
+        var open = Set(groups[start...].map(\.key.message))
         groups.removeSubrange(start...)
         for index in first ..< rows.count {
             let row = rows[index]
-            if let run = row.run, open.remove(row.id) != nil {
-                groups.append(group(row.id, index: index, run: run))
-                if open.isEmpty {
-                    break
-                }
+            guard let run = row.run else { continue }
+            // A newly attached preamble can join a later summary
+            // to a preceding run. Its old key is now a child.
+            if open.remove(row.id.message) == nil,
+               !run.lines.contains(where: { open.contains($0.id) })
+            {
+                continue
+            }
+            groups.append(group(row.id, index: index, run: run))
+            if !open.isEmpty {
+                open.subtract(run.lines.lazy.map(\.id))
+            }
+            if open.isEmpty {
+                break
             }
         }
     }

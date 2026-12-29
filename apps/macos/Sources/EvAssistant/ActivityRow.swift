@@ -16,7 +16,8 @@ struct ActivityRow: View {
                         symbol(line)
                         Text(verbatim: line.title)
                             .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(line.calls == 1 ? "1 call" : "\(line.calls) calls")
+                        let count = line.calls == 1 ? "1 call" : "\(line.calls) calls"
+                        Text(verbatim: line.failed ? count + " · failed" : count)
                             .font(.callout).foregroundStyle(line.failed ? Color.red : .secondary)
                             .fixedSize()
                         chevron

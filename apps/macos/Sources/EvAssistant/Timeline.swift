@@ -507,10 +507,14 @@ extension MessageScroll {
         guard !updating, var next = source else { return }
         let count = next.count
         guard let header = next.outline.toggle(key, section: section, rows: next.view.rows) else { return }
-        let anchor = top()
+        var anchor = top()
         let bounce = stretch
         let row = next.start + header
         let delta = next.count - count
+        // A keyboard action can fold a section above the viewport.
+        if let current = anchor, current.row > row {
+            anchor = current.row + delta <= row ? (row, 0) : (current.row + delta, current.offset)
+        }
         updating = true
         defer { updating = false }
         source = next

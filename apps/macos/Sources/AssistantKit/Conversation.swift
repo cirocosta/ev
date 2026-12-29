@@ -4,7 +4,7 @@ import Foundation
 /// One message block or one collapsed run of calls and public summaries.
 package final class ChatRow: Identifiable, Sendable {
     package struct Key: Hashable, Sendable {
-        let message: String
+        package let message: String
         let part: Int
     }
 
