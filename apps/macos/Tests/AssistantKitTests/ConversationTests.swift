@@ -143,7 +143,7 @@ struct SampleChapter {
     #expect(later.unchangedRows(from: first) == 180)
 }
 
-@Test func `a tool preamble removes every paragraph without losing earlier replies`() throws {
+@Test func `a tool preamble folds its paragraphs with the call and keeps earlier replies`() throws {
     let s = SampleChapter()
     var journal = try s.journal()
     let messages = s.line([
@@ -157,7 +157,8 @@ struct SampleChapter {
     let call = #""tool_calls":[{"id":"c","name":"shell","arguments":{"command":"ls"}}]"#
     let tool = s.line(#"{"seq":4,"type":"message","message":{"role":"assistant",\#(call)}}"#)
     let after = try #require(try journal.receive(lineage: s.log, bytes: tool))
-    #expect(after.rows.map(\.id) == before.rows.prefix(1).map(\.id))
+    #expect(after.rows.count == 2)
+    #expect(after.rows.first === before.rows.first)
     #expect(after.rows.first?.block == .paragraph("Result."))
     #expect(after.unchangedRows(from: before) == 1)
 }
