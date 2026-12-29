@@ -2,7 +2,8 @@
 
 A SwiftUI client for the assistants on this Mac. The ev server runs
 the model and tools. See [Using ev Assistant](../../docs/macos.md)
-for conversation, [dictation](../../docs/macos.md#dictate-a-draft)
+for [model selection](../../docs/macos.md#choose-the-model-and-effort),
+[dictation](../../docs/macos.md#dictate-a-draft)
 and [Live Voice](../../docs/macos.md#talk-to-the-assistant) examples.
 
 ## Build
@@ -63,7 +64,9 @@ the [repository version](../../CONTRIBUTING.md#check-platform-specific-code).
 The default suite uses local fixtures. Set `EV_MAC_TEST_SOCKET` to
 include the daemon tests. Use a disposable server. The tests create
 named assistants, open chapters, check control from two clients,
-upload a test image and reserve and release a voice room. They check
+change a model, upload a test image and reserve and release a voice room.
+The model test needs a second model on the default provider. It checks
+the saved choice without sending a prompt. The tests also check
 dictation setup without sending audio. Use a server from this checkout.
 The tests leave the assistants on the server. They never attach a microphone.
 
@@ -188,6 +191,12 @@ drafts. A [follower](Sources/AssistantKit/Follow.swift) reads one
 chapter. Its [journal](Sources/AssistantKit/Conversation.swift) applies
 complete events in order before publishing a view. The UI can skip a
 redraw without losing a record.
+
+The [model picker](Sources/EvAssistant/ModelPicker.swift) reads the
+available models from `/v1/models`. The chapter journal supplies the
+current choice. After a `settings.change` command, the app checks the
+result when the journal reaches the sequence number on the receipt.
+If the reply is lost, the app keeps reading without resending the command.
 
 [VoiceController](Sources/EvAssistant/VoiceController.swift) owns
 dictation and the window's live call. [DictationStream](Sources/AssistantKit/DictationStream.swift)
