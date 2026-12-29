@@ -1345,7 +1345,7 @@ dependencies = [
 [[package]]
 name = "ev-draw"
 version = "0.1.0"
-source = "git+https://github.com/cirocosta/ev-ui.git?rev=e2b91380cdb8eb75633b538edaf3b1843b1f6766#e2b91380cdb8eb75633b538edaf3b1843b1f6766"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=5fd120830c36257ec26e763a36c8029a6748b151#5fd120830c36257ec26e763a36c8029a6748b151"
 dependencies = [
  "block2",
  "ev-fonts",
@@ -1393,12 +1393,12 @@ dependencies = [
 [[package]]
 name = "ev-fonts"
 version = "0.1.0"
-source = "git+https://github.com/cirocosta/ev-ui.git?rev=e2b91380cdb8eb75633b538edaf3b1843b1f6766#e2b91380cdb8eb75633b538edaf3b1843b1f6766"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=5fd120830c36257ec26e763a36c8029a6748b151#5fd120830c36257ec26e763a36c8029a6748b151"
 
 [[package]]
 name = "ev-gauge"
 version = "0.1.0"
-source = "git+https://github.com/cirocosta/ev-ui.git?rev=e2b91380cdb8eb75633b538edaf3b1843b1f6766#e2b91380cdb8eb75633b538edaf3b1843b1f6766"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=5fd120830c36257ec26e763a36c8029a6748b151#5fd120830c36257ec26e763a36c8029a6748b151"
 dependencies = [
  "libc",
  "serde",
@@ -1408,7 +1408,7 @@ dependencies = [
 [[package]]
 name = "ev-host"
 version = "0.1.0"
-source = "git+https://github.com/cirocosta/ev-ui.git?rev=e2b91380cdb8eb75633b538edaf3b1843b1f6766#e2b91380cdb8eb75633b538edaf3b1843b1f6766"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=5fd120830c36257ec26e763a36c8029a6748b151#5fd120830c36257ec26e763a36c8029a6748b151"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1682,7 +1682,7 @@ dependencies = [
 [[package]]
 name = "ev-ui"
 version = "0.1.0"
-source = "git+https://github.com/cirocosta/ev-ui.git?rev=e2b91380cdb8eb75633b538edaf3b1843b1f6766#e2b91380cdb8eb75633b538edaf3b1843b1f6766"
+source = "git+https://github.com/cirocosta/ev-ui.git?rev=5fd120830c36257ec26e763a36c8029a6748b151#5fd120830c36257ec26e763a36c8029a6748b151"
 dependencies = [
  "ev-draw",
  "ev-gauge",
