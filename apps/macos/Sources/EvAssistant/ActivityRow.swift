@@ -2,7 +2,8 @@ import AssistantKit
 import SwiftUI
 
 struct ActivityRow: View {
-    let run: ActivityRun
+    let title: String
+    let failures: Int
     let line: ActivityRun.Line?
     let expanded: Bool
     let toggle: (String?) -> Void
@@ -24,11 +25,11 @@ struct ActivityRow: View {
                     detail(line)
                 }
             } else {
-                disclosure(label: run.title) {
+                disclosure(label: title) {
                     chevron
-                    Text(verbatim: run.title).fontWeight(.medium).lineLimit(1)
-                    if run.failures > 0 {
-                        Text("\(run.failures) failed").foregroundStyle(.red).fixedSize()
+                    Text(verbatim: title).fontWeight(.medium).lineLimit(1)
+                    if failures > 0 {
+                        Text("\(failures) failed").foregroundStyle(.red).fixedSize()
                     }
                     Spacer(minLength: 0)
                 }

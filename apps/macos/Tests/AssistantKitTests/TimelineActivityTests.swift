@@ -90,4 +90,43 @@ import Testing
         #expect(reader.cell(8) == tail)
         try check()
     }
+
+    @Test func `a late result and another call keep open cells and the following paragraph`() throws {
+        let reader = try Reader()
+        let scroll = reader.scroll
+        scroll.setFrameSize(NSSize(width: 530, height: 660))
+        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        window.contentView = scroll
+        let turn = #"{"seq":2,"type":"turn.start","turn_start":{"id":"t"}}"#
+        try reader.append([reader.sample.start, turn, group(3), reader.sample.live].joined(separator: "\n"))
+        scroll.toggle(key(3))
+        window.displayIfNeeded()
+        let table = reader.table
+        try #require(table.numberOfRows == 6)
+        let hosts = try (0 ... 4).map { i in
+            try #require(table.view(atColumn: 0, row: i, makeIfNecessary: true))
+        }
+        try reader.append(group(4, count: 1))
+        window.displayIfNeeded()
+        try #require(table.numberOfRows == 8)
+        for (i, host) in hosts.enumerated() {
+            #expect(reader.cell(i) == ObjectIdentifier(host))
+        }
+        let reply = #"{"seq":5,"type":"message","message":{"role":"assistant","text":"Keep this sentence."}}"#
+        try reader.append(reply)
+        window.displayIfNeeded()
+        let saved = try #require(table.view(atColumn: 0, row: 7, makeIfNecessary: true))
+        let text = try #require(selectableText(saved))
+        let check = try text.select("this")
+        let result = #""role":"tool","tool_call_id":"3-2","text":"failed","failed":true"#
+        try reader.append(#"{"seq":6,"type":"message","message":{\#(result)}}"#)
+        window.displayIfNeeded()
+        for (i, host) in hosts.enumerated() {
+            #expect(reader.cell(i) == ObjectIdentifier(host))
+            #expect(table.rect(ofRow: i).height == ceil(host.fittingSize.height))
+        }
+        #expect(reader.cell(7) == ObjectIdentifier(saved))
+        try check()
+    }
 }
