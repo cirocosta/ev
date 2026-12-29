@@ -15,6 +15,9 @@ package final class Page: Identifiable {
     package private(set) var connected = false
     package private(set) var reconnecting = false
     package private(set) var failure: String?
+    /// Keep the editor mounted during a journal reset. Only a live view
+    /// authorizes a write, even while the last selection is still visible.
+    package private(set) var displayedModel: ModelSelection?
     package private(set) var changingModel = false
     package private(set) var modelError: String?
     @ObservationIgnored private var modelReceipt: ModelReceipt?
@@ -49,7 +52,8 @@ package final class Page: Identifiable {
                         )
                         try Task.checkCancellation()
                     }
-                    if modelError != nil, view?.settings != current.settings {
+                    if displayedModel != current.settings {
+                        displayedModel = current.settings
                         modelError = nil
                     }
                     view = current
@@ -65,6 +69,10 @@ package final class Page: Identifiable {
         } catch {
             failure = error.localizedDescription
         }
+    }
+
+    package func dismissModelError() {
+        modelError = nil
     }
 
     /// Keep a write on its original page even if the popover closes.
