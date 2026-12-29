@@ -73,7 +73,7 @@ pub struct FitBox {
 }
 
 pub fn clean_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
-    use image::{ImageDecoder, ImageEncoder};
+    use image::ImageDecoder;
     if data.len() > MAX_IMAGE_BYTES {
         return Err("window image exceeds 16 MiB; resize the window".into());
     }
@@ -94,14 +94,7 @@ pub fn clean_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     decoder.set_limits(limits)?;
-    let image = image::DynamicImage::from_decoder(decoder)?.into_rgba8();
-    let mut clean = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut clean).write_image(
-        image.as_raw(),
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-    )?;
+    let clean = encode_png(image::DynamicImage::from_decoder(decoder)?)?;
     if clean.len() > MAX_ENCODED_BYTES {
         return Err("clean window image exceeds 16 MiB; resize the window".into());
     }
@@ -116,7 +109,7 @@ pub fn artifact_png(
     crop: Option<Crop>,
     downsample: Option<FitBox>,
 ) -> Result<(Vec<u8>, u32, u32), Error> {
-    use image::{GenericImageView, ImageEncoder, ImageFormat, ImageReader};
+    use image::{GenericImageView, ImageFormat, ImageReader};
     if downsample.is_some_and(|fit| fit.width == 0 || fit.height == 0) {
         return Err("downsample width and height must be positive".into());
     }
@@ -174,18 +167,58 @@ pub fn artifact_png(
         }
     }
     let (width, height) = image.dimensions();
-    let image = image.into_rgba8();
-    let mut clean = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut clean).write_image(
-        image.as_raw(),
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-    )?;
+    let clean = encode_png(image)?;
     if clean.len() > MAX_ENCODED_BYTES {
         return Err("clean artifact image exceeds 16 MiB; crop or downsample it".into());
     }
     Ok((clean, width, height))
+}
+
+/// Encode an image for a model, which gets it again on every later call, so
+/// a few milliseconds here save an upload each time. The pixels are kept.
+fn encode_png(image: image::DynamicImage) -> Result<Vec<u8>, Error> {
+    use image::{
+        DynamicImage, ImageEncoder,
+        codecs::png::{CompressionType, FilterType, PngEncoder},
+    };
+    let image = if image.color().has_alpha() {
+        let image = image.into_rgba8();
+        let opaque = image.pixels().all(|pixel| pixel[3] == u8::MAX);
+        let image = DynamicImage::ImageRgba8(image);
+        // an alpha that hides nothing only adds bytes.
+        if opaque {
+            image.into_rgb8().into()
+        } else {
+            image
+        }
+    } else {
+        image.into_rgb8().into()
+    };
+    let encode = |compression, filter| {
+        let mut png = Vec::new();
+        PngEncoder::new_with_quality(&mut png, compression, filter)
+            .write_image(
+                image.as_bytes(),
+                image.width(),
+                image.height(),
+                image.color().into(),
+            )
+            .map(|()| png)
+    };
+    let png = encode(CompressionType::Fast, FilterType::Adaptive)?;
+    // text and flat areas repeat exactly, and a filter hides that. A photo
+    // needs the filter, and takes about a byte per pixel: there the search
+    // would be slow and lose.
+    let pixels = u64::from(image.width()) * u64::from(image.height());
+    if png.len() as u64 > pixels * 3 / 4 {
+        return Ok(png);
+    }
+    let unfiltered = encode(CompressionType::Level(3), FilterType::NoFilter)?;
+    Ok(if unfiltered.len() < png.len() {
+        unfiltered
+    } else {
+        png
+    })
 }
 
 /// The largest width×height that fits `fit`, preserving aspect; never
@@ -496,6 +529,55 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_is_encoded_small_and_every_image_keeps_its_pixels() {
+        use image::{Rgba, RgbaImage};
+        let plain = |image: &RgbaImage| {
+            let mut png = Vec::new();
+            image
+                .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            png
+        };
+        let mut seed = 0x2545_F491_u32;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 29) as u8
+        };
+        // text of 40 glyphs, each 4 by 8 strokes of 2 by 2 pixels.
+        let glyphs: Vec<u8> = (0..40 * 32)
+            .map(|_| noise().saturating_sub(5) * 100)
+            .collect();
+        let screen = RgbaImage::from_fn(640, 480, |x, y| {
+            let (cell, line) = (x / 8, y / 16);
+            let glyph = (cell * 7 + line * line * 3 + cell * line) % 40;
+            let ink = glyphs[(glyph * 32 + y % 16 / 2 * 4 + x % 8 / 2) as usize];
+            Rgba([ink, ink, ink / 2, 255])
+        });
+        let mut translucent = screen.clone();
+        translucent.put_pixel(9, 9, Rgba([1, 2, 3, 4]));
+        let photo = RgbaImage::from_fn(640, 480, |x, y| {
+            let mut shade = |n: u32| u8::try_from(n / 5).unwrap() + noise();
+            Rgba([shade(x), shade(y), shade(x + y), 255])
+        });
+        for (image, share) in [(&screen, 4), (&translucent, 4), (&photo, 1)] {
+            let source = plain(image);
+            let (clean, _, _) = clean_png(&source).unwrap();
+            assert_eq!(
+                &image::load_from_memory(&clean).unwrap().into_rgba8(),
+                image
+            );
+            assert!(
+                clean.len() < source.len() / share,
+                "{} of {} bytes",
+                clean.len(),
+                source.len()
+            );
+        }
+    }
+
+    #[test]
     fn artifact_png_uses_the_first_frame_of_an_animated_gif() {
         let first = image::RgbaImage::from_fn(4, 4, |_, _| image::Rgba([10, 20, 30, 255]));
         let second = image::RgbaImage::from_fn(4, 4, |_, _| image::Rgba([200, 200, 200, 255]));
@@ -517,8 +599,8 @@ mod tests {
         // noise defeats compression: a modest jpeg re-encodes to far more
         // png bytes than it arrived with.
         let mut xor: u32 = 0x2545_F491;
-        let mut noise = Vec::with_capacity(2200 * 2200 * 3);
-        for _ in 0..2200 * 2200 * 3 {
+        let mut noise = Vec::with_capacity(2600 * 2600 * 3);
+        for _ in 0..2600 * 2600 * 3 {
             xor ^= xor << 13;
             xor ^= xor >> 17;
             xor ^= xor << 5;
@@ -526,7 +608,7 @@ mod tests {
         }
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
-            .write_image(&noise, 2200, 2200, image::ExtendedColorType::Rgb8)
+            .write_image(&noise, 2600, 2600, image::ExtendedColorType::Rgb8)
             .unwrap();
         assert!(
             jpeg.len() <= MAX_IMAGE_BYTES,
