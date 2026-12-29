@@ -10,17 +10,24 @@ import Synchronization
 final class RoomMedia: RoomSocket {
     private let connection: NWConnection
     private let closed = Atomic(false)
+    private let reply: NWProtocolWebSocket.Opcode
 
-    init(http: SocketHTTP, key: RoomKey) {
+    convenience init(http: SocketHTTP, key: RoomKey) {
+        self.init(path: http.socket, request: Handshake(key: key, client: http.client), reply: .binary)
+    }
+
+    init(path: String, request: Handshake?, reply: NWProtocolWebSocket.Opcode) {
+        self.reply = reply
         let parameters = NWParameters.tcp
         let frames = NWProtocolWebSocket.Options()
         frames.skipHandshake = true
         frames.autoReplyPing = true
-        frames.maximumMessageSize = LiveRoom.packetBytes
+        // Codex allows 1 MiB of transcript before JSON escaping.
+        frames.maximumMessageSize = reply == .binary ? LiveRoom.packetBytes : 8 << 20
         let upgrade = NWProtocolFramer.Options(definition: .init(implementation: Upgrade.self))
-        upgrade["request"] = Handshake(key: key, client: http.client)
+        upgrade["request"] = request
         parameters.defaultProtocolStack.applicationProtocols = [frames, upgrade]
-        let socket = NWConnection(to: .unix(path: http.socket), using: parameters)
+        let socket = NWConnection(to: .unix(path: path), using: parameters)
         connection = socket
         socket.stateUpdateHandler = { [weak socket] state in
             // A vanished daemon must not attach this room after a restart.
@@ -32,9 +39,13 @@ final class RoomMedia: RoomSocket {
     }
 
     func send(_ packet: Data, done: @escaping @Sendable (Bool) -> Void) {
+        send(packet, as: .binary, done: done)
+    }
+
+    func send(_ packet: Data, as opcode: NWProtocolWebSocket.Opcode, done: @escaping @Sendable (Bool) -> Void) {
         guard !closed.load(ordering: .acquiring) else { return done(true) }
         let context = NWConnection.ContentContext(
-            identifier: "pcm", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)],
+            identifier: "voice", metadata: [NWProtocolWebSocket.Metadata(opcode: opcode)],
         )
         connection.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed {
             done($0 != nil)
@@ -45,13 +56,13 @@ final class RoomMedia: RoomSocket {
         try await withTaskCancellationHandler {
             guard !closed.load(ordering: .acquiring) else { throw CancellationError() }
             return try await withCheckedThrowingContinuation { next in
-                connection.receiveMessage { data, context, complete, error in
+                connection.receiveMessage { [reply] data, context, complete, error in
                     if let error {
                         return next.resume(throwing: error)
                     }
                     let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
                     switch (metadata as? NWProtocolWebSocket.Metadata)?.opcode {
-                    case .binary where complete && data != nil: next.resume(returning: data)
+                    case reply where complete && data != nil: next.resume(returning: data)
                     case .ping, .pong: next.resume(returning: nil)
                     default: next.resume(throwing: NWError.posix(.ECONNRESET))
                     }
@@ -64,6 +75,11 @@ final class RoomMedia: RoomSocket {
 
     func close() {
         guard !closed.exchange(true, ordering: .acquiringAndReleasing) else { return }
+        // Dictation has a separate finish command. Cancelling must discard
+        // pending audio even when the daemon has stopped reading.
+        if reply == .text {
+            return connection.forceCancel()
+        }
         guard case .ready = connection.state else { return connection.cancel() }
         // An EOF before DELETE is a lost media link to ev. Tell it the
         // person hung up, even when the socket wins that race.
@@ -80,33 +96,50 @@ final class RoomMedia: RoomSocket {
     }
 }
 
-/// One HTTP/1.1 upgrade to the same client, room and generation as the
-/// control channel. No redirects, subprotocols or extensions.
-struct Handshake {
+/// One HTTP/1.1 upgrade. No redirects, subprotocols or extensions.
+final class Handshake: Sendable {
     let request: Data
     private let accept: String
+    private let refusal = Atomic(0)
 
-    init?(key: RoomKey, client: String) {
+    var refusedStatus: Int {
+        refusal.load(ordering: .acquiring)
+    }
+
+    convenience init?(key: RoomKey, client: String) {
         guard LinkedStatusRequest.validID(key.session), LinkedStatusRequest.validID(key.room),
-              key.generation > 0, UUID(uuidString: key.attempt)?.uuidString.lowercased() == key.attempt,
-              !client.isEmpty, client.utf8.allSatisfy({ (33 ... 126).contains($0) }) else { return nil }
+              key.generation > 0,
+              UUID(uuidString: key.attempt)?.uuidString.lowercased() == key.attempt else { return nil }
         let path = "/v1/sessions/\(key.session)/voice/rooms/\(key.room)/media?generation=\(key.generation)"
+        self.init(path: path, client: client, headers: ["X-Ev-Voice-Attempt: \(key.attempt)"])
+    }
+
+    convenience init?(dictation client: String) {
+        self.init(path: "/v1/dictation", client: client, headers: [])
+    }
+
+    private init?(path: String, client: String, headers: [String]) {
+        guard !client.isEmpty, client.utf8.allSatisfy({ (33 ... 126).contains($0) }) else { return nil }
         let nonce = Data((0 ..< 16).map { _ in UInt8.random(in: .min ... .max) }).base64EncodedString()
         // RFC 6455, section 4.2.2.
         let challenge = nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         accept = Data(Insecure.SHA1.hash(data: Data(challenge.utf8))).base64EncodedString()
-        request = Data([
+        let fields = [
             "GET \(path) HTTP/1.1", "Host: localhost", "Upgrade: websocket", "Connection: Upgrade",
             "Sec-WebSocket-Key: \(nonce)", "Sec-WebSocket-Version: 13", "X-Ev-Client: \(client)",
-            "X-Ev-Voice-Attempt: \(key.attempt)", "", "",
-        ].joined(separator: "\r\n").utf8)
+        ] + headers + ["", ""]
+        request = Data(fields.joined(separator: "\r\n").utf8)
     }
 
     func accepts(_ header: Data) -> Bool {
         guard let text = String(data: header, encoding: .ascii) else { return false }
         let lines = text.components(separatedBy: "\r\n")
-        guard let status = lines.first, status.split(separator: " ").prefix(2) == ["HTTP/1.1", "101"]
-        else { return false }
+        guard let parts = lines.first?.split(separator: " "), parts.count >= 2,
+              parts[0] == "HTTP/1.1" else { return false }
+        guard parts[1] == "101" else {
+            refusal.store(Int(parts[1]) ?? 0, ordering: .releasing)
+            return false
+        }
         var fields = [String: String]()
         for line in lines.dropFirst() where !line.isEmpty {
             guard let colon = line.firstIndex(of: ":") else { return false }
