@@ -8,8 +8,10 @@ import Synchronization
 /// Network.framework owns the WebSocket (masking, control frames, and
 /// message boundaries). Its URL handshake cannot name a Unix socket.
 final class RoomMedia: RoomSocket {
+    private typealias DictationEvents = AsyncThrowingStream<Data, any Error>
     private let connection: NWConnection
     private let closed = Atomic(false)
+    private let pending: (stream: DictationEvents, continuation: DictationEvents.Continuation)?
     private let reply: NWProtocolWebSocket.Opcode
 
     convenience init(http: SocketHTTP, key: RoomKey) {
@@ -29,11 +31,21 @@ final class RoomMedia: RoomSocket {
         parameters.defaultProtocolStack.applicationProtocols = [frames, upgrade]
         let socket = NWConnection(to: .unix(path: path), using: parameters)
         connection = socket
+        pending = reply == .text ? DictationEvents.makeStream(bufferingPolicy: .bufferingNewest(2)) : nil
         socket.stateUpdateHandler = { [weak socket] state in
             // A vanished daemon must not attach this room after a restart.
             if case .waiting = state {
                 socket?.cancel()
             }
+        }
+        // Network.framework can process a close before an unclaimed
+        // message. Before audio ev sends at most ready and an error.
+        // Reserve both reads. Later previews replace one another and
+        // the final or error is always last. ev waits for receipt before
+        // closing, so the reader need not keep up with every preview.
+        if let pending {
+            read(into: pending.continuation)
+            read(into: pending.continuation)
         }
         socket.start(queue: DispatchQueue(label: "ev.room.media", qos: .userInteractive))
     }
@@ -47,29 +59,65 @@ final class RoomMedia: RoomSocket {
         let context = NWConnection.ContentContext(
             identifier: "voice", metadata: [NWProtocolWebSocket.Metadata(opcode: opcode)],
         )
-        connection.send(content: packet, contentContext: context, isComplete: true, completion: .contentProcessed {
-            done($0 != nil)
-        })
+        let sent = NWConnection.SendCompletion.contentProcessed { [events = pending?.continuation] error in
+            // deliver an already queued refusal before a failed write.
+            if let error {
+                events?.finish(throwing: error)
+            }
+            done(error != nil)
+        }
+        connection.send(content: packet, contentContext: context, isComplete: true, completion: sent)
     }
 
     func receive() async throws -> Data? {
         try await withTaskCancellationHandler {
             guard !closed.load(ordering: .acquiring) else { throw CancellationError() }
-            return try await withCheckedThrowingContinuation { next in
-                connection.receiveMessage { [reply] data, context, complete, error in
-                    if let error {
-                        return next.resume(throwing: error)
-                    }
-                    let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
-                    switch (metadata as? NWProtocolWebSocket.Metadata)?.opcode {
-                    case reply where complete && data != nil: next.resume(returning: data)
-                    case .ping, .pong: next.resume(returning: nil)
-                    default: next.resume(throwing: NWError.posix(.ECONNRESET))
-                    }
+            if let pending {
+                var reader = pending.stream.makeAsyncIterator()
+                guard let message = try await reader.next(), !closed.load(ordering: .acquiring) else {
+                    throw CancellationError()
                 }
+                return message
+            }
+            return try await withCheckedThrowingContinuation { next in
+                read { next.resume(with: $0) }
             }
         } onCancel: {
             close()
+        }
+    }
+
+    /// keep reading while the main actor displays a preview.
+    private func read(into output: DictationEvents.Continuation) {
+        read { [weak self] result in
+            guard let self, !closed.load(ordering: .acquiring) else { return }
+            switch result {
+            case let .success(data):
+                if let data, case .terminated = output.yield(data) {
+                    return
+                }
+                read(into: output)
+            case let .failure(error): output.finish(throwing: error)
+            }
+        }
+    }
+
+    private func read(_ done: @Sendable @escaping (Result<Data?, any Error>) -> Void) {
+        connection.receiveMessage { [reply] data, context, complete, error in
+            let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+            let opcode = (metadata as? NWProtocolWebSocket.Metadata)?.opcode
+            // a complete dictation reply can arrive with EPIPE when
+            // Network.framework replies to a close on the same read.
+            if opcode == reply, complete, let data, reply == .text || error == nil {
+                return done(.success(data))
+            }
+            if let error {
+                return done(.failure(error))
+            }
+            switch opcode {
+            case .ping, .pong: done(.success(nil))
+            default: done(.failure(NWError.posix(.ECONNRESET)))
+            }
         }
     }
 
@@ -77,7 +125,8 @@ final class RoomMedia: RoomSocket {
         guard !closed.exchange(true, ordering: .acquiringAndReleasing) else { return }
         // Dictation has a separate finish command. Cancelling must discard
         // pending audio even when the daemon has stopped reading.
-        if reply == .text {
+        if let pending {
+            pending.continuation.finish(throwing: CancellationError())
             return connection.forceCancel()
         }
         guard case .ready = connection.state else { return connection.cancel() }
