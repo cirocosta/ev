@@ -107,6 +107,7 @@ package struct Conversation: Sendable {
     package let cards: [AsyncQuestionItem]
     package let turn: String?
     package let endedTurns: Int
+    package let settings: ModelSelection
     package let activity: String
     package let controller: String
     package let planning: Bool
@@ -145,6 +146,7 @@ struct Journal {
     private(set) var live = false
     private var closed = false
     private var transcript = Transcript()
+    private var settings = ModelSelection(choice: ModelChoice(provider: "codex", model: ""), effort: "")
     private var parser = GrowingMarkdown()
     private var reply: LiveReply?
     private var textChanged = false
@@ -254,7 +256,7 @@ struct Journal {
             voiceKeys: transcript.voiceKeys, endedRooms: transcript.endedVoiceRooms, reply: reply,
             question: transcript.pendingQuestion,
             cards: transcript.cards.waiting.compactMap { transcript.cards.card($0, in: transcript.items) },
-            turn: transcript.runningTurn, endedTurns: transcript.endedTurns,
+            turn: transcript.runningTurn, endedTurns: transcript.endedTurns, settings: settings,
             activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
             waiting: transcript.waiting, children: transcript.linked.rows, reports: reports,
             goal: transcript.goal, checklist: transcript.checklist, closed: closed,
@@ -270,6 +272,37 @@ struct Journal {
         return text
     }
 
+    private mutating func start(_ event: Event, line: Data) throws {
+        struct First: Decodable {
+            struct Session: Decodable {
+                let assistant: ChapterHeader
+                let settings: SettingsChange?
+            }
+
+            let session: Session
+        }
+        let session = try decoder.decode(First.self, from: line).session
+        guard case let .session(start) = event.payload, start.id == target.session,
+              start.incarnation == target.incarnation, session.assistant == header
+        else { throw DaemonError.invalid("The selected assistant chapter changed.") }
+        if let initial = session.settings {
+            configure(initial)
+        }
+    }
+
+    /// Settings records are patches. Empty fields keep their previous values.
+    private mutating func configure(_ change: SettingsChange) {
+        if !change.provider.isEmpty {
+            settings.choice.provider = change.provider
+        }
+        if !change.model.isEmpty {
+            settings.choice.model = change.model
+        }
+        if !change.effort.isEmpty {
+            settings.effort = change.effort
+        }
+    }
+
     private mutating func apply(_ line: Data) throws -> Bool {
         let event = try decoder.decode(Event.self, from: line)
         if event.seq > 0 {
@@ -278,14 +311,9 @@ struct Journal {
             }
             guard event.seq == cursor + 1 else { throw StreamEnd.reset }
             if cursor == 0 {
-                struct First: Decodable {
-                    struct Session: Decodable { let assistant: ChapterHeader }
-                    let session: Session
-                }
-                guard case let .session(start) = event.payload, start.id == target.session,
-                      start.incarnation == target.incarnation,
-                      try decoder.decode(First.self, from: line).session.assistant == header
-                else { throw DaemonError.invalid("The selected assistant chapter changed.") }
+                try start(event, line: line)
+            } else if case let .settings(change) = event.payload {
+                configure(change)
             } else if event.type == "session" || event.type == "live" {
                 throw DaemonError.invalid("Unexpected session record.")
             }

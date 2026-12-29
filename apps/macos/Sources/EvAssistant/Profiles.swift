@@ -148,10 +148,10 @@ struct AssistantDetails: View {
             if let page = book.page {
                 Divider()
                 LabeledContent("Chapter", value: "\(page.chapter.number)")
-                if !page.chapter.model.isEmpty {
-                    LabeledContent("Model", value: page.chapter.model)
-                }
                 if let view = page.view {
+                    if !view.settings.choice.model.isEmpty {
+                        LabeledContent("Model", value: view.settings.choice.model)
+                    }
                     LabeledContent("Turns", value: "\(view.endedTurns)")
                     if !view.controller.isEmpty {
                         if view.controller == book.daemon.client {

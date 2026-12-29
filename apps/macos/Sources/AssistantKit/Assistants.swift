@@ -74,9 +74,7 @@ package struct Chapter: Identifiable, Decodable, Sendable, Equatable {
     }
 
     package let status: String
-    package let model: String
-
-    private enum Key: String, CodingKey { case id, incarnation, assistant, status, model }
+    private enum Key: String, CodingKey { case id, incarnation, assistant, status }
 
     package init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: Key.self)
@@ -84,7 +82,6 @@ package struct Chapter: Identifiable, Decodable, Sendable, Equatable {
         incarnation = try row.decode(String.self, forKey: .incarnation)
         header = try row.decode(ChapterHeader.self, forKey: .assistant)
         status = try row.decode(String.self, forKey: .status)
-        model = try row.decodeIfPresent(String.self, forKey: .model) ?? ""
         guard LinkedStatusRequest.validID(id), LinkedStatusRequest.validID(incarnation) else {
             throw DaemonError.invalid("Invalid session identity.")
         }
