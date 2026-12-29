@@ -4,33 +4,104 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use bytes::Bytes;
+use ev_protocol::session_labels::Label;
+use serde::ser::{Serialize, SerializeMap as _, Serializer};
+
 use crate::{AuthoritativeState, Result, SessionError, Value, json, text};
 
-use super::validate_history;
+/// A fork's journal under construction: each record is encoded once, and
+/// its state is folded from the lines that are written.
+#[derive(Default)]
+pub(super) struct Branch<'a> {
+    pub(super) lines: Vec<Bytes>,
+    state: AuthoritativeState,
+    /// The distinct attachments that the records copied from the source name.
+    pub(super) references: BTreeSet<&'a str>,
+}
 
-/// Copy through the message at the inclusive, one-based source sequence.
-/// Settle open activity without transferring its authority to the fork.
-/// Return the original state at that boundary and the source prefix used
-/// to build the branch, including any copied completion.
-pub(super) fn fork_events(
+impl Branch<'_> {
+    fn push(&mut self, event: &impl Serialize) -> Result<()> {
+        let line = crate::journal::encode(event)?;
+        let text = std::str::from_utf8(&line).expect("JSON is UTF-8");
+        self.state.apply_text(text, &line)?;
+        self.lines.push(line);
+        Ok(())
+    }
+
+    /// Add a record that the source doesn't have.
+    pub(super) fn record(
+        &mut self,
+        time: &Value,
+        kind: &str,
+        key: &str,
+        payload: Value,
+    ) -> Result<()> {
+        let mut event = json!({"seq":self.lines.len()+1,"time":time,"type":kind});
+        event[key] = payload;
+        self.push(&event)
+    }
+}
+
+/// A source record under its sequence in the fork, written without a copy.
+struct Renumbered<'a>(&'a Value, usize);
+impl Serialize for Renumbered<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let fields = self.0.as_object().expect("validated record");
+        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        for (key, value) in fields {
+            if key == "seq" {
+                map.serialize_entry(key, &self.1)?;
+            } else {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// Fold the source once. Return its latest state, and the state at `seq`
+/// if the source reaches it.
+pub(super) fn fold_source(
     source: &[Value],
+    lines: &[Bytes],
+    seq: u64,
+) -> Result<(AuthoritativeState, Option<AuthoritativeState>)> {
+    let mut state = AuthoritativeState::default();
+    let mut original = None;
+    for (event, line) in source.iter().zip(lines) {
+        let prepared = state.prepare_text(event, line)?;
+        state.apply_prepared(prepared)?;
+        if state.last_seq == seq {
+            original = Some(state.clone());
+        }
+    }
+    Ok((state, original))
+}
+
+/// Copy through the message at the inclusive, one-based source sequence,
+/// where the source's state was `original`. Settle open activity without
+/// transferring its authority to the fork. Return the branch and the source
+/// prefix used to build it, including any copied completion.
+pub(super) fn fork_events<'a>(
+    source: &'a [Value],
+    original: Option<&AuthoritativeState>,
     target: &str,
     seq: u64,
-) -> Result<(Vec<Value>, AuthoritativeState, usize)> {
+    labels: Option<&[Label]>,
+) -> Result<(Branch<'a>, usize)> {
     let boundary =
         usize::try_from(seq).map_err(|_| SessionError::invalid("fork boundary too large"))?;
-    if boundary == 0
-        || boundary > source.len()
-        || source[boundary - 1]["seq"].as_u64() != Some(seq)
-        || text(&source[boundary - 1], "type") != "message"
-    {
+    let Some(original) = original.filter(|_| {
+        source[boundary - 1]["seq"].as_u64() == Some(seq)
+            && text(&source[boundary - 1], "type") == "message"
+    }) else {
         return Err(SessionError::invalid(
             "pick a recorded message of this session to fork from",
         ));
-    }
-    let original = validate_history(&source[..boundary])?;
+    };
     let source_id = text(&original.session, "id").to_owned();
-    let mut events = Vec::new();
+    let mut branch = Branch::default();
     let mut removed = std::collections::HashSet::new();
     let mut references = HashMap::new();
     for raw in &source[..boundary] {
@@ -79,17 +150,25 @@ pub(super) fn fork_events(
         {
             continue;
         }
+        let position = branch.lines.len() + 1;
+        references.insert(raw["seq"].as_u64().unwrap_or(0), position as u64);
+        add_references(&mut branch.references, raw);
+        let answers = kind == "message" && raw["message"]["async_answer"].is_object();
+        if !answers && !matches!(kind, "session" | "diagram.repair") {
+            branch.push(&Renumbered(raw, position))?;
+            continue;
+        }
         let mut event = raw.clone();
-        if kind == "message" && event["message"]["async_answer"].is_object() {
+        if answers {
             // Keep delivered history without the source's answer or queue authority.
             let message = event["message"].as_object_mut().expect("validated message");
             message.remove("input");
             message.remove("async_answer");
         }
         if kind == "session" {
-            rewrite_fork_header(&mut event, &original, &source_id, target, seq)?;
+            rewrite_fork_header(&mut event, original, &source_id, target, seq)?;
+            organize_fork(&mut event["session"], original, labels);
         }
-        references.insert(raw["seq"].as_u64().unwrap_or(0), events.len() as u64 + 1);
         if kind == "diagram.repair" {
             for field in ["message_seq", "replacement_seq"] {
                 if let Some(old) = event["diagram_repair"][field].as_u64() {
@@ -98,23 +177,19 @@ pub(super) fn fork_events(
                 }
             }
         }
-        event["seq"] = json!(events.len() + 1);
-        events.push(event);
+        event["seq"] = json!(position);
+        branch.push(&event)?;
     }
-    let consumed = finish_fork(&mut events, source, boundary)?;
-    Ok((events, original, consumed))
+    let consumed = finish_fork(&mut branch, source, boundary)?;
+    Ok((branch, consumed))
 }
-/// Borrow the distinct attachment references carried by the retained events.
-pub(super) fn branch_blob_references(events: &[Value]) -> BTreeSet<&str> {
-    let mut references = BTreeSet::new();
-    for event in events {
-        for field in ["input", "message", "codemode_result"] {
-            for attachment in event[field]["attachments"].as_array().into_iter().flatten() {
-                references.insert(text(attachment, "ref"));
-            }
+/// Borrow the attachment references that a retained event carries.
+fn add_references<'a>(references: &mut BTreeSet<&'a str>, event: &'a Value) {
+    for field in ["input", "message", "codemode_result"] {
+        for attachment in event[field]["attachments"].as_array().into_iter().flatten() {
+            references.insert(text(attachment, "ref"));
         }
     }
-    references
 }
 
 // The last reply precedes its turn.end. Keep that result only if the
@@ -141,33 +216,28 @@ fn reply_completion(source: &[Value], boundary: usize, turn: &str) -> Option<usi
     None
 }
 
-fn finish_fork(events: &mut Vec<Value>, source: &[Value], boundary: usize) -> Result<usize> {
-    let mut state = validate_history(events)?;
-    let copied = events.len();
+fn finish_fork(branch: &mut Branch<'_>, source: &[Value], boundary: usize) -> Result<usize> {
+    let copied = branch.lines.len();
     let mut consumed = boundary;
     let mut time = &source[boundary - 1]["time"];
-    for (call, parent) in state.open_nested_calls() {
-        branch_event(
-            events,
-            &mut state,
+    for (call, parent) in branch.state.open_nested_calls() {
+        branch.record(
             time,
             "codemode.result",
             "codemode_result",
             json!({"parent":parent,"call":call.id,"text":"Historical call interrupted at fork; its outcome is unknown. Source side effects are not owned by this session.","failed":true,"interrupted":true}),
         )?;
     }
-    for call in state.open_calls() {
-        branch_event(
-            events,
-            &mut state,
+    for call in branch.state.open_calls() {
+        branch.record(
             time,
             "message",
             "message",
             json!({"role":"tool","tool_call_id":call.id,"text":"Historical call interrupted at fork; its outcome is unknown. Source side effects are not owned by this session.","failed":true}),
         )?;
     }
-    if let Some(turn) = state.turn.clone() {
-        let end = if events.len() == copied
+    if let Some(turn) = branch.state.turn.clone() {
+        let end = if branch.lines.len() == copied
             && let Some(index) = reply_completion(source, boundary, &turn)
         {
             consumed = index + 1;
@@ -176,12 +246,10 @@ fn finish_fork(events: &mut Vec<Value>, source: &[Value], boundary: usize) -> Re
         } else {
             json!({"id":turn,"status":"interrupted"})
         };
-        branch_event(events, &mut state, time, "turn.end", "turn_end", end)?;
+        branch.record(time, "turn.end", "turn_end", end)?;
     }
-    for input in state.queue().to_vec() {
-        branch_event(
-            events,
-            &mut state,
+    for input in branch.state.queue().to_vec() {
+        branch.record(
             time,
             "discard",
             "discard",
@@ -278,18 +346,36 @@ fn rewrite_fork_header(
     }
     Ok(())
 }
-/// Apply a synthetic record before adding it to the branch under construction.
-pub(super) fn branch_event(
-    events: &mut Vec<Value>,
-    state: &mut AuthoritativeState,
-    time: &Value,
-    kind: &str,
-    key: &str,
-    payload: Value,
-) -> Result<()> {
-    let mut event = json!({"seq":events.len()+1,"time":time,"type":kind});
-    event[key] = payload;
-    state.apply(&event)?;
-    events.push(event);
-    Ok(())
+
+/// Give a fork's header the labels asked for, or those of the source at
+/// the selected message. a source without labels of its own keeps the
+/// project it was recorded with, which its labels derive from.
+fn organize_fork(header: &mut Value, original: &AuthoritativeState, labels: Option<&[Label]>) {
+    if let Some(labels) = labels {
+        header["labels"] = json!(labels);
+        header["fork_labels_override"] = json!(labels);
+    }
+    if let Some(id) = original.view.effective_project_id() {
+        header["project_id"] = json!(id);
+    } else if let Some(header) = header.as_object_mut() {
+        header.remove("project_id");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renumbered_record_is_written_as_its_changed_copy_would_be() {
+        let mut event = json!({
+            "message":{"facts":null,"seq":7,"text":"a \"quote\"\n\u{1f600}","usage":{"cost":0.25}},
+            "seq":7,
+            "time":"2026-12-28T00:00:00Z",
+            "type":"message",
+        });
+        let line = crate::journal::encode(&Renumbered(&event, 3)).unwrap();
+        event["seq"] = json!(3);
+        assert_eq!(line, crate::journal::encode(&event).unwrap());
+    }
 }

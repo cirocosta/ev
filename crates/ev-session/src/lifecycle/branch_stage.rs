@@ -6,8 +6,10 @@ use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 
+use bytes::Bytes;
+
 use crate::journal::AppendClass;
-use crate::{Journal, Manager, Path, PathBuf, Result, SessionError, Value, fs, new_id, valid_id};
+use crate::{Journal, Manager, Path, PathBuf, Result, SessionError, fs, new_id, valid_id};
 
 impl Manager {
     pub(crate) fn recover_lifecycle(&self) -> Result<()> {
@@ -54,15 +56,11 @@ impl Manager {
         &self,
         stage: &BranchStage,
         target: &str,
-        events: &[Value],
+        lines: Vec<Bytes>,
     ) -> Result<()> {
         let stage = &stage.0;
         let log = stage.join("log");
         // one write and one sync, as the branch publishes all at once.
-        let lines = events
-            .iter()
-            .map(crate::journal::encode)
-            .collect::<Result<Vec<_>>>()?;
         Journal::create(&log)?.append_lines(lines, AppendClass::Normal)?;
         let blobs = self.config.directory.join(format!("{target}.blobs"));
         match fs::symlink_metadata(&blobs) {
@@ -181,10 +179,8 @@ impl Drop for BranchStage {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fork_history::branch_blob_references;
     use super::super::tests::Fixture;
     use super::*;
-    use crate::json;
 
     #[test]
     fn missing_first_blob_is_reported_before_destination_setup() {
@@ -192,10 +188,10 @@ mod tests {
         let stage = fixture.root.join("stage");
         fs::create_dir(&stage).unwrap();
         fs::write(stage.join("blobs"), b"not a directory").unwrap();
-        let events = [json!({"message":{"attachments":[{"ref":"a".repeat(64)}]}})];
+        let missing = "a".repeat(64);
         let error = fixture
             .manager
-            .copy_branch_blobs(&new_id(), &stage, &branch_blob_references(&events))
+            .copy_branch_blobs(&new_id(), &stage, &BTreeSet::from([missing.as_str()]))
             .unwrap_err();
         assert_eq!(error.code, crate::ErrorCode::Invalid);
         assert!(error.message.contains("the source lost attachment"));
