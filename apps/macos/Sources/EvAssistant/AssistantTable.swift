@@ -88,6 +88,13 @@ final class AssistantScroll: NSScrollView {
         fatalError()
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            invalidateMenu()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     func update(_ next: AssistantTable) {
         let old = source
         source = next
@@ -99,8 +106,11 @@ final class AssistantScroll: NSScrollView {
         if changed {
             replace(with: next.items, filterOnly: !catalogChanged)
         }
-        let target = rows.firstIndex { $0.id == next.selected }
-        if let target {
+        select(next.selected)
+    }
+
+    private func select(_ id: AssistantID) {
+        if let target = rows.firstIndex(where: { $0.id == id }) {
             if table.selectedRow != target {
                 table.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
             }
@@ -111,6 +121,7 @@ final class AssistantScroll: NSScrollView {
 
     private func replace(with items: [AssistantItem], filterOnly: Bool) {
         guard rows != items else { return }
+        invalidateMenu()
         let anchor = anchor(in: items)
         if filterOnly {
             filter(to: items)
@@ -132,8 +143,8 @@ final class AssistantScroll: NSScrollView {
     private func anchor(in items: [AssistantItem]) -> (row: Int, offset: CGFloat)? {
         let visible = contentView.bounds
         let range = table.rows(in: visible)
-        guard range.location != NSNotFound else { return nil }
-        for row in range.location ..< NSMaxRange(range) {
+        guard rows.indices.contains(range.location) else { return nil }
+        for row in range.location ..< min(rows.count, NSMaxRange(range)) {
             guard let id = rows[row].id, let index = items.firstIndex(where: { $0.id == id }) else { continue }
             return (index, visible.minY - table.rect(ofRow: row).minY)
         }
@@ -176,8 +187,18 @@ extension AssistantScroll: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableViewSelectionDidChange(_: Notification) {
-        guard !updating, rows.indices.contains(table.selectedRow), let id = rows[table.selectedRow].id else { return }
-        source?.select(id)
+        guard !updating, let source else { return }
+        guard window != nil, !source.suspended, rows.indices.contains(table.selectedRow),
+              let id = rows[table.selectedRow].id
+        else {
+            // Ignore a late notification from the detached table. The
+            // same snapshot can be attached again without an update.
+            updating = true
+            select(source.selected)
+            updating = false
+            return
+        }
+        source.select(id)
     }
 
     func tableView(_ table: NSTableView, heightOfRow row: Int) -> CGFloat {
@@ -200,9 +221,19 @@ extension AssistantScroll: NSTableViewDataSource, NSTableViewDelegate {
 }
 
 extension AssistantScroll: NSMenuDelegate {
+    private func invalidateMenu() {
+        guard let menu = table.menu, !menu.items.isEmpty else { return }
+        menu.cancelTrackingWithoutAnimation()
+        menu.removeAllItems()
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let row = NSApp.currentEvent?.type == .keyDown ? table.selectedRow : table.clickedRow
+        guard window != nil else { return }
+        let row = switch NSApp.currentEvent?.type {
+        case .leftMouseDown, .rightMouseDown: table.clickedRow
+        default: table.selectedRow
+        }
         guard rows.indices.contains(row), let profile = rows[row].profile else { return }
         for action in [ProfileEdit.rename(profile), .instructions(profile)] {
             let item = menu.addItem(withTitle: action.title + "…", action: #selector(edit), keyEquivalent: "")
@@ -212,7 +243,7 @@ extension AssistantScroll: NSMenuDelegate {
     }
 
     @objc private func edit(_ sender: NSMenuItem) {
-        guard window != nil, let action = sender.representedObject as? ProfileEdit,
+        guard window != nil, sender.menu === table.menu, let action = sender.representedObject as? ProfileEdit,
               let profile = action.profile, rows.contains(where: { $0.profile == profile }) else { return }
         source?.edit(action)
     }
