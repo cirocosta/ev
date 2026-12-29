@@ -66,7 +66,7 @@ final class DraftText: NSTextView {
     }
 
     private var visibleCaret: (location: Int, offset: CGFloat)? {
-        guard let window, !hasMarkedText(), selectedRange().location != textStorage?.length,
+        guard let window, selectedRange().location != textStorage?.length,
               let y = caretY, visibleRect.minY ... visibleRect.maxY ~= y else { return nil }
         // The clip view scrolls in pixels. Avoid accumulating fractional
         // offsets across repeated resizes.
@@ -82,7 +82,7 @@ final class DraftText: NSTextView {
         // point. Follow that growth only while editing at the visible end.
         let follow = size.height > frame.height && abs(visibleRect.maxY - bounds.maxY) <= 0.5
         super.setFrameSize(size)
-        if follow, window != nil, !hasMarkedText(), selectedRange().location == textStorage?.length,
+        if follow, window != nil, selectedRange().location == textStorage?.length,
            let clip = enclosingScrollView?.contentView, clip.bounds.height > 0, clip.bounds.maxY < bounds.height - 0.5
         {
             scroll(NSPoint(x: 0, y: bounds.height - clip.bounds.height))
@@ -94,7 +94,7 @@ final class DraftText: NSTextView {
         let anchor = resizeAnchor ?? (frame.height > visibleRect.height ? visibleCaret : nil)
         resizeAnchor = nil
         super.layout()
-        guard let anchor, selectedRange().location == anchor.location, !hasMarkedText() else { return }
+        guard let anchor, selectedRange().location == anchor.location else { return }
         // Scrolling here changes which lines TextKit must paint. The first
         // pass can replace estimates above the caret with actual heights.
         for _ in 0 ..< 2 {

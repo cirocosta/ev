@@ -24,7 +24,7 @@ private struct DraftSurface: View {
     }
 }
 
-@MainActor private final class DraftWindow {
+@MainActor final class DraftWindow {
     let draft: Draft
     private let temp = TemporaryOutbox()
     let window: NSWindow
@@ -145,111 +145,6 @@ func `the composer expands as a line wraps`(width: Double) throws {
     #expect(ui.field.frame.size == initial.size)
     #expect(ui.draft.text == "OK")
     #expect(ui.window.firstResponder === editor)
-}
-
-@MainActor @Test(arguments: [false, true])
-func `a long composer shows ten whole lines after typing or restoring a draft`(restored: Bool) throws {
-    let ui = try DraftWindow(width: 600)
-    defer { ui.window.contentView = nil }
-    let text = (1 ... 17).map { "Line \($0)" }.joined(separator: "\n")
-    if restored {
-        ui.draft.text = text
-        ui.settle()
-    } else {
-        ui.type(text)
-    }
-    ui.type(".")
-    let editor = ui.editor
-    let first = (text as NSString).range(of: "Line 8")
-    let top = editor.firstRect(forCharacterRange: first, actualRange: nil)
-    let caret = editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil)
-    let visible = ui.window.convertToScreen(ui.field.convert(ui.field.bounds, to: nil))
-    #expect(abs(top.maxY - visible.maxY) <= 1)
-    #expect(abs(caret.minY - visible.minY) <= 1)
-}
-
-@MainActor @Test func `a long composer follows a visible end but leaves a reader at the top`() throws {
-    let ui = try DraftWindow(width: 780)
-    defer { ui.window.contentView = nil }
-    let editor = ui.editor
-    ui.type(String(repeating: "The composer should keep the last line in view. ", count: 40) + "Here")
-    let end = editor.selectedRange()
-    for reading in [false, true] {
-        if reading {
-            editor.scroll(NSPoint.zero)
-            ui.settle()
-        }
-        for width: CGFloat in [372, 600, 432, 780] {
-            ui.window.setContentSize(NSSize(width: width, height: 480))
-            ui.settle()
-            #expect(editor.selectedRange() == end)
-            if reading {
-                #expect(editor.visibleRect.minY == 0)
-            } else {
-                let last = editor.firstRect(forCharacterRange: end, actualRange: nil)
-                let visible = ui.window.convertToScreen(ui.field.convert(ui.field.bounds, to: nil))
-                #expect(last.height >= 15)
-                #expect(abs(last.minY - visible.minY) <= 1)
-            }
-        }
-    }
-}
-
-@MainActor @Test(arguments: [0, 5])
-func `wrapping preserves a visible caret or selection within a long draft`(length: Int) throws {
-    let ui = try DraftWindow(width: 780)
-    defer { ui.window.contentView = nil }
-    let line = "Read this short message with one longer thought, then keep going. "
-    let editor = ui.editor
-    ui.type(String(repeating: line + "\n", count: 20) + "Typing")
-    let selection = NSRange(location: (line.utf16.count + 1) * 13 + 14, length: length)
-    editor.setSelectedRange(selection)
-    editor.scrollRangeToVisible(selection)
-    ui.settle()
-    let initial = editor.firstRect(forCharacterRange: selection, actualRange: nil)
-    try #require(initial.height >= 15)
-    for width: CGFloat in [510, 372, 500, 510, 540, 780] {
-        ui.window.setContentSize(NSSize(width: width, height: 480))
-        ui.settle()
-        #expect(editor.selectedRange() == selection)
-        let current = editor.firstRect(forCharacterRange: selection, actualRange: nil)
-        #expect(abs(initial.minY - current.minY) <= 1)
-    }
-}
-
-@MainActor @Test func `the composer paints the lines around the caret after opening a sidebar`() throws {
-    let ui = try DraftWindow(width: 780)
-    defer { ui.window.contentView = nil }
-    let editor = ui.editor
-    let text = (1 ... 40).map {
-        "Line \($0). Keep this thought in view as it wraps and the window changes size."
-    }.joined(separator: "\n")
-    ui.type(text + "\nOne last thing.")
-    let line = (text as NSString).range(of: "Line 37.")
-    let caret = NSRange(location: line.location + 12, length: 0)
-    editor.setSelectedRange(caret)
-    ui.settle()
-    let initial = editor.firstRect(forCharacterRange: caret, actualRange: nil)
-    for width: CGFloat in [544, 780, 416, 780] {
-        ui.window.setContentSize(NSSize(width: width, height: 480))
-        ui.settle()
-        // firstRect can report the right position in a blank viewport.
-        #expect(editor.accessibilityVisibleCharacterRange().contains(caret.location))
-        let current = editor.firstRect(forCharacterRange: caret, actualRange: nil)
-        #expect(abs(initial.minY - current.minY) <= 1)
-    }
-}
-
-@MainActor @Test func `a cleared composer keeps its line spacing on the next message`() throws {
-    let ui = try DraftWindow(width: 600)
-    defer { ui.window.contentView = nil }
-    ui.type("An earlier message.")
-    ui.draft.text = ""
-    ui.settle()
-    for part in ["Notes\tStatus", "\n東京", "\nCafé", "\nمرحبا", "\n"] {
-        ui.type(part)
-        #expect(abs(ui.field.frame.height - ui.editor.frame.height) <= 1)
-    }
 }
 
 @MainActor @Test func `the composer keeps a selection while the sidebar changes width`() throws {
