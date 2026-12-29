@@ -262,6 +262,44 @@ func `a returning view with controls or a large list starts fresh`(_ text: Strin
     try checkReturned()
 }
 
+@MainActor @Test func `a new reply block keeps nearby paragraphs and every visible offset`() async throws {
+    let reader = try Reader()
+    let scroll = reader.scroll
+    let table = reader.table
+    let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = scroll
+    let lines = String(repeating: #"One short paragraph.\n\n"#, count: 48)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#
+    let turn = #"{"seq":3,"type":"turn.start","turn_start":{"id":"a"}}"#
+    try reader.append([reader.sample.start, message, turn, reader.sample.live].joined(separator: "\n"))
+
+    func show(_ row: Int) {
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: row).minY))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        window.displayIfNeeded()
+    }
+    show(10)
+    let paragraph = try #require(table.view(atColumn: 0, row: 10, makeIfNecessary: false))
+    show(14)
+    try await waitForEviction(of: paragraph)
+    try #require(!reader.following)
+    let visible = table.rows(in: scroll.contentView.bounds)
+    let rows = visible.location ..< NSMaxRange(visible)
+    let offsets = rows.map { table.rect(ofRow: $0).minY - scroll.contentView.bounds.minY }
+    let count = table.numberOfRows
+    try reader.append(#"{"type":"text","text":{"turn":"a","offset":0,"delta":"New paragraph."}}"#)
+    window.displayIfNeeded()
+    try #require(table.numberOfRows == count + 1)
+    for (row, offset) in zip(rows, offsets) {
+        #expect(abs(table.rect(ofRow: row).minY - scroll.contentView.bounds.minY - offset) <= 0.5)
+    }
+    show(10)
+    let reused = reader.cell(10) == ObjectIdentifier(paragraph)
+    #expect(reused)
+}
+
 @MainActor @Test func `leaving a window discards offscreen text views`() async throws {
     let reader = try AttachmentReader()
     defer { reader.window.contentView = nil }

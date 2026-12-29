@@ -21,6 +21,10 @@ import AssistantKit
         entries.removeAll { !band.contains($0.row) }
     }
 
+    mutating func discard(from row: Int) {
+        entries.removeAll { $0.row >= row }
+    }
+
     mutating func keep(_ cell: NSView, row: Int, in source: Timeline) {
         guard nearby.contains(row), let content = source.prose(at: row) else { return }
         if entries.count == limit {
