@@ -561,17 +561,17 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod transport_tests {
-    use super::*;
-    use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod fixture {
+    use super::{Client, Credentials, HeaderValue, Message, SinkExt, StreamExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::{
         accept_hdr_async,
         tungstenite::handshake::server::{Request, Response},
     };
     #[allow(clippy::result_large_err)] // the websocket handshake callback fixes its error type.
-    async fn socket(
+    pub async fn socket(
         listener: TcpListener,
     ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
         let (stream, _) = listener.accept().await.unwrap();
@@ -591,7 +591,7 @@ mod transport_tests {
         .await
         .unwrap()
     }
-    async fn read(
+    pub async fn read(
         socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
     ) -> serde_json::Value {
         let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
@@ -599,7 +599,7 @@ mod transport_tests {
         };
         serde_json::from_str(&text).unwrap()
     }
-    async fn send(
+    pub async fn send(
         socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
         value: serde_json::Value,
     ) {
@@ -608,7 +608,7 @@ mod transport_tests {
             .await
             .unwrap();
     }
-    fn client(address: std::net::SocketAddr) -> Client {
+    pub fn client(address: std::net::SocketAddr) -> Client {
         Client {
             credentials: Credentials {
                 token: "test-token".into(),
@@ -617,6 +617,14 @@ mod transport_tests {
             endpoint: Some(format!("ws://{address}")),
         }
     }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::{fixture::*, *};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
     #[tokio::test]
     async fn full_exchange_confirms_finals_and_never_replays_audio() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
