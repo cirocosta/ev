@@ -66,14 +66,17 @@ final class DraftText: NSTextView {
     }
 
     private var visibleCaret: (location: Int, offset: CGFloat)? {
-        guard window != nil, !hasMarkedText(), selectedRange().location != textStorage?.length,
+        guard let window, !hasMarkedText(), selectedRange().location != textStorage?.length,
               let y = caretY, visibleRect.minY ... visibleRect.maxY ~= y else { return nil }
-        return (selectedRange().location, y - visibleRect.minY)
+        // The clip view scrolls in pixels. Avoid accumulating fractional
+        // offsets across repeated resizes.
+        let scale = window.backingScaleFactor
+        return (selectedRange().location, ((y - visibleRect.minY) * scale).rounded() / scale)
     }
 
     override func setFrameSize(_ size: NSSize) {
         if size.width != frame.width {
-            resizeAnchor = visibleCaret
+            resizeAnchor = resizeAnchor ?? visibleCaret
         }
         // TextKit can grow the document after revealing the insertion
         // point. Follow that growth only while editing at the visible end.
@@ -91,9 +94,16 @@ final class DraftText: NSTextView {
         let anchor = resizeAnchor ?? (frame.height > visibleRect.height ? visibleCaret : nil)
         resizeAnchor = nil
         super.layout()
-        guard let anchor, selectedRange().location == anchor.location, !hasMarkedText(),
-              let y = caretY, abs(y - anchor.offset - visibleRect.minY) > 0.5 else { return }
-        scroll(NSPoint(x: 0, y: y - anchor.offset))
+        guard let anchor, selectedRange().location == anchor.location, !hasMarkedText() else { return }
+        // Scrolling here changes which lines TextKit must paint. The first
+        // pass can replace estimates above the caret with actual heights.
+        for _ in 0 ..< 2 {
+            guard let y = caretY, y - anchor.offset != visibleRect.minY else { return }
+            let before = visibleRect.minY
+            scroll(NSPoint(x: 0, y: y - anchor.offset))
+            guard before != visibleRect.minY else { return }
+            textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
     }
 
     override var undoManager: UndoManager? {
