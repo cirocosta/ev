@@ -12,6 +12,7 @@ actor CatalogServer: LocalTransport {
     private var advanced = false
     private var replacement: SampleChapter?
     private var revision = 1
+    private var added = false
     private var malformed = false
     private var wrongTag = false
     private(set) var received: [String?] = []
@@ -22,6 +23,10 @@ actor CatalogServer: LocalTransport {
 
     func rename() {
         revision += 1
+    }
+
+    func addAssistant() {
+        added = true
     }
 
     func advance() {
@@ -59,9 +64,18 @@ actor CatalogServer: LocalTransport {
             let server = ScriptedHTTP(on: (replacement ?? first).domain)
             return try await server.request(path, method: method, body: body, consume: consume)
         case "/v1/assistants":
-            return Data("""
-            [{"config":{"id":"\(first.worker)","name":"Notes \(revision)","instructions":"","revision":"\(revision)"}}]
-            """.utf8)
+            var rows = [
+                ["config": [
+                    "id": first.worker,
+                    "name": "Notes \(revision)",
+                    "instructions": "",
+                    "revision": "\(revision)",
+                ]],
+            ]
+            if added {
+                rows.append(["config": ["id": second.worker, "name": "Travel", "instructions": "", "revision": "1"]])
+            }
+            return try JSONSerialization.data(withJSONObject: rows)
         default: throw DaemonError.invalid("unexpected request")
         }
     }
