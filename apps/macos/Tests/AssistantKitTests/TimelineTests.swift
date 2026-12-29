@@ -295,6 +295,10 @@ func `measuring new rows preserves the wheel distance`(delta: CGFloat) throws {
     let clip = scroll.contentView
     window.displayIfNeeded()
     try #require(clip.bounds.minY > 1000)
+    // This offscreen window checks final positions only. AppKit's
+    // concurrent scroll path can show a frame between corrections.
+    #expect(!type(of: scroll).isCompatibleWithResponsiveScrolling)
+
     // Cross a group of previously unvisited rows in the middle
     // of the conversation, away from the pinned end.
     try #require(table.numberOfRows >= 1400)
