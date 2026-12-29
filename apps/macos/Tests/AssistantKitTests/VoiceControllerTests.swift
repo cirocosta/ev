@@ -529,3 +529,40 @@ func `switching apps or chapters before permission prevents a late start`(change
     voice.dismissCaptionWarning()
     #expect(voice.tail.warning == nil)
 }
+
+@Test @MainActor func `the recording limit finishes the current draft once`() async throws {
+    let sample = try PageAudio()
+    let mic = Recognition()
+    let voice = VoiceController(allow: { true }, make: { _ in mic }, recordingLimit: .zero)
+    voice.dictate(sample.context())
+    try await waitForAudio { voice.stage == .finishing }
+    voice.finishDictating()
+    #expect(mic.finished == 1)
+    let update = try #require(mic.updates.first)
+    update("last words", true, nil)
+    #expect(!voice.busy && sample.draft.text == "last words" && sample.draft.pending == nil)
+}
+
+@Test(arguments: ["cancel", "lock", "owner", "focus"])
+@MainActor func `leaving a finishing dictation discards its late final`(reason: String) async throws {
+    let sample = try PageAudio()
+    let mic = Recognition()
+    let voice = VoiceController(allow: { true }, make: { _ in mic })
+    sample.draft.text = "Keep this"
+    voice.dictate(sample.context())
+    try await waitForAudio { voice.stage == .recording }
+    let update = try #require(mic.updates.first)
+    update("preview", false, nil)
+    voice.finishDictating()
+    #expect(mic.finished == 1 && voice.stage == .finishing)
+    switch reason {
+    case "lock": voice.suspend()
+    case "owner": sample.visible = false
+    case "focus": voice.deactivate()
+    default: voice.stop()
+    }
+    update("late", true, nil)
+    #expect(!voice.busy && voice.partial.isEmpty && mic.cancelled == 1)
+    #expect(sample.draft.text == "Keep this")
+    #expect(sample.draft.pending == nil && !sample.draft.busy)
+}

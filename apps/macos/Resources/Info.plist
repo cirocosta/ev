@@ -25,9 +25,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Use the microphone to dictate a draft or speak to the selected assistant in Live Voice.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Turn dictation into an editable draft on this Mac. You choose when to send it.</string>
+    <string>ev sends microphone audio through your local ev server to Codex for dictation and Live Voice. You review dictated text before sending it.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

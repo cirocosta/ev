@@ -81,3 +81,36 @@ private func microphone() throws -> AVAudioPCMBuffer {
     sound.lost()
     #expect(interrupted.withLock { $0 } == 1)
 }
+
+@Test func `dictation stops accepting samples before the final arrives`() async throws {
+    let capture = DictationCapture(selected: nil)
+    let buffer = try microphone()
+    buffer.frameLength = 2000
+    let tap = try capture.makeTap(buffer.format)
+    tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
+    capture.stop()
+    #expect(!capture.active)
+    tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
+
+    var reader = capture.audio.makeAsyncIterator()
+    let pending = try await reader.next()
+    let first = try #require(pending)
+    #expect(first.count.isMultiple(of: 2))
+    #expect((1900 ... 2000).contains(first.count))
+    let sample = first.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 256, as: Int16.self) }
+    #expect(sample > 8000)
+    #expect(try await reader.next() == nil)
+}
+
+@Test func `a stalled dictation writer stops capture instead of dropping words`() async throws {
+    let capture = DictationCapture(selected: nil)
+    let buffer = try microphone()
+    let tap = try capture.makeTap(buffer.format)
+    for _ in 0 ..< 80 {
+        tap(buffer, AVAudioTime(hostTime: mach_absolute_time()))
+    }
+    #expect(!capture.active)
+    await #expect(throws: (any Error).self) {
+        for try await _ in capture.audio {}
+    }
+}

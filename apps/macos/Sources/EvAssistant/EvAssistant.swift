@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     let book = Notebook()
-    let voice = VoiceController()
+    lazy var voice = VoiceController(daemon: book.daemon)
     private var quitting = false
 
     func applicationDidFinishLaunching(_: Notification) {
