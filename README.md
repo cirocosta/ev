@@ -9,53 +9,75 @@ Use a session for a task you can finish and archive. Return to a
 machine's assistant for ongoing work across projects. Archiving a
 session keeps its history and discards any working copy ev made for it.
 
-<img align="right" width="260" src="docs/images/daily-totals.png"
-     alt="An iPhone session with sample payments before and after the fix.">
+## From GitHub issue to fix
 
-**Goal → Work → Review → Archive**
+Ask your [assistant](docs/assistants.md) to triage a GitHub backlog and
+pick the next issues to tackle. On your [paired iPhone](docs/ios.md#pair-a-phone),
+open an issue and choose **Plan a fix** from its **Actions** menu. This
+sets up a session with a planning prompt, the issue link and a
+[checkout of its repository](docs/workspaces.md) as the working copy.
 
-## Review a change from your phone
-
-Start a session on a [remote machine](docs/remote.md) named `build`.
-Use a project directory on that machine. Keep the session ID that
-`--detach` prints.
+To start from a terminal instead, name a saved remote and a directory
+on that machine:
 
 ```sh
 ev ask --remote build --cwd /srv/ledger --detach \
     'Fix the daily totals test. Run all tests and show the diff.'
 ```
 
-On a [paired iPhone](docs/ios.md#pair-a-phone), select that machine and
-open the session. Check the diff and test results. Ask "Show the
-totals before and after."
+Open the same sessions in [Desk](docs/desk.md) to review plans,
+steer the work, and inspect diffs. Over a private tailnet, both clients
+can reach ev on your workstation or on [remote machines](docs/remote.md),
+such as Google Cloud VMs. [Schedule a turn](docs/schedules.md) in a
+session on one of those VMs to run tests overnight.
 
-## Continue in Desk
-
-On a Mac where [Desk](docs/desk.md) lists the machine, replace `ID`
-with the session ID. Press Cmd-Shift-C in the conversation to review
-the changed files.
-
-```sh
-ev view open ID
+```mermaid
+flowchart LR
+    Phone[iPhone] --> Tailnet[Private tailnet]
+    Desk[Desk on Mac] --> Tailnet
+    Tailnet --> Local[ev on workstation]
+    Tailnet --> Cloud[ev on Google Cloud VMs]
+    Local --> GitHub[GitHub]
+    Cloud --> GitHub
 ```
 
-## Save work before archiving
+Return to your assistant for a summary of what shipped and what's
+still open. Push commits or copy out files you need, then archive the
+finished sessions yourself: archiving deletes ev's working copies.
 
-`ev close --remote build ID` archives the conversation. The directory
-above stays in place. If you used `--input` or asked Desk to copy a
-repository, **archiving deletes the [working copy](docs/workspaces.md)**.
-Push your commits or copy out the files you need first.
+## Inside an ev machine
 
-## Check an assistant's work
+The `ev serve` daemon runs sessions on the selected machine. It keeps
+session history on disk and runs tools in the session workspace. The
+configured model provider performs inference; it doesn't own the
+workspace or the session journal.
 
-Each machine has an [assistant](docs/assistants.md) you can return
-to across projects. After it finishes a turn, read the answer or
-inspect the tools it ran.
-
-```sh
-ev show --remote build --answer assistant
-ev show --remote build --transcript --last 1 assistant
+```mermaid
+flowchart LR
+    Client[Desk, iPhone, or CLI]
+    Model[Model provider]
+    subgraph Host[Machine running ev]
+        Server[ev serve]
+        Runtime[Session runtime]
+        Journal[Session journals]
+        Tools[Tool runner]
+        Workspace[Project workspace]
+        Server <--> Runtime
+        Runtime --> Journal
+        Runtime <--> Tools
+        Tools <--> Workspace
+    end
+    Client <--> Server
+    Runtime <--> Model
 ```
+
+A turn can call the model more than once. For example, the model can
+ask ev to run tests before it writes an answer. With the Claude adapter,
+Claude Code runs the tool loop; ev mediates its permissions and records
+the results.
+
+See [Architecture](docs/architecture.md#trace-one-question) for the
+input receipt, journal replay, and live event stream.
 
 ## Build locally
 
@@ -69,12 +91,10 @@ Run these commands at the repository root.
 ```sh
 cargo build --locked -p ev-cli --bin ev
 ./target/debug/ev version
-./target/debug/ev lisp run -e '(map x [1 2 3] (* x x))'
 ```
 
-The last command prints `[1,4,9]`. It runs locally without a model
-or server. Use a [separate test server](docs/quickstart.md) for a first
-session. A different build can replace an idle server.
+[Run your first session](docs/quickstart.md) on a separate test server
+so the development build doesn't replace your usual server.
 
 [Documentation](docs/README.md) | [Architecture](docs/architecture.md) |
 [Contributing](CONTRIBUTING.md)
