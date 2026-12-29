@@ -139,39 +139,56 @@ struct AssistantDetails: View {
                 }
             }
             if let profile = book.profile {
-                Text(profile.id).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
                 if let project = profile.project {
                     Label(project, systemImage: "folder").textSelection(.enabled).lineLimit(3)
                 }
                 Button("Edit Instructions…") { editor = .instructions(profile) }
             }
-            if let page = book.page {
+            if let page = book.page, let view = page.view {
                 Divider()
-                LabeledContent("Chapter", value: "\(page.chapter.number)")
-                if let view = page.view {
-                    if !view.settings.choice.model.isEmpty {
-                        LabeledContent("Model", value: view.settings.choice.model)
-                    }
-                    LabeledContent("Turns", value: "\(view.endedTurns)")
-                    if !view.controller.isEmpty {
-                        if view.controller == book.daemon.client {
-                            Button("Release Control") {
-                                dismiss()
-                                Task {
-                                    do {
-                                        try await book.daemon.release(page.target)
-                                    } catch {
-                                        if page === book.page {
-                                            book.notice = error.localizedDescription
-                                        }
+                ModelPicker(book: book, page: page, settings: view.settings)
+                    .id(page.id)
+                if !view.controller.isEmpty {
+                    if view.controller == book.daemon.client {
+                        Button("Release Control") {
+                            dismiss()
+                            Task {
+                                do {
+                                    try await book.daemon.release(page.target)
+                                } catch {
+                                    if page === book.page {
+                                        book.notice = error.localizedDescription
                                     }
                                 }
                             }
-                        } else {
-                            Text("Another client has control.").foregroundStyle(.secondary)
                         }
+                    } else {
+                        Text("Another client has control.").foregroundStyle(.secondary)
                     }
                 }
+            }
+            if book.page != nil || book.profile != nil {
+                Divider()
+                HStack {
+                    if let page = book.page {
+                        Text("Chapter \(page.chapter.number)")
+                        if let turns = page.view?.endedTurns {
+                            Text("·")
+                            Text(turns == 1 ? "1 turn" : "\(turns) turns")
+                        }
+                    }
+                    Spacer()
+                    if let profile = book.profile {
+                        Button("Copy Assistant ID", systemImage: "doc.on.doc") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(profile.id, forType: .string)
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).help("Copy Assistant ID")
+                    }
+                }
+                .font(.callout).foregroundStyle(.secondary)
+            }
+            if let page = book.page {
                 if page.chapter.previous != nil {
                     Button("Show Earlier Messages") { dismiss(); Task { await book.previous() } }
                 }
