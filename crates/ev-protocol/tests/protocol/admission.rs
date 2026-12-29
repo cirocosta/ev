@@ -131,6 +131,40 @@ fn remote_reservation_proof_requires_a_pending_root_and_ends_at_dispatch() {
 }
 
 #[test]
+fn a_prompt_needs_a_known_scope_and_its_own_turn() {
+    let reject = |state: &mut State, payload: Value| {
+        let before = state.clone();
+        assert!(
+            state
+                .apply(&event(state.last_seq + 1, "prompt", payload))
+                .is_err()
+        );
+        assert_eq!(*state, before);
+    };
+    let mut state = State::default();
+    apply(&mut state, "session", json!({"id":"s","cwd":"/tmp"}));
+    let prompt = |turn: &str, scope: &str| json!({"turn":turn,"scope":scope,"instructions":"x"});
+    let scopes = [
+        "system",
+        "append",
+        "diagram",
+        "claude-system",
+        "compaction-summary",
+    ];
+    for scope in scopes {
+        reject(&mut state, prompt("turn", scope));
+    }
+    apply(&mut state, "turn.start", json!({"id":"turn"}));
+    for scope in scopes {
+        apply(&mut state, "prompt", prompt("turn", scope));
+        reject(&mut state, prompt("other", scope));
+    }
+    for scope in ["", "compaction", "nope"] {
+        reject(&mut state, prompt("turn", scope));
+    }
+}
+
+#[test]
 fn borrowed_admission_matches_fold_and_never_changes_rejected_state() {
     let cases = vec![
         ("session", json!({"id":"new","cwd":"/tmp"})),
