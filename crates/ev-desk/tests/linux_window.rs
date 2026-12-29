@@ -97,6 +97,19 @@ mod linux {
             }
         }
 
+        /// Collects every frame. True if the newest has to be drawn again.
+        fn collect(&self) -> bool {
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                let again = self.preview.reap().unwrap();
+                if self.preview.uncollected() == 0 {
+                    return again;
+                }
+                assert!(Instant::now() < end, "a frame is not finished");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// The pixels in the window, without the padding byte.
         fn shown(&self) -> Vec<[u8; 3]> {
             let size = self.client.get_geometry(self.native).unwrap();
@@ -176,19 +189,28 @@ mod linux {
         rig.settle(None);
         assert_eq!(rig.preview.serial(), repaired);
 
-        // hide while both packets are in flight, so the newest is discarded.
-        assert!(rig.preview.submit());
-        assert!(rig.preview.submit());
-        assert!(!rig.preview.can_build());
-        rig.preview.handle(&SdlEvent::Hide).unwrap();
-        let end = Instant::now() + Duration::from_secs(5);
-        while !rig.preview.reap().unwrap() {
-            assert!(Instant::now() < end, "the discarded frame asks for another");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        rig.settle(None);
+        // hide with two frames in flight, so the newest is discarded. it may be
+        // drawn before the window hides, so try again until one is not.
+        let discarded = (0..50).any(|_| {
+            assert!(rig.preview.submit());
+            assert!(rig.preview.submit());
+            assert_eq!(rig.preview.uncollected(), 2);
+            rig.preview.handle(&SdlEvent::Hide).unwrap();
+            let again = rig.collect();
+            if !again {
+                rig.preview.handle(&SdlEvent::Reveal).unwrap();
+                rig.settle(None);
+            }
+            again
+        });
+        assert!(discarded, "the discarded frame asks for another");
         let hidden = rig.preview.serial();
-        assert_eq!(hidden, repaired + 2, "nothing is drawn while hidden");
+        rig.settle(None);
+        assert_eq!(
+            rig.preview.serial(),
+            hidden,
+            "nothing is drawn while hidden"
+        );
         rig.preview.handle(&SdlEvent::Reveal).unwrap();
         rig.settle(None);
         assert!(rig.preview.serial() > hidden);
