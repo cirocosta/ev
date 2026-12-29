@@ -1972,6 +1972,110 @@ fn an_empty_response_after_an_answered_question_ends_the_turn() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A fork copies what happened, not what is still allowed: at a message
+/// recorded while a question waits, a call is open and an input is queued,
+/// only the source can answer, finish and run them.
+#[test]
+fn a_fork_of_waiting_work_can_only_read_it() {
+    use save_attachment::{attached_input, call};
+    let script = Script::new(vec![
+        Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: "question-call".into(),
+                name: "ask".into(),
+                arguments: json!({"questions":[{"question":"Delete it?","options":[{"title":"yes"},{"title":"no"}]}]}),
+            }],
+            ..Default::default()
+        },
+        Message {
+            role: "assistant".into(),
+            text: "kept".into(),
+            ..Default::default()
+        },
+        Message {
+            role: "assistant".into(),
+            text: "queued work ran".into(),
+            ..Default::default()
+        },
+    ]);
+    let (root, manager, session) = fixture(&script);
+    let id = session.id();
+    session.claim("owner").unwrap();
+    session.submit("owner", input("ask me")).unwrap();
+    wait(|| session.info()["status"] == "question");
+    let question = session.info()["question"].clone();
+    let answer = json!({"question":question["id"],"answers":[{"options":[1]}]});
+    // one image waits in the queue, the other was only uploaded.
+    let gif = |byte| {
+        let mut gif = save_attachment::GIF.to_vec();
+        gif[16] = byte;
+        gif
+    };
+    let (mut queued, waiting) = attached_input(&session, &gif(0x80));
+    let (_, uploaded) = attached_input(&session, &gif(0x81));
+    queued.mode = "queue".into();
+    session.submit("owner", queued.clone()).unwrap();
+    session
+        .record(json!({"role":"user","text":"fork here"}))
+        .unwrap();
+    let source = session.events();
+    let boundary = session.last_seq();
+
+    // another incarnation of the source is refused, and leaves nothing.
+    let target = new_id();
+    let stale = manager.fork_with_labels(&id, &target, boundary, Some(&new_id()), None);
+    assert_eq!(stale.err().unwrap().code, ErrorCode::Conflict);
+    assert!(!manager.path(&target).exists());
+    assert_eq!(session.events(), source);
+
+    let fork = manager.fork(&id, &target, boundary).unwrap();
+    {
+        let owner = lock(&fork.inner);
+        assert_eq!(owner.controller, "");
+        assert!(owner.state.turn.is_none());
+        assert!(owner.state.question.is_none());
+        assert_eq!(owner.state.open_calls().len(), 0);
+        assert_eq!(owner.state.queue(), []);
+    }
+    assert_eq!(fork.info()["status"], "idle");
+    let copied = fork.events();
+    let result = copied
+        .iter()
+        .find(|event| event["message"]["tool_call_id"] == "question-call")
+        .unwrap();
+    assert_eq!(result["message"]["failed"], true);
+    let refused = fork.answer_raw("owner", answer.clone(), false).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    let cancel = AtomicBool::new(false);
+    let saved = fork.toolset().execute(&call(&waiting, "waiting"), &cancel);
+    assert!(
+        saved.failed && saved.text.contains("delivered human input"),
+        "{}",
+        saved.text
+    );
+    assert_eq!(fork.blob(&uploaded).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(fork.events(), copied, "nothing ran in the fork");
+    assert_eq!(lock(&script.requests).len(), 1);
+
+    // the source has only the fork's receipt more, and goes on as before.
+    let after = session.events();
+    assert_eq!(after[..source.len()], source);
+    assert_eq!(after.len(), source.len() + 1);
+    assert_eq!(after[source.len()]["type"], ev_protocol::TYPE_FORK_CREATED);
+    assert_eq!(session.info()["question"], question);
+    session.answer_raw("owner", answer, false).unwrap();
+    wait(|| {
+        let events = session.events();
+        let end = input_turn_end(&events, &queued.id);
+        end.is_some_and(|end| end["turn_end"]["status"] == "done")
+    });
+    assert_eq!(lock(&script.requests).len(), 3);
+    assert_eq!(fork.events(), copied);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn an_empty_response_after_an_ask_with_no_reply_is_retried() {
     let empty = || Message {
