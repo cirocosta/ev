@@ -57,21 +57,21 @@ final class DraftText: NSTextView {
         guard let manager = textLayoutManager,
               let start = manager.textSelections.first?.textRanges.first?.location else { return nil }
         let caret = NSTextRange(location: start)
+        // The clip view scrolls in pixels. Align both readings so a half
+        // pixel never turns into a full pixel on the next resize.
+        let scale = window?.backingScaleFactor ?? 1
         var y: CGFloat?
         manager.enumerateTextSegments(in: caret, type: .selection, options: .rangeNotRequired) { _, rect, _, _ in
-            y = rect.midY
+            y = (rect.midY * scale).rounded() / scale
             return false
         }
         return y
     }
 
     private var visibleCaret: (location: Int, offset: CGFloat)? {
-        guard let window, selectedRange().location != textStorage?.length,
+        guard window != nil, selectedRange().location != textStorage?.length,
               let y = caretY, visibleRect.minY ... visibleRect.maxY ~= y else { return nil }
-        // The clip view scrolls in pixels. Avoid accumulating fractional
-        // offsets across repeated resizes.
-        let scale = window.backingScaleFactor
-        return (selectedRange().location, ((y - visibleRect.minY) * scale).rounded() / scale)
+        return (selectedRange().location, y - visibleRect.minY)
     }
 
     override func setFrameSize(_ size: NSSize) {
@@ -95,10 +95,10 @@ final class DraftText: NSTextView {
         resizeAnchor = nil
         super.layout()
         guard let anchor, selectedRange().location == anchor.location else { return }
-        // The first pass can revise estimated heights above the caret.
-        // Let NSTextView resize its drawing area after a scroll. Updating
-        // only the TextKit viewport leaves the new lines clipped.
-        for _ in 0 ..< 2 {
+        // Revealing short lines between long paragraphs can revise
+        // heights above the caret twice. Bound the corrections and let
+        // NSTextView resize its drawing area after each scroll.
+        for _ in 0 ..< 3 {
             guard let y = caretY, y - anchor.offset != visibleRect.minY else { return }
             let before = visibleRect.minY
             scroll(NSPoint(x: 0, y: y - anchor.offset))
