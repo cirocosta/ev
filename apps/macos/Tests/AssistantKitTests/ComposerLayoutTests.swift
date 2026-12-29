@@ -2,6 +2,26 @@ import AppKit
 @testable import AssistantKit
 import Testing
 
+/// TextKit can report the correct visible range while the text view
+/// clips every glyph. Sample the transparent editor away from its edges.
+@MainActor private func drawsLines(in field: NSView) throws -> Bool {
+    let rect = field.bounds.insetBy(dx: 24, dy: 8)
+    let image = try #require(field.bitmapImageRepForCachingDisplay(in: rect))
+    field.cacheDisplay(in: rect, to: image)
+    func ink(in band: Range<Int>) -> Bool {
+        for y in stride(from: band.lowerBound, to: band.upperBound, by: 6) {
+            for x in stride(from: 0, to: image.pixelsWide, by: 6) {
+                if let color = image.colorAt(x: x, y: y), color.alphaComponent > 0.5 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    let third = image.pixelsHigh / 3
+    return ink(in: 0 ..< third) && ink(in: 2 * third ..< image.pixelsHigh)
+}
+
 @MainActor @Test(arguments: [false, true])
 func `a long composer shows ten whole lines after typing or restoring a draft`(restored: Bool) throws {
     let ui = try DraftWindow(width: 600)
@@ -45,6 +65,7 @@ func `a long composer shows ten whole lines after typing or restoring a draft`(r
                 let visible = ui.window.convertToScreen(ui.field.convert(ui.field.bounds, to: nil))
                 #expect(last.height >= 15)
                 #expect(abs(last.minY - visible.minY) <= 1)
+                #expect(try drawsLines(in: ui.field))
             }
         }
     }
@@ -92,6 +113,7 @@ func `wrapping preserves a visible caret or selection within a long draft`(lengt
         #expect(editor.accessibilityVisibleCharacterRange().contains(caret.location))
         let current = editor.firstRect(forCharacterRange: caret, actualRange: nil)
         #expect(abs(initial.minY - current.minY) <= 1)
+        #expect(try drawsLines(in: ui.field))
     }
 }
 
