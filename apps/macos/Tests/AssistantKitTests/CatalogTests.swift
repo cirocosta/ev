@@ -4,7 +4,7 @@ import Testing
 
 /// The session list has a validator. The host and profiles can change
 /// independently, even when the session rows are byte-for-byte identical.
-private actor CatalogServer: LocalTransport {
+actor CatalogServer: LocalTransport {
     let socket = "unused"
     let client = "test"
     let first = SampleChapter()

@@ -2,11 +2,41 @@ import AssistantKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// AppKit can still put a transparent outline in the key loop.
+/// Detach the native sidebar on close and reuse it on reopen.
+struct AssistantSidebar: NSViewRepresentable {
+    let list: AssistantList
+    let visible: Bool
+
+    func makeCoordinator() -> NSHostingView<AssistantList> {
+        let host = NSHostingView(rootView: list)
+        host.sizingOptions = []
+        host.autoresizingMask = [.width, .height]
+        return host
+    }
+
+    func makeNSView(context _: Context) -> NSView {
+        NSView()
+    }
+
+    func updateNSView(_ box: NSView, context: Context) {
+        let host = context.coordinator
+        guard visible else {
+            host.removeFromSuperview()
+            return
+        }
+        host.rootView = list
+        if host.superview == nil {
+            host.frame = box.bounds
+            box.addSubview(host)
+        }
+    }
+}
+
 struct AssistantList: View {
     let book: Notebook
     @Binding var editor: ProfileEdit?
-    let visible: Bool
-    @State private var filter = ""
+    @Binding var filter: String
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,11 +92,6 @@ struct AssistantList: View {
                 .disabled(book.loading || book.suspended)
             }.buttonStyle(.plain).padding(16)
         }
-        .onChange(of: visible) { _, showing in
-            if !showing {
-                filter = ""
-            }
-        }
     }
 
     /// Filtering the list must not hide a name collision.
@@ -100,8 +125,7 @@ private struct AssistantSearch: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ field: NSSearchField, context: Context) {
-        field.isEnabled = context.environment.isEnabled
+    func updateNSView(_ field: NSSearchField, context _: Context) {
         if field.stringValue != text {
             field.stringValue = text
         }
