@@ -233,6 +233,23 @@ impl Session {
         Ok(owner.state.view.subagent_budget.clone())
     }
 
+    pub(crate) fn held_subagents(&self) -> Result<Vec<SubagentReservation>> {
+        let owner = lock(&self.inner);
+        check_owner(&owner)?;
+        let reservations = owner.state.view.subagent_budget.reservations.values();
+        Ok(reservations
+            .filter(|slot| slot.holds_slot())
+            .cloned()
+            .collect())
+    }
+
+    pub(crate) fn subagent_reservation(&self, child: &str) -> Result<Option<SubagentReservation>> {
+        let owner = lock(&self.inner);
+        check_owner(&owner)?;
+        let reservations = &owner.state.view.subagent_budget.reservations;
+        Ok(reservations.get(child).cloned())
+    }
+
     /// Exact direct lookup only; this neither verifies ancestry nor grants peer
     /// access. The requested child route is relative to this parent server.
     /// Complete in-memory journal lines are read here, never another owner/I/O.

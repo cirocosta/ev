@@ -344,18 +344,15 @@ impl<'a> Coordinator<'a> {
             Some(_) => Err(SessionError::invalid("unrecognized delegated task outcome")),
         }
     }
-    fn reconcile(&self) -> Result<TreeBudgetStatus> {
+    /// Release the slots of finished tasks; the notes say which stay held
+    /// because their task could not be read.
+    fn reconcile(&self) -> Result<Vec<String>> {
         self.check()?;
         self.session
             .import_historical_direct_subagents(self.cancel, self.deadline)?;
         let root = self.own_address();
-        let snapshot = self.session.subagent_budget_snapshot()?;
         let mut notes = Vec::new();
-        for slot in snapshot
-            .reservations
-            .values()
-            .filter(|slot| slot.holds_slot())
-        {
+        for slot in &self.session.held_subagents()? {
             if self.check().is_err() {
                 notes.push("reconciliation deadline exceeded; remaining capacity retained".into());
                 break;
@@ -391,18 +388,19 @@ impl<'a> Coordinator<'a> {
                 ));
             }
         }
+        Ok(notes)
+    }
+    fn status(&self) -> Result<TreeBudgetStatus> {
+        let notes = self.reconcile()?;
         let snapshot = self.session.subagent_budget_snapshot()?;
-        let mut members = vec![root.clone()];
+        let mut members = Members::new(self.own_address());
         for slot in snapshot
             .reservations
             .values()
             .filter(|slot| !slot.is_refused())
         {
             for address in [&slot.parent, &slot.child] {
-                let address = self.normalize(address.clone())?;
-                if !members.contains(&address) {
-                    members.push(address);
-                }
+                members.add(self.normalize(address.clone())?);
             }
         }
         let active = snapshot.active();
@@ -412,11 +410,11 @@ impl<'a> Coordinator<'a> {
             slot.child = self.normalize(slot.child.clone())?;
         }
         Ok(TreeBudgetStatus {
-            root,
+            root: self.own_address(),
             limit: snapshot.limit,
             active,
             reservations,
-            members,
+            members: members.list,
             available: notes.is_empty(),
             notes,
         })
@@ -627,17 +625,14 @@ impl Session {
                 // historical imports retain raw direct routes for strict replay.
                 // compare normalized identities, then retry the exact stored ledger key.
                 let mut stored = request.clone();
-                if let Some(previous) = self
-                    .subagent_budget_snapshot()?
-                    .reservations
-                    .get(&request.child.session)
+                if let Some(previous) = self.subagent_reservation(&request.child.session)?
                     && coordinator.normalize(previous.parent.clone())? == request.parent
                     && coordinator.normalize(previous.child.clone())? == request.child
                     && previous.call == request.call
                     && previous.max_active_subagents == request.max_active_subagents
                 {
-                    stored.parent.clone_from(&previous.parent);
-                    stored.child.clone_from(&previous.child);
+                    stored.parent = previous.parent;
+                    stored.child = previous.child;
                 }
                 let result = match self.settled_subagent(&stored)? {
                     crate::root_ledger::AdmissionProbe::Reservation(reservation) => {
@@ -674,7 +669,7 @@ impl Session {
             }
             Request::Status { member } => {
                 coordinator.require_root(&coordinator.normalize(member)?)?;
-                Ok(Response::Status(coordinator.reconcile()?))
+                Ok(Response::Status(coordinator.status()?))
             }
         }
     }
@@ -848,6 +843,26 @@ impl Session {
     }
 }
 
+/// The sessions of a tree, each once, in the order they were found.
+struct Members {
+    list: Vec<PeerAddress>,
+    seen: HashSet<PeerAddress>,
+}
+impl Members {
+    fn new(root: PeerAddress) -> Self {
+        Self {
+            seen: HashSet::from([root.clone()]),
+            list: vec![root],
+        }
+    }
+    fn add(&mut self, address: PeerAddress) {
+        if !self.seen.contains(&address) {
+            self.seen.insert(address.clone());
+            self.list.push(address);
+        }
+    }
+}
+
 fn retained_members(state: &ev_protocol::State, machine: &str) -> Result<TreeMembership> {
     if !ev_protocol::peer::valid_session(&state.session.id)
         || state.session.parent.is_some()
@@ -861,7 +876,7 @@ fn retained_members(state: &ev_protocol::State, machine: &str) -> Result<TreeMem
         session: state.session.id.clone(),
         machine: String::new(),
     };
-    let mut members = vec![root.clone()];
+    let mut members = Members::new(root.clone());
     let mut candidates: Vec<_> = state
         .subagent_budget
         .reservations
@@ -886,11 +901,12 @@ fn retained_members(state: &ev_protocol::State, machine: &str) -> Result<TreeMem
             return Err(SessionError::invalid("invalid retained member identity"));
         }
         address.machine = normalize_machine(&address.machine, machine);
-        if !members.contains(&address) {
-            members.push(address);
-        }
+        members.add(address);
     }
-    Ok(TreeMembership { root, members })
+    Ok(TreeMembership {
+        root,
+        members: members.list,
+    })
 }
 
 fn accepted_delegated_task(
