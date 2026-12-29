@@ -241,7 +241,12 @@ impl Firehose {
 }
 
 fn status(rng: &mut Rng) -> SessionStatus {
-    match rng.below(100) {
+    status_of(rng.below(100))
+}
+
+/// The status for a roll of a hundred.
+fn status_of(roll: usize) -> SessionStatus {
+    match roll {
         0..=49 => SessionStatus::Idle,
         50..=84 => SessionStatus::Running,
         85..=96 => SessionStatus::Question,
@@ -537,4 +542,19 @@ fn journal_frame() -> Event {
         "type": "live", "live": {"status": {"activity": ""}, "controller": "", "text": ""}}),
     )
     .unwrap_or_else(|e| panic!("firehose live frame: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_in_a_hundred_summary_changes_close_a_session() {
+        // cases that keep a session open for their whole run rely on it.
+        let count = |status| (0..100).filter(|&roll| status_of(roll) == status).count();
+        assert_eq!(count(SessionStatus::Idle), 50);
+        assert_eq!(count(SessionStatus::Running), 35);
+        assert_eq!(count(SessionStatus::Question), 12);
+        assert_eq!(count(SessionStatus::Closed), 3);
+    }
 }

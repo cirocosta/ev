@@ -179,6 +179,38 @@ fn refresh_preserves_identity_and_removal_disarms_enter() {
 }
 
 #[test]
+fn closing_the_selected_suggestion_disarms_enter_until_another_row_is_chosen() {
+    let mut rows: Vec<_> = (0..3)
+        .map(|i| summary(i, &format!("session {i}")))
+        .collect();
+    let mut palette = Palette::new(Vec::new(), Scope::All);
+    let show = |palette: &mut Palette, rows: &[Arc<Summary>], generation| {
+        palette.sync_sessions(&directory(&rows.iter().cloned().collect(), generation));
+    };
+    show(&mut palette, &rows, 1);
+    assert_eq!(palette.selected_target(), Some(Target::Session(key(0))));
+
+    // an empty query suggests no closed session.
+    Arc::make_mut(&mut rows[0]).status = SessionStatus::Closed;
+    show(&mut palette, &rows, 2);
+    assert_eq!(labels(&palette), ["session 1", "session 2"]);
+    assert_eq!(palette.selected(), None);
+    assert!(palette.disarmed());
+    assert_eq!(palette.enter(), None);
+
+    // later changes do not select a row by themselves.
+    Arc::make_mut(&mut rows[2]).title = "renamed".into();
+    show(&mut palette, &rows, 3);
+    assert_eq!(palette.selected(), None);
+    assert!(palette.disarmed());
+
+    palette.move_by(1);
+    assert_eq!(palette.selected(), Some(0));
+    assert!(!palette.disarmed());
+    assert_eq!(palette.enter(), Some(Target::Session(key(1))));
+}
+
+#[test]
 fn first_file_arrival_selects_a_match_but_never_rearms_a_removed_target() {
     let mut palette = Palette::new(Vec::new(), Scope::Files);
     palette.filter("main");
