@@ -197,7 +197,8 @@ const READ_POLL: Duration = Duration::from_micros(40_050);
 fn hung_up() -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let stdin = io::stdin();
-    let mut fds = [PollFd::new(&stdin, PollFlags::empty())];
+    // Darwin only reports terminal hangup when a readiness event was requested.
+    let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
     poll(&mut fds, Some(&Timespec::default())).is_ok() && fds[0].revents().contains(PollFlags::HUP)
 }
 
