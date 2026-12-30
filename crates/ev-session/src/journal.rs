@@ -5,7 +5,7 @@ use bytes::Bytes;
 use ev_protocol::authority::Any;
 use serde_json::Value;
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions, TryLockError},
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::MetadataExt as _,
     path::Path,
@@ -117,6 +117,7 @@ impl Storage for File {
 thread_local! {
     /// Syncs of written journal records on this thread.
     pub(crate) static RECORD_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_CREATE_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The storage of a detached journal: every operation fails.
@@ -237,6 +238,20 @@ impl Journal {
         options.read(true).write(true).append(true).create_new(true);
         private_options(&mut options);
         let file = options.open(path)?;
+        let locked = lock_writer(&file);
+        let journal = Self::from_parts(Box::new(file), 0, Vec::new(), Vec::new());
+        if let Err(error) = locked {
+            // a competing writer owns the journal now.
+            if error.code == ErrorCode::Conflict {
+                return Err(error);
+            }
+            return Err(journal.abort_create(path, error));
+        }
+        Self::sync_parent(path).map_err(|error| journal.abort_create(path, error))?;
+        Ok(journal)
+    }
+
+    fn sync_parent(path: &Path) -> Result<()> {
         // a bare file name has an empty parent: the current directory.
         if let Some(parent) = path.parent() {
             let parent = if parent.as_os_str().is_empty() {
@@ -246,10 +261,51 @@ impl Journal {
             };
             #[cfg(feature = "perf")]
             crate::perf::counters::other_sync();
+            #[cfg(test)]
+            if FAIL_CREATE_SYNC.take() {
+                return Err(std::io::Error::from_raw_os_error(libc::EIO).into());
+            }
             sync(&File::open(parent)?)?;
         }
-        lock_writer(&file)?;
-        Ok(Self::from_parts(Box::new(file), 0, Vec::new(), Vec::new()))
+        Ok(())
+    }
+
+    /// The caller still reserves the ID and holds the original descriptor.
+    pub(crate) fn abort_create(&self, path: &Path, mut error: SessionError) -> SessionError {
+        let removed = self
+            .metadata()
+            .ok_or_else(|| std::io::Error::other("cannot identify the new journal"))
+            .and_then(|owned| remove_same(path, &owned));
+        if let Err(cleanup) = removed {
+            use std::fmt::Write as _;
+            let _ = write!(
+                error.message,
+                " (could not remove {}: {cleanup})",
+                path.display()
+            );
+        }
+        error
+    }
+
+    /// Recheck an empty startup candidate under the same lock as a live writer.
+    pub(crate) fn recover_empty(path: &Path, seen: &Metadata) -> Result<()> {
+        let file = match open_passive(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+            Ok(()) => {}
+        }
+        let removed = file.metadata().and_then(|current| {
+            if current.len() == 0 && (current.dev(), current.ino()) == (seen.dev(), seen.ino()) {
+                remove_same(path, &current)?;
+            }
+            Ok(())
+        });
+        let _ = file.unlock();
+        Ok(removed?)
     }
     #[cfg(test)]
     pub(crate) fn snapshot(path: &Path) -> Result<Vec<Value>> {
@@ -833,12 +889,21 @@ pub(super) fn check_bounded(mut file: &File, metadata: &std::fs::Metadata) -> Re
 
 /// Take `file`'s exclusive lock, held by the journal's one writer.
 fn lock_writer(file: &File) -> Result<()> {
-    file.try_lock().map_err(|e| {
-        SessionError::new(
-            ErrorCode::Conflict,
-            format!("session journal already has a writer: {e}"),
-        )
+    file.try_lock().map_err(|e| match e {
+        TryLockError::WouldBlock => SessionError::conflict("session journal already has a writer"),
+        TryLockError::Error(error) => error.into(),
     })
+}
+
+fn remove_same(path: &Path, owned: &Metadata) -> std::io::Result<()> {
+    let current = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    if (current.dev(), current.ino()) != (owned.dev(), owned.ino()) {
+        return Err(std::io::Error::other("journal was replaced"));
+    }
+    fs::remove_file(path)
 }
 
 fn private_options(options: &mut OpenOptions) {

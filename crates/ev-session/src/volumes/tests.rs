@@ -1470,6 +1470,45 @@ fn missing_cwd_disjoint_requires_unambiguous_ancestry() {
 }
 
 #[test]
+fn a_failed_create_never_unlinks_a_preexisting_or_replacement_journal() {
+    let fixture = Fixture::new();
+    let path = fixture.manager.path(&new_id());
+    let writer = crate::Journal::create(&path).unwrap();
+    let saved = fixture.root.join("original");
+    fs::rename(&path, &saved).unwrap();
+    fs::write(&path, "existing").unwrap();
+    assert!(crate::Journal::create(&path).is_err());
+    let cause = crate::SessionError::invalid("first record refused");
+    let error = writer.abort_create(&path, cause.clone());
+    assert_eq!(error.code, cause.code);
+    assert!(error.message.starts_with(&cause.message));
+    assert!(error.message.contains("journal was replaced"));
+    assert_eq!(fs::read(&path).unwrap(), b"existing");
+
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&saved, &path).unwrap();
+    assert!(
+        writer
+            .abort_create(&path, cause)
+            .message
+            .contains("journal was replaced")
+    );
+    assert!(path.is_symlink());
+}
+
+#[test]
+fn startup_leaves_an_active_empty_journal_alone() {
+    let fixture = Fixture::new();
+    let path = fixture.manager.path(&new_id());
+    let writer = crate::Journal::create(&path).unwrap();
+    fixture.manager.recover_lifecycle().unwrap();
+    assert!(path.exists());
+    drop(writer);
+    fixture.manager.recover_lifecycle().unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
 fn a_session_that_was_never_recorded_keeps_no_workspace() {
     let mut fixture = Fixture::new();
     let journals = |fixture: &Fixture| {
@@ -1482,6 +1521,18 @@ fn a_session_that_was_never_recorded_keeps_no_workspace() {
             })
             .count()
     };
+    // a directory sync can fail before the first record is attempted.
+    crate::journal::FAIL_CREATE_SYNC.set(true);
+    let error = fixture
+        .manager
+        .create_raw(json!({"id":new_id(),"cwd":fixture.root}), Vec::new())
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.message,
+        std::io::Error::from_raw_os_error(libc::EIO).to_string()
+    );
+    assert_eq!(journals(&fixture), 0);
     // the journal exists when its first record is refused, as by a full disk.
     let refused = json!({"id":new_id(),"cwd":fixture.root,"settings":{"model":5}});
     fixture

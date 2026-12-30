@@ -28,7 +28,7 @@ impl Manager {
                 // record: loading it would remove it too.
                 let metadata = entry.metadata()?;
                 if metadata.is_file() && metadata.len() == 0 {
-                    fs::remove_file(entry.path())?;
+                    Journal::recover_empty(&entry.path(), &metadata)?;
                 }
             }
         }
