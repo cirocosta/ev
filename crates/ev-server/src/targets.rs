@@ -49,11 +49,7 @@ impl Targets {
                 Client::remote(&remote.url, &remote.token, identity).map_err(client_error)?;
             let info = client
                 .request_json_with_timeout("GET", "/v1/info", None, Duration::from_secs(3))
-                .map_err(|_| {
-                    ev_remote::Error(format!(
-                        "{machine}: could not verify the remote ev API version"
-                    ))
-                })?;
+                .map_err(|error| unverified(machine, &error))?;
             ev_remote::discovery::check_api(&info)
                 .map_err(|error| ev_remote::Error(format!("{machine}: {error}")))?;
             return Ok(Some(client));
@@ -110,7 +106,12 @@ impl Targets {
     pub(crate) fn subagent_client(&self, machine: &str) -> ev_session::Result<Client> {
         self.client(machine, "ev-subagent")
             .map_err(|error| {
-                let mut session_error = ev_session::SessionError::unavailable(error.to_string());
+                let code = if error.status == axum::http::StatusCode::FORBIDDEN {
+                    ev_session::ErrorCode::Forbidden
+                } else {
+                    ev_session::ErrorCode::Unavailable
+                };
+                let mut session_error = ev_session::SessionError::new(code, error.to_string());
                 if error.code == DISCOVERY_BUSY {
                     session_error.reason = Some(DISCOVERY_BUSY);
                 }
@@ -167,6 +168,16 @@ impl Targets {
         machines.extend(workers.snapshot());
         Ok(machines)
     }
+}
+/// Why the version of a saved machine is unknown. A refused token stays a
+/// refusal: asking again with it can't succeed, as it can after an outage.
+fn unverified(machine: &str, error: &ev_client::Error) -> ServerError {
+    let (status, code) = match error.code() {
+        Some("unauthorized" | "forbidden") => (axum::http::StatusCode::FORBIDDEN, "forbidden"),
+        _ => (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    };
+    let message = format!("{machine}: could not verify the remote ev API version: {error}");
+    ServerError::new(status, code, message)
 }
 #[allow(clippy::needless_pass_by_value)] // consumed by Result::map_err
 fn client_error(error: ev_client::Error) -> ServerError {
