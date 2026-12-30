@@ -114,7 +114,9 @@ impl App {
         if self.trusted && !supplied.is_empty() {
             supplied
         } else {
-            std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()
+            ev_provider::environment()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect()
         }
     }
 }
@@ -413,7 +415,7 @@ fn make_app(
         .ok_or_else(|| ServerError::invalid("HOME is required to locate provider credentials"))?;
     let codex_home =
         std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
-    let environment: BTreeMap<String, String> = std::env::vars().collect();
+    let environment: BTreeMap<String, String> = ev_provider::environment().collect();
     let providers = Arc::new(ev_provider::config::Store::new(
         config.config_dir.clone(),
         codex_home.clone(),

@@ -761,7 +761,9 @@ pub(crate) fn git_with_timeout(
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("GIT_")) {
+        for (key, _) in
+            std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
+        {
             command.env_remove(key);
         }
         command
