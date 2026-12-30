@@ -86,9 +86,12 @@ which calls actually completed. Commentary describes intent.
 
 ### Attachments
 
-A pasted image belongs to the session. To create a workspace file,
-look up its reference in `session_context` under `messages`, then use
-`save_attachment` with a new relative path and an existing parent.
+A pasted image belongs to the session. When ev offers `save_attachment`,
+the model sees references next to delivered human inputs in its request,
+even if it cannot see the pixels. For an older input still in the
+conversation projection, look up its reference in `session_context`
+under `messages`. Use `save_attachment` with a new relative path and
+an existing parent.
 Use the returned path. The MIME type can determine the extension.
 `view_artifact` can show a still image from a workspace or attachment.
 

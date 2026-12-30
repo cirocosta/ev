@@ -55,6 +55,9 @@ pub struct Message {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub attachments: Vec<Attachment>,
+    /// The journal matched these attachments to a delivered human input.
+    #[serde(skip)]
+    pub human_attachments: bool,
     /// A configuration update emitted immediately after this message.
     #[serde(skip)]
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -77,6 +80,7 @@ impl Message {
             tool_call_id,
             replay,
             attachments,
+            human_attachments: _,
             reasoning_effort,
         } = self;
         (role == "user"

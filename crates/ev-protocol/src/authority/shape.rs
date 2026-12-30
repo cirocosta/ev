@@ -92,6 +92,7 @@ fn shapes_cover_every_field(
         tool_call_id: _,
         replay: _,
         attachments: _,
+        human_attachments: _, // runtime only, never deserialized
         reasoning_effort: _,
     } = message;
     let model::ToolCall {

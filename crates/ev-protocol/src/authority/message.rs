@@ -480,6 +480,7 @@ fn lines_cover_every_field(
         tool_call_id: _,
         replay: _,
         attachments: _,
+        human_attachments: _, // runtime only, never deserialized
         reasoning_effort: _,
     } = model;
     let crate::Facts {

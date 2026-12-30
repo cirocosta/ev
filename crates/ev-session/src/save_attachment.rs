@@ -183,7 +183,7 @@ impl ToolExtension for SaveAttachment {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
             name: NAME.into(),
-            description: "Save the exact stored bytes of an attachment from a delivered human input in this session. Find refs in session_context messages; a known ref also works after compaction. The path is workspace-relative with an existing parent on this server. The extension is set from the stored MIME (.png, .jpg, .gif). Does not follow symlinks or replace existing entries. Returns path, MIME, size and ref. This is a write effect; ordinary chat attachments do not create files.".into(),
+            description: "Save the exact stored bytes of an attachment from a delivered human input in this session. Use the ref shown alongside the human input, or look it up in session_context messages. A known ref also works after compaction. The path is workspace-relative with an existing parent on this server. The extension is set from the stored MIME (.png, .jpg, .gif). Does not follow symlinks or replace existing entries. Returns path, MIME, size and ref. This is a write effect; ordinary chat attachments do not create files.".into(),
             parameters: json!({"type":"object","properties":{
                 "ref":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                 "path":{"type":"string","description":"Workspace-relative destination; the file extension is set by MIME."}

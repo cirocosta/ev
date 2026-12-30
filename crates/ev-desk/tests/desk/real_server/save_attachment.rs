@@ -269,54 +269,44 @@ async fn timeout_chat(
     before: &[Vec<String>; 4],
 ) {
     timeout(CHAT_WAIT, async {
+        let mut descriptors = Value::Null;
         chat_reply(chat, |body| {
             assert_eq!(
                 &workspace_before(work),
                 before,
                 "submit must not write workspace files"
             );
-            for name in ["session_context", "save_attachment"] {
-                assert!(
-                    body["tools"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|tool| tool["function"]["name"] == name)
-                );
-            }
-            tool_call(
-                "discover",
-                "session_context",
-                &json!({"section":"messages"}),
-            )
-        })
-        .await;
-        let mut refs = Vec::new();
-        chat_reply(chat, |body| {
-            assert_eq!(
-                &workspace_before(work),
-                before,
-                "discovery must not write workspace files"
+            assert!(
+                body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["function"]["name"] == "save_attachment")
             );
-            let context = tool_result(body, "discover");
-            let input = context["messages"]
+            let metadata = body["messages"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|message| message["text"] == PROMPT)
-                .expect("delivered input");
-            assert_eq!(input["attachments"], 2);
-            assert_eq!(input["attachment_descriptors"], json!(expected));
-            refs = input["attachment_descriptors"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|descriptor| descriptor["ref"].as_str().unwrap().to_owned())
-                .collect();
+                .filter(|message| message["role"] == "user")
+                .filter_map(|message| message["content"].as_array())
+                .flatten()
+                .filter_map(|part| part["text"].as_str())
+                .find_map(|text| {
+                    text.strip_prefix(PROMPT)?
+                        .split_once('\n')
+                        .map(|(_, metadata)| metadata)
+                })
+                .expect("attachment descriptors next to the prompt in the first request");
+            let (_, json) = metadata
+                .trim_start()
+                .split_once('\n')
+                .expect("descriptor label and JSON");
+            descriptors = serde_json::from_str(json).expect("attachment descriptors");
+            assert_eq!(descriptors, json!(expected));
             tool_call(
                 "save-first",
                 "save_attachment",
-                &json!({"ref":refs[0],"path":DESTINATIONS[0]}),
+                &json!({"ref":descriptors[0]["ref"],"path":DESTINATIONS[0]}),
             )
         })
         .await;
@@ -325,7 +315,7 @@ async fn timeout_chat(
             tool_call(
                 "save-second",
                 "save_attachment",
-                &json!({"ref":refs[1],"path":DESTINATIONS[1]}),
+                &json!({"ref":descriptors[1]["ref"],"path":DESTINATIONS[1]}),
             )
         })
         .await;
