@@ -1818,9 +1818,10 @@ fn failure(error: &SessionError) -> Value {
     json!({"code": error.code.as_str(), "message": error.message})
 }
 
-/// A refusal GitHub gives before it does anything.
+/// A refusal GitHub gives before it does anything. The redirect it gives for
+/// a renamed repository is one too: writes do not follow it.
 fn definitive(answer: &Answer) -> bool {
-    matches!(answer.status.as_u16(), 400..=499)
+    matches!(answer.status.as_u16(), 301 | 302 | 307 | 308 | 400..=499)
 }
 
 /// What GitHub accepted, kept even if the item is edited again later.
@@ -2769,6 +2770,28 @@ mod tests {
             assert_eq!(status["phase"], "rejected", "{status}");
             assert!(text(&status["error"], "message").contains("nothing was sent"));
         }
+    }
+
+    #[test]
+    fn a_write_to_a_moved_repository_is_refused_not_uncertain() {
+        let fixture = Fixture::start(|world, request, url| {
+            if request.path.starts_with("/repos/o/r/") {
+                // GitHub's answer for a renamed or transferred repository.
+                let status = if request.method == "GET" { 301 } else { 307 };
+                return Reply::Json(
+                    status,
+                    json!({"message":"Moved Permanently","url":format!("{url}/repositories/1/issues")}),
+                );
+            }
+            github(world, request, url)
+        });
+        let home = home();
+        let service = service(&fixture, home.path(), "t1");
+        let status = run(service.submit("o", "r", "client", comment(&"ee".repeat(16)))).unwrap();
+        assert_eq!(fixture.count("POST", COMMENT), 1);
+        assert_eq!(status["phase"], "rejected", "{status}");
+        let error = text(&status["error"], "message");
+        assert!(error.contains("renamed or moved"), "{error}");
     }
 
     #[test]
