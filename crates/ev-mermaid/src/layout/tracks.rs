@@ -11,7 +11,7 @@
     clippy::too_many_lines
 )] // a numeric port of typed-array code
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use super::layered::{IN_LINE, ease};
 
@@ -272,6 +272,10 @@ pub fn assign_tracks(pieces: &mut Pieces, track_count: &mut [i32], room: &[f64],
     let track = &mut pieces.track;
     let levels = &mut pieces.levels;
     let wide = &pieces.wide;
+    // Each piece belongs to exactly one rank; membership can remain set
+    // when advancing to the next gap. Dense piece indices avoid hashing
+    // in the pairwise clearance loop.
+    let mut in_level = vec![false; total];
     for r in rank_order {
         let all = by_rank.remove(&r).unwrap_or_default();
         if all.len() > MAX_WEIGHED {
@@ -280,16 +284,16 @@ pub fn assign_tracks(pieces: &mut Pieces, track_count: &mut [i32], room: &[f64],
         let mut far: Vec<usize> = all.iter().copied().filter(|&k| wide[k]).collect();
         lay(&s, &mut far, track, levels);
         let mut level: Vec<usize> = Vec::new();
-        let mut in_level: HashSet<usize> = HashSet::new();
         for &k in &far {
-            if levels[k] > 1 && in_level.insert(k) {
+            if levels[k] > 1 && !in_level[k] {
+                in_level[k] = true;
                 level.push(k);
             }
         }
         for i in 0..all.len() {
             for j in i + 1..all.len() {
                 let (a, b) = (all[i], all[j]);
-                if (in_level.contains(&a) && in_level.contains(&b))
+                if (in_level[a] && in_level[b])
                     || !s.clash(a, b)
                     || (s.from[a] < s.to[a]) != (s.from[b] < s.to[b])
                 {
@@ -301,10 +305,12 @@ pub fn assign_tracks(pieces: &mut Pieces, track_count: &mut [i32], room: &[f64],
                     LEVEL_TOUCH
                 };
                 if nearest(&s, a, b, room[r]) < limit {
-                    if in_level.insert(a) {
+                    if !in_level[a] {
+                        in_level[a] = true;
                         level.push(a);
                     }
-                    if in_level.insert(b) {
+                    if !in_level[b] {
+                        in_level[b] = true;
                         level.push(b);
                     }
                 }
@@ -345,7 +351,7 @@ pub fn assign_tracks(pieces: &mut Pieces, track_count: &mut [i32], room: &[f64],
         let mut members: Vec<usize> = all
             .iter()
             .copied()
-            .filter(|&k| in_level.contains(&k) || (!wide[k] && beside(k)))
+            .filter(|&k| in_level[k] || (!wide[k] && beside(k)))
             .collect();
         lay(&s, &mut members, track, levels);
         track_count[r] = members.iter().map(|&k| levels[k]).max().unwrap_or(0);
