@@ -2768,6 +2768,18 @@ async fn retired_create_permissions_are_refused() {
             json!({"id":id,"general":true,"permissions":"full-access"}),
         ),
         (
+            "/v1/sessions",
+            json!({"id":id,"general":true,"permissions":null}),
+        ),
+        (
+            "/v1/volume-sessions",
+            json!({"id":id,"inputs":[],"permissions":""}),
+        ),
+        (
+            "/v1/volume-sessions",
+            json!({"id":id,"inputs":[],"settings":{"permissions":"full-access"}}),
+        ),
+        (
             "/v1/volume-sessions",
             json!({"id":id,"inputs":[],"settings":{"permissions":"read-only"}}),
         ),
@@ -2776,6 +2788,40 @@ async fn retired_create_permissions_are_refused() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         let refused = value(response).await.to_string();
         assert!(refused.contains("full access"), "{refused}");
+    }
+    assert_eq!(app.sessions.list().unwrap(), [] as [Value; 0]);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn invalid_create_settings_never_start_a_session() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    for (path, body, expected) in [
+        (
+            "/v1/sessions",
+            json!({"id":id,"general":true,"effrot":"high"}),
+            "effrot",
+        ),
+        (
+            "/v1/volume-sessions",
+            json!({"id":id,"inputs":[],"settings":{"effrot":"high"}}),
+            "effrot",
+        ),
+        (
+            "/v1/volume-sessions",
+            json!({"id":id,"inputs":[],"settings":[]}),
+            "settings must be an object",
+        ),
+    ] {
+        let response = request(app.clone(), "POST", path, &body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let refused = value(response).await;
+        assert_eq!(refused["code"], "invalid", "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains(expected),
+            "{refused}"
+        );
     }
     assert_eq!(app.sessions.list().unwrap(), [] as [Value; 0]);
     app.sessions.shutdown().unwrap();

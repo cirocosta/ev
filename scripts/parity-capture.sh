@@ -309,13 +309,16 @@ print(json.dumps({"revision": s["revision"], "config": cfg}))' "$port" |
         api -X PUT --data @- http://localhost/v1/providers/local/credentials >/dev/null
 }
 
-# a session on the scripted provider that stops at a decision
-live_session() { # KIND (approval|question) -> prints the session id
+# a session on the scripted provider that stops at a question
+live_session() { # KIND (question) -> prints the session id
     local kind=$1 id prompt n=0
     id=$(openssl rand -hex 16)
     case $kind in
-    approval) prompt="Clean up the staging stack, then rerun the race tests for the ledger package." ;;
     question) prompt="Before you change anything, ask me which retry policy the import job should keep." ;;
+    *)
+        log "unknown live scenario: $kind"
+        return 1
+        ;;
     esac
     api -d "{\"id\":\"$id\",\"cwd\":\"$W/work/atlas\",\"provider\":\"local\",\"model\":\"mock\"}" \
         http://localhost/v1/sessions >/dev/null
