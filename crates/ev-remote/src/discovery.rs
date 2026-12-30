@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{
+    IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV6, TcpListener, TcpStream,
+};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -689,22 +691,34 @@ impl Admission {
         Ok(online_phones(&machines, self.owner, local))
     }
 
-    /// Whether a request's `Host` is one only this machine's own network
-    /// gives it: an address, a name without a domain, or its tailnet name.
-    /// Anyone can point a name in a domain of theirs at this address, and
-    /// a browser then takes this server for their site.
+    /// Whether the HTTP host is an address, a short name or a tailnet name.
+    /// A device alone cannot vouch for an arbitrary site open in its browser.
     pub fn addressed(&self, host: &str) -> bool {
-        let name = match host.strip_prefix('[') {
-            Some(address) => address.split(']').next().unwrap_or_default(),
-            None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+        if let Some(address) = host.strip_prefix('[') {
+            return match address.strip_suffix(']') {
+                Some(ip) => ip.parse::<Ipv6Addr>().is_ok(),
+                None => host.parse::<SocketAddrV6>().is_ok(),
+            };
+        }
+        let name = match host.split_once(':') {
+            Some((name, port)) if !port.starts_with('+') && port.parse::<u16>().is_ok() => name,
+            Some(_) => return false,
+            None => host,
         };
-        let name = name.trim_end_matches('.').to_ascii_lowercase();
-        name.parse::<IpAddr>().is_ok()
-            || !name.contains('.')
-            || name.ends_with(".ts.net")
+        let name = name.strip_suffix('.').unwrap_or(name);
+        if !name.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }) {
+            return false;
+        }
+        !name.contains('.')
+            || name.parse::<Ipv4Addr>().is_ok()
             || name.eq_ignore_ascii_case(self.dns.trim_end_matches('.'))
-            // what every ev that looks for its peers sends.
-            || name == http::HOST
+            || name.eq_ignore_ascii_case(http::HOST)
+            || name.to_ascii_lowercase().ends_with(".ts.net")
     }
 
     /// Whether `remote` was admitted within the last minute: answered
@@ -1559,11 +1573,13 @@ mod tests {
         for host in [
             "100.64.0.1",
             "100.64.0.1:7448",
+            "[fd7a::1]",
             "[fd7a::1]:7448",
             "localhost:7448",
             "studio",
             "Studio.:7448",
             "studio.tail1234.ts.net:7448",
+            "Studio.Tail1234.TS.NET.:7448",
             "studio.tailnet.example:7448",
             http::HOST,
         ] {
@@ -1578,6 +1594,12 @@ mod tests {
             "evilts.net",
             "studio.tailnet.example.evil.example",
             "[evil.example]:7448",
+            ":7448",
+            "studio:bad-port",
+            "studio:+7448",
+            "[fd7a::1",
+            "[fd7a::1]extra",
+            "two names",
         ] {
             assert!(!admission.addressed(host), "{host}");
         }

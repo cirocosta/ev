@@ -3380,6 +3380,7 @@ async fn identity_owner_device_uses_the_same_domain() {
         authenticate(&app, &headers, Some(remote)).await.unwrap(),
         Admission::Bearer
     );
+    headers.insert("Host", HeaderValue::from_static("self.example:7448"));
     headers.insert("Authorization", HeaderValue::from_static("Bearer wrong"));
     assert!(authenticate(&app, &headers, None).await.is_err());
     assert!(authenticate(&app, &headers, Some(remote)).await.is_err());
@@ -3389,6 +3390,7 @@ async fn identity_owner_device_uses_the_same_domain() {
     );
     let mut req = Request::builder()
         .uri("/v1/info")
+        .header("Host", "self.example:7448")
         .header("X-Ev-Client", "spoofed")
         .body(Body::empty())
         .unwrap();
@@ -3399,6 +3401,17 @@ async fn identity_owner_device_uses_the_same_domain() {
         serde_json::to_value(&app.owner_domain).unwrap()
     );
     server.join().unwrap();
+    // a cached owner still needs one unambiguous host.
+    for hosts in [&[][..], &[""], &["self.example", "self.example"]] {
+        let mut headers = HeaderMap::new();
+        for host in hosts {
+            headers.append("Host", HeaderValue::from_static(host));
+        }
+        let error = authenticate(&app, &headers, Some(remote))
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::BAD_REQUEST, "{hosts:?}");
+    }
     // a page at a name its owner pointed here: a plain HTTP read of its own
     // site carries neither `Origin` nor `Sec-Fetch-Site`.
     let mut headers = HeaderMap::new();
@@ -3429,11 +3442,12 @@ async fn a_tagged_server_admits_only_its_token_on_the_tailnet() {
     ]);
     app.admission = Some(admission);
     let remote = "127.0.0.2:12345".parse::<std::net::SocketAddr>().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("Host", HeaderValue::from_static("self.example:7448"));
     for _ in ["laptop", "ci"] {
-        let refused = authenticate(&app, &HeaderMap::new(), Some(remote)).await;
+        let refused = authenticate(&app, &headers, Some(remote)).await;
         assert_eq!(refused.unwrap_err().status, StatusCode::UNAUTHORIZED);
     }
-    let mut headers = HeaderMap::new();
     headers.insert("Authorization", HeaderValue::from_static("Bearer secret"));
     assert_eq!(
         authenticate(&app, &headers, Some(remote)).await.unwrap(),
