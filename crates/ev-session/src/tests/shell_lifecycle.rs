@@ -311,7 +311,7 @@ fn repair_preserves_terminal_capacity_refusal_and_unwritten_ends() {
     // The first end is now owned by the pending journal, not the queue.
     session.repair_storage(&mut owner).unwrap();
     assert!(owner.broken.is_none());
-    assert!(owner.shell_ends.is_empty());
+    assert_eq!(owner.shell_ends, []);
     assert!(!owner.journal.pending());
     assert!(
         owner
