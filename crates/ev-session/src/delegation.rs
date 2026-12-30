@@ -582,10 +582,10 @@ impl Session {
             if !machine.is_empty() {
                 retired = self.bind_remote_stop(&owner, child, &machine)?;
             }
-            // its launch reads the stop this records, and creates no child.
+            // a launch already creating the child rechecks this stop before submitting.
             let local_starting =
                 machine.is_empty() && delegation.status != ev_protocol::DELEGATION_RUNNING;
-            let unlaunched = local_starting && !self.manager()?.path(child).exists();
+            let unlaunched = local_starting && !self.manager()?.path(child).try_exists()?;
             let record = if machine.is_empty() && !unlaunched {
                 // A created journal does not mean the delegated task has been accepted.
                 !now || (local_starting && !delegation.stop_requested)
@@ -689,16 +689,14 @@ impl Session {
             record_error,
             generation,
             until,
-            deadline,
             now,
+            ..
         } = *stop;
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
         // goes under the session's, which only a close or unload sets.
         let lasting = self.observer_cancel.flag();
-        let interrupted = |how: &str| match self
-            .interrupt_child(machine, child, lasting, deadline, generation, now)?
-        {
+        let interrupted = |how: &str| match self.interrupt_child(child, lasting, stop)? {
             // the task's turn ended before the stop reached it, though this
             // session has not recorded that yet: nothing was interrupted.
             Some(outcome) => Ok(delegation_result(
@@ -796,13 +794,16 @@ impl Session {
     /// that turn already ended: a later turn is not the task's to stop.
     fn interrupt_child(
         &self,
-        machine: &str,
         child: &str,
         cancel: &AtomicBool,
-        deadline: Option<Instant>,
-        generation: u64,
-        require_accepted: bool,
+        stop: &StopDelivery<'_>,
     ) -> Result<Option<task::Outcome>> {
+        let StopDelivery {
+            machine,
+            generation,
+            deadline,
+            ..
+        } = *stop;
         if !machine.is_empty() {
             let remote = self.remote_children()?;
             let handle = remote_handle(machine, child);
@@ -827,6 +828,9 @@ impl Session {
                 .map(|()| None);
         }
         let session = self.manager()?.get(child)?;
+        // A launch that passed its last stop check must finish submitting
+        // before we inspect the journal. Later launches see the durable stop.
+        drop(lock(&session.local_launch));
         let mut task = child_task(&session, child);
         let input = derive(&format!("{child}/task"));
         if task.turn.is_none() && task.outcome.is_none() && lock(&session.inner).state.seen(&input)
@@ -843,7 +847,9 @@ impl Session {
         // a task never submitted has no turn, and any the child runs is not
         // the task's.
         let Some(turn) = task.turn else {
-            if require_accepted {
+            let owner = lock(&session.inner);
+            crate::check_loaded(&owner)?;
+            if stop.now || stop.record_error.is_some() || owner.journal.pending() {
                 return Err(SessionError::unavailable(
                     "delegated input has not been accepted; interruption is not verified",
                 ));

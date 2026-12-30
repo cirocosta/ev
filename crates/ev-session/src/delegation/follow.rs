@@ -563,7 +563,7 @@ fn start(mut launch: Launch) -> Started {
 /// Whether a stop came before child `id` was created; its delegation then
 /// ends here, with nothing launched.
 fn cancelled(session: &Arc<Session>, manager: &Manager, id: &str) -> bool {
-    if !stop_requested(session, id) || manager.path(id).exists() {
+    if !stop_requested(session, id) || !matches!(manager.path(id).try_exists(), Ok(false)) {
         return false;
     }
     session.update_delegation(id, ev_protocol::TURN_INTERRUPTED, super::NOT_STARTED);
@@ -649,40 +649,68 @@ fn launch_child(
         }
         Err(error) => return Err(error),
     };
-    let accepted = {
+    submit_local_task(session, &child, &parent, intent, released)?;
+    Ok(child)
+}
+
+fn submit_local_task(
+    session: &Session,
+    child: &Arc<Session>,
+    parent: &Parent,
+    intent: &Value,
+    released: bool,
+) -> Result<()> {
+    let id = text(intent, "child");
+    let task = super::derive(&format!("{id}/task"));
+    let _launch = lock(&child.local_launch);
+    {
         let owner = lock(&child.inner);
         let binding: Option<Parent> =
             serde_json::from_value(owner.state.session["parent"].clone())?;
-        if binding.as_ref() != Some(&parent) {
+        if binding.as_ref() != Some(parent) {
             return Err(SessionError::conflict(
                 "child session belongs to another parent or tool call",
             ));
         }
-        owner.state.seen(&super::derive(&format!("{id}/task")))
-    };
-    if !accepted && released {
+        if owner.state.seen(&task) {
+            return Ok(());
+        }
+    }
+    if released {
         return Err(SessionError::conflict(
             "released reservation cannot resubmit an unaccepted task",
         ));
     }
-    if !accepted {
-        child.submit(
-            "parent",
-            Input {
-                id: super::derive(&format!("{id}/task")),
-                text: text(intent, "task").into(),
-                mode: "queue".into(),
-                from: ev_protocol::INPUT_FROM_PARENT.into(),
-                ..Default::default()
-            },
-        )?;
-        // a stop that found no child yet leaves it to this launch.
-        if stop_requested(session, id) {
-            let lasting = session.observer_cancel.flag();
-            session.interrupt_child("", id, lasting, None, 0, false)?;
-        }
+    let input = Input {
+        id: task,
+        text: text(intent, "task").into(),
+        mode: "queue".into(),
+        from: ev_protocol::INPUT_FROM_PARENT.into(),
+        ..Default::default()
+    };
+    if !stop_requested(session, id) {
+        return child.submit("parent", input);
     }
-    Ok(child)
+    // Creation raced a stop. Give the follower and the capacity ledger a
+    // terminal task record without ever starting a turn for this input.
+    let mut owner = lock(&child.inner);
+    crate::check_loaded(&owner)?;
+    child.action(&owner, "parent")?;
+    if owner.state.seen(&input.id) {
+        return Ok(());
+    }
+    child.append_group_all(
+        &mut owner,
+        [
+            ("input", "input", json!(input)),
+            (
+                "discard",
+                "discard",
+                json!({"input":input.id,"reason":super::NOT_STARTED}),
+            ),
+        ],
+        AppendClass::Normal,
+    )
 }
 
 /// Observe one parent's children, and pass what they recorded since the
