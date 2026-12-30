@@ -49,17 +49,51 @@ import Testing
     #expect((creates[0]["labels"] as? [[String: String]])?.map { $0["name"] } == ["release"])
 }
 
+@MainActor @Test func anUncertainVoiceStartVerifiesItsOriginalMachine() async throws {
+    let first = LostFrameStub.makeClient()
+    let second = LostFrameStub.makeClient(host: "compatible.test")
+    let original = first.endpoint.baseURL
+    let model = SessionsModel(clients: [first, second]) { client, _, _ in
+        if client.endpoint.baseURL == original {
+            throw EvError.incompatible(evAPIVersion - 1)
+        }
+        return try .init(sessions: [], info: labelsInfo())
+    }
+    var lost = Attempt.next(after: nil, place: .ownFolder, project: nil, live: true, chosen: nil, target: original)
+    lost.settings = StartSettings(provider: "", model: "fixture", effort: "low")
+    try lost.prepare(on: first)
+    lost.uncertain = true
+    let start = SessionStart()
+    start.attempt = lost
+    await model.refresh()
+    let target = try #require(model.startTarget(nil))
+    #expect(target.client === second)
+    let retry = Attempt.next(
+        after: start.attempt, place: .ownFolder, project: nil, live: true, chosen: nil, target: target.id
+    )
+    #expect(retry == lost)
+    do {
+        _ = try await start.create(retry, live: true, model: model) { _ in }
+        Issue.record("resumed on an incompatible server")
+    } catch {
+        #expect(error.localizedDescription.contains("API \(evAPIVersion - 1)"))
+    }
+    #expect(start.attempt == lost)
+    #expect(LostFrameStub.requests(for: first).isEmpty)
+    #expect(LostFrameStub.requests(for: second).isEmpty)
+}
+
 /// A server whose first volume create commits without its terminal frame.
 private final class LostFrameStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var seen: [String: [String]] = [:]
     private nonisolated(unsafe) static var bodies: [String: [NSDictionary]] = [:]
 
-    static func makeClient() -> EvClient {
+    static func makeClient(host: String = "lost-frame.test") -> EvClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [LostFrameStub.self]
         return EvClient(
-            endpoint: Endpoint(baseURL: URL(string: "http://lost-frame.test")!, token: ""),
+            endpoint: Endpoint(baseURL: URL(string: "http://\(host)")!, token: ""),
             clientName: UUID().uuidString,
             configuration: configuration
         )
