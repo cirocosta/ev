@@ -247,6 +247,64 @@ async fn local_and_saved_profiles_take_precedence() {
 }
 
 #[tokio::test]
+async fn an_unverified_saved_machine_says_why() {
+    let (_root, app) = fixture(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refusing = listener.local_addr().unwrap();
+    let router = Router::new().fallback(async || {
+        let body = json!({"error":"missing or wrong token","code":"unauthorized"});
+        (StatusCode::UNAUTHORIZED, Json(body))
+    });
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    // the listener goes at the end of its block, so nothing answers there.
+    let stopped = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    ev_client::remotes::Profiles {
+        remotes: [("refusing", refusing), ("stopped", stopped)]
+            .into_iter()
+            .map(|(name, addr)| {
+                let url = format!("http://{addr}");
+                let token = "fixture-secret".into();
+                (name.into(), ev_client::remotes::Remote { url, token })
+            })
+            .collect(),
+        ..Default::default()
+    }
+    .save(&app.config.state_dir.join("remotes.json"))
+    .unwrap();
+    for (name, reason, code) in [
+        (
+            "refusing",
+            "missing or wrong token (401)",
+            ev_session::ErrorCode::Forbidden,
+        ),
+        (
+            "stopped",
+            "Connection refused",
+            ev_session::ErrorCode::Unavailable,
+        ),
+    ] {
+        let error = pull(app.clone(), name).await;
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with(&format!("{name}: could not verify")));
+        assert!(message.contains(reason), "{message}");
+        assert!(!message.contains("fixture-secret"));
+        // a subagent's launch is retried unless the machine refused it.
+        let targets = app.targets.clone();
+        let refused = tokio::task::spawn_blocking(move || targets.subagent_client(name))
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, code, "{name}");
+        assert_eq!(refused.to_string(), message);
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn scoped_dns_does_not_wait_for_or_publish_a_full_refresh() {
     let (_root, app, status, peers) =
         tailnet(7, "same.first.fixture", true, Some(StatusCode::OK)).await;
