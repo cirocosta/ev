@@ -342,8 +342,8 @@ impl Provisioner {
             cache: &cache,
             selections,
         };
-        let command = git_command(fetch::Start::command(), &cache, &args, false);
-        if let Err(error) = collect_git_bytes(command, cancellation, Some(start)).await {
+        let command = git_command(start.command()?, &cache, &args, false);
+        if let Err(error) = collect_git_bytes(command, cancellation).await {
             // Keep the receipt if a helper is still exiting. The next fetch
             // can retry cleanup without hiding the original failure.
             if let Ok(Some(previous)) = fetch::pending(&cache) {
@@ -896,12 +896,7 @@ pub(crate) async fn run_git_bytes(
     cancellation_check(cancellation)?;
     let mut command = Command::new("git");
     command.stdin(Stdio::null());
-    collect_git_bytes(
-        git_command(command, directory, args, fixed),
-        cancellation,
-        None,
-    )
-    .await
+    collect_git_bytes(git_command(command, directory, args, fixed), cancellation).await
 }
 
 fn git_command(mut command: Command, directory: &Path, args: &[&str], fixed: bool) -> Command {
@@ -960,25 +955,22 @@ fn git_command(mut command: Command, directory: &Path, args: &[&str], fixed: boo
 async fn collect_git_bytes(
     mut command: Command,
     cancellation: &CancellationToken,
-    fetch: Option<fetch::Start<'_>>,
 ) -> Result<Vec<u8>> {
     // a file and not a pipe: an ssh connection that git leaves open for the
     // next command would hold the pipe, and this would wait for it
     let mut errors = tempfile::tempfile()?;
     let mut child = command.stderr(errors.try_clone()?).spawn()?;
-    let pid = child
-        .id()
-        .ok_or_else(|| invalid("Git subprocess has no process ID"))?;
-    let mut group = ProcessGroup(Some(pid));
+    let mut group = ProcessGroup(Some(
+        child
+            .id()
+            .ok_or_else(|| invalid("Git subprocess has no process ID"))?,
+    ));
     let output = child
         .stdout
         .take()
         .ok_or_else(|| invalid("Git subprocess has no output pipe"))?;
     let mut bytes = Vec::new();
     let complete = async {
-        if let Some(start) = fetch {
-            start.release(&mut child, pid).await?;
-        }
         let read = async {
             output.take((64 << 20) + 1).read_to_end(&mut bytes).await?;
             if bytes.len() > 64 << 20 {
@@ -1055,7 +1047,7 @@ mod tests {
         command.as_std_mut().process_group(0);
         let child = tokio::spawn({
             let cancellation = cancellation.clone();
-            async move { collect_git_bytes(command, &cancellation, None).await }
+            async move { collect_git_bytes(command, &cancellation).await }
         });
         let deadline = std::time::Duration::from_secs(5);
         let pid = tokio::time::timeout(deadline, async {
@@ -1089,7 +1081,7 @@ mod tests {
             let mut command = Command::new("sh");
             command.args(["-c", script]).stdout(Stdio::piped());
             command.as_std_mut().process_group(0);
-            let result = collect_git_bytes(command, &CancellationToken::new(), None).await;
+            let result = collect_git_bytes(command, &CancellationToken::new()).await;
             result.unwrap_err().to_string()
         };
         let why = "echo warning: slow >&2; echo \"fatal: cannot read 'https://me:secret@host/a?b@c'\" >&2; exit 128";
@@ -1202,17 +1194,11 @@ mod tests {
         let cancel = CancellationToken::new();
         provisioner.resolve(&definition, &cancel).await.unwrap();
         let cache = provisioner.cache(&definition.endpoint_hash());
-        let mut gate = fetch::Start::command();
-        gate.as_std_mut().process_group(0);
-        let mut child = gate.kill_on_drop(true).spawn().unwrap();
-        fetch::Start {
+        let start = fetch::Start {
             cache: &cache,
             selections: &[("refs/heads/main", "main")],
-        }
-        .record(child.id().unwrap())
-        .unwrap();
-        drop(child.stdin.take());
-        assert!(!child.wait().await.unwrap().success());
+        };
+        drop(start.record().unwrap());
         let refs = cache.join("refs/ev");
         stdfs::rename(&refs, cache.join("saved")).unwrap();
         symlink(outside.path(), &refs).unwrap();
@@ -1232,26 +1218,55 @@ mod tests {
         assert_eq!(stdfs::read_to_string(lock).unwrap(), "replacement");
     }
 
+    #[tokio::test]
+    async fn a_restart_recovers_a_fetch_whose_process_id_is_in_use_again() {
+        let (source, state) = (private_directory(), private_directory());
+        git(source.path(), &["init", "-b", "main"], None);
+        let commit = ["commit", "--allow-empty", "-m", "one"];
+        git(source.path(), &commit, None);
+        let provisioner = Provisioner::new(state.path()).unwrap();
+        let definition = Definition {
+            repository: source.path().to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let cancel = CancellationToken::new();
+        provisioner.resolve(&definition, &cancel).await.unwrap();
+        let cache = provisioner.cache(&definition.endpoint_hash());
+        let start = fetch::Start {
+            cache: &cache,
+            selections: &[("refs/heads/main", "main")],
+        };
+        drop(start.record().unwrap());
+        // a record written before Git held its lock names a process group,
+        // and another program can lead a group of that number by now.
+        let mut other = Command::new("sleep");
+        other.arg("30").kill_on_drop(true);
+        other.as_std_mut().process_group(0);
+        let other = other.spawn().unwrap();
+        let record = cache.with_extension("fetch");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&stdfs::read(&record).unwrap()).unwrap();
+        saved["group"] = other.id().unwrap().into();
+        fs::replace(&record, &serde_json::to_vec(&saved).unwrap()).unwrap();
+        provisioner.resolve(&definition, &cancel).await.unwrap();
+        assert!(!record.exists());
+    }
+
     async fn orphan_pack_writer(
         cache: &Path,
         unrelated: &[PathBuf],
     ) -> (tokio::process::Child, PathBuf) {
         // Simulate a daemon exiting while index-pack is still writing.
         // Hold its input open after a valid header for one unfinished object.
-        let mut leader = git_command(fetch::Start::command(), cache, &[], true)
-            .spawn()
-            .unwrap();
-        let group = leader.id().unwrap();
-        fetch::Start {
+        let start = fetch::Start {
             cache,
             selections: &[("refs/heads/main", "main")],
-        }
-        .record(group)
-        .unwrap();
-        let mut command = git_command(Command::new("git"), cache, &["index-pack", "--stdin"], true);
-        command.as_std_mut().process_group(group.cast_signed());
-        let mut writer = command.stdin(Stdio::piped()).spawn().unwrap();
-        leader.kill().await.unwrap();
+        };
+        let lock = start.record().unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"exec git "$@" 9>&2 2>/dev/null"#, "writer"]);
+        let mut command = git_command(command, cache, &["index-pack", "--stdin"], true);
+        let mut writer = command.stdin(Stdio::piped()).stderr(lock).spawn().unwrap();
         writer
             .stdin
             .as_mut()
