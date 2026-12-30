@@ -3399,6 +3399,23 @@ async fn identity_owner_device_uses_the_same_domain() {
         serde_json::to_value(&app.owner_domain).unwrap()
     );
     server.join().unwrap();
+    // a page at a name its owner pointed here: a plain HTTP read of its own
+    // site carries neither `Origin` nor `Sec-Fetch-Site`.
+    let mut headers = HeaderMap::new();
+    for (host, status) in [
+        ("127.0.0.1:7448", None),
+        ("self.example:7448", None),
+        ("evil.example:7448", Some(StatusCode::FORBIDDEN)),
+    ] {
+        headers.insert("Host", HeaderValue::from_static(host));
+        let refused = authenticate(&app, &headers, Some(remote)).await.err();
+        assert_eq!(refused.map(|error| error.status), status, "{host}");
+    }
+    headers.insert("Authorization", HeaderValue::from_static("Bearer secret"));
+    assert_eq!(
+        authenticate(&app, &headers, Some(remote)).await.unwrap(),
+        Admission::Bearer
+    );
     app.sessions.shutdown().unwrap();
 }
 

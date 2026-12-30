@@ -647,6 +647,7 @@ impl Listener {
                         admission: Admission {
                             daemon,
                             owner: machine.owner(),
+                            dns: machine.dns.clone(),
                             seen: Mutex::new(HashMap::new()),
                         },
                     });
@@ -668,6 +669,8 @@ pub struct Admission {
     daemon: Arc<Daemon>,
     /// Read once, when the listener binds.
     owner: i64,
+    /// This machine's full name on its tailnet, read with the owner.
+    dns: String,
     seen: Mutex<HashMap<IpAddr, Instant>>,
 }
 
@@ -684,6 +687,24 @@ impl Admission {
             return Ok(Vec::new());
         }
         Ok(online_phones(&machines, self.owner, local))
+    }
+
+    /// Whether a request's `Host` is one only this machine's own network
+    /// gives it: an address, a name without a domain, or its tailnet name.
+    /// Anyone can point a name in a domain of theirs at this address, and
+    /// a browser then takes this server for their site.
+    pub fn addressed(&self, host: &str) -> bool {
+        let name = match host.strip_prefix('[') {
+            Some(address) => address.split(']').next().unwrap_or_default(),
+            None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+        };
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        name.parse::<IpAddr>().is_ok()
+            || !name.contains('.')
+            || name.ends_with(".ts.net")
+            || name.eq_ignore_ascii_case(self.dns.trim_end_matches('.'))
+            // what every ev that looks for its peers sends.
+            || name == http::HOST
     }
 
     /// Whether `remote` was admitted within the last minute: answered
@@ -1515,6 +1536,7 @@ mod tests {
         let admission = Admission {
             daemon,
             owner: 42,
+            dns: "server.example.".into(),
             seen: Mutex::new(HashMap::new()),
         };
         let address = "100.64.0.1:54321".parse().unwrap();
@@ -1524,6 +1546,41 @@ mod tests {
         admission.check(address).unwrap();
         assert_eq!(admission.seen.lock().unwrap().len(), 1);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn only_this_machines_own_names_address_it() {
+        let admission = Admission {
+            daemon: Arc::new(Daemon::new()),
+            owner: 42,
+            dns: "Studio.tailnet.example.".into(),
+            seen: Mutex::new(HashMap::new()),
+        };
+        for host in [
+            "100.64.0.1",
+            "100.64.0.1:7448",
+            "[fd7a::1]:7448",
+            "localhost:7448",
+            "studio",
+            "Studio.:7448",
+            "studio.tail1234.ts.net:7448",
+            "studio.tailnet.example:7448",
+            http::HOST,
+        ] {
+            assert!(admission.addressed(host), "{host}");
+        }
+        for host in [
+            "evil.example",
+            "evil.example:7448",
+            "EVIL.example.:7448",
+            "100.64.0.1.evil.example:7448",
+            "ts.net.evil.example",
+            "evilts.net",
+            "studio.tailnet.example.evil.example",
+            "[evil.example]:7448",
+        ] {
+            assert!(!admission.addressed(host), "{host}");
+        }
     }
 
     #[test]
@@ -1600,6 +1657,7 @@ mod tests {
         let admission = Admission {
             daemon,
             owner: 42,
+            dns: "server.example.".into(),
             seen: Mutex::new(HashMap::new()),
         };
         let address: SocketAddr = "100.64.0.1:54321".parse().unwrap();
