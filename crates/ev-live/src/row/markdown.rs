@@ -679,6 +679,20 @@ impl Builder {
             ));
             return;
         }
+        // Desk rasterizes the complete SVG, not individual code rows.
+        if code.lang == "svg" {
+            self.done.blocks.push(block(
+                self.role,
+                BlockKind::Code {
+                    lang,
+                    first_line: 1,
+                },
+                indent,
+                text,
+                Vec::new(),
+            ));
+            return;
+        }
         let mut from = 0usize;
         let mut first_line = 1u32;
         loop {
