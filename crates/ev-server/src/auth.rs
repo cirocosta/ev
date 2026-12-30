@@ -22,8 +22,8 @@ pub(crate) async fn authenticate(
     headers: &HeaderMap,
     remote: Option<std::net::SocketAddr>,
 ) -> Result<Admission, ServerError> {
-    // a page that rebinds its name to this address makes same-origin
-    // requests, which carry no `Origin`; browsers still mark those.
+    // a same-origin read carries no `Origin`, and browsers mark it only
+    // over HTTPS or to loopback; an owner's device needs more, below.
     if headers.get("Origin").is_some_and(|h| !h.is_empty())
         || headers.contains_key("Sec-Fetch-Site")
     {
@@ -52,6 +52,18 @@ pub(crate) async fn authenticate(
     let (Some(owners), Some(remote)) = (app.admission.clone(), remote) else {
         return Err(unauthorized("missing or wrong token"));
     };
+    // no token shows that the device's owner meant this request. a page
+    // whose name was pointed at this address reads from it as from its own
+    // site, and only the name the browser asked for tells.
+    if !headers
+        .get_all("Host")
+        .iter()
+        .all(|host| host.to_str().is_ok_and(|host| owners.addressed(host)))
+    {
+        return Err(ServerError::forbidden(
+            "ask for this machine by its address or its Tailscale name, or send the server's token",
+        ));
+    }
     // a device admitted a moment ago needs no hop: only asking the
     // daemon blocks.
     if !owners.admitted(remote) {
