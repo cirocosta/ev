@@ -210,6 +210,58 @@ fn canonical_workspace_location(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Whether the session of `links` has a volume of its own that is not made
+/// yet, beside the one of `workspace`, and takes no source from that one.
+/// Until its sources arrive, or for good when one fails, its directory is
+/// missing, which says nothing about where the path leads.
+fn prepares_beside(links: &Value, workspace: &Path) -> bool {
+    let volume = &links["volume"];
+    let handle = text(volume, "handle");
+    let Some((own, live)) = workspace
+        .parent()
+        .and_then(|own| Some((own, own.parent()?)))
+    else {
+        return false;
+    };
+    let directory = live.join(handle);
+    if ev_store::volume::check_handle(handle).is_err()
+        || directory == own
+        || Path::new(text(links, "cwd")) != directory.join("data")
+        || !fs::symlink_metadata(&directory)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    let overlaps = |path: &Path| path.starts_with(workspace) || workspace.starts_with(path);
+    let reads = |source: &str| {
+        let path = match source.get(..7) {
+            // an escaped URL may spell any path.
+            Some(scheme) if scheme.eq_ignore_ascii_case("file://") => {
+                if source.contains('%') {
+                    return true;
+                }
+                Path::new(&source[7..])
+            }
+            _ => Path::new(source),
+        };
+        path.is_absolute()
+            && (overlaps(path)
+                || match path.canonicalize() {
+                    Ok(path) => overlaps(&path),
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                })
+    };
+    !["requested", "inputs"]
+        .iter()
+        .filter_map(|list| volume[list].as_array())
+        .flatten()
+        .any(|input| {
+            own.file_name().and_then(|name| name.to_str()) == Some(text(input, "volume"))
+                || reads(text(input, "directory"))
+                || reads(text(input, "repository"))
+        })
+}
+
 impl Manager {
     fn project_settings(&self, requested: &RequestSettings) -> Result<Settings> {
         let provider = ev_provider::config::Store::new(
@@ -1326,7 +1378,9 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let uses = |closed: bool, links: &Value| !closed && may_use(text(links, "cwd"));
+            let works_there =
+                |links: &Value| may_use(text(links, "cwd")) && !prepares_beside(links, path);
+            let uses = |closed: bool, links: &Value| !closed && works_there(links);
             let loaded = self.loaded(other);
             let active = if let Some(other) = loaded.as_ref() {
                 let owner = lock(&other.inner);
@@ -1336,7 +1390,7 @@ impl Manager {
                         "another session's workspace use is uncertain",
                     ));
                 }
-                may_use(text(&owner.state.session, "cwd"))
+                works_there(&owner.state.session)
                     && (!owner.state.closed
                         || (other.tools.get().is_some()
                             && owner.resource_cleanup != crate::ResourceCleanup::Complete)
