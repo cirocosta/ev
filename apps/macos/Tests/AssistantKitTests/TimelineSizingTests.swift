@@ -567,3 +567,36 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
         }
     }
 }
+
+@MainActor @Test func `wide list resize translates the capped host without changing its content`() throws {
+    let reader = try Reader()
+    let window = reader.wideWindow(height: 420)
+    defer { window.contentView = nil }
+    let text = (0 ..< 100).map { "- Item \($0) with selectable text." }.joined(separator: #"\n"#)
+    let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"\#(text)"}}"#
+    try reader.append([reader.sample.start, message, reader.sample.live].joined(separator: "\n"))
+    let clip = reader.scroll.contentView
+    clip.scroll(to: .zero)
+    reader.scroll.reflectScrolledClipView(clip)
+    reader.settle(in: window)
+    let cell = try #require(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    let host = try #require(cell.subviews.first)
+    let textView = try #require(selectableText(cell, containing: "Item 0"))
+    let check = try textView.select("selectable")
+    let height = reader.table.rect(ofRow: 0).height
+    let width = host.frame.width
+    let position = host.frame.minX
+    #expect(width == 792)
+    #expect(abs(position - (cell.bounds.width - width) / 2) <= 0.5)
+
+    for expanded: CGFloat in [1020, 940, 900] {
+        window.setContentSize(NSSize(width: expanded, height: 420))
+        reader.settle(in: window)
+        #expect(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true) === cell)
+        #expect(cell.subviews.first === host)
+        #expect(host.frame.width == width)
+        #expect(abs(host.frame.minX - (cell.bounds.width - width) / 2) <= 0.5)
+        #expect(reader.table.rect(ofRow: 0).height == height)
+        try check()
+    }
+}
