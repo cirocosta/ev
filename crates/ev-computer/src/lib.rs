@@ -103,13 +103,18 @@ pub fn clean_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
 
 /// Decode, crop, fit, and re-encode an artifact image for model-visible
 /// viewing: png, jpeg, or gif by content (an animated gif contributes its
-/// first frame), never the original bytes.
+/// first frame), never the original bytes. A phone's jpeg says how to turn
+/// it; the turn goes into the pixels first, so `crop` counts them as an
+/// image viewer shows them.
 pub fn artifact_png(
     data: &[u8],
     crop: Option<Crop>,
     downsample: Option<FitBox>,
 ) -> Result<(Vec<u8>, u32, u32), Error> {
-    use image::{GenericImageView, ImageFormat, ImageReader};
+    use image::{
+        DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
+        metadata::Orientation,
+    };
     if downsample.is_some_and(|fit| fit.width == 0 || fit.height == 0) {
         return Err("downsample width and height must be positive".into());
     }
@@ -142,7 +147,11 @@ pub fn artifact_png(
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     let mut decode = ImageReader::with_format(Cursor::new(data), format);
     decode.limits(limits);
-    let mut image = decode.decode()?;
+    let mut decoder = decode.into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    let (source_width, source_height) = image.dimensions();
     if let Some(crop) = crop {
         let right = u64::from(crop.x) + u64::from(crop.width);
         let bottom = u64::from(crop.y) + u64::from(crop.height);
@@ -391,6 +400,35 @@ mod tests {
                 .to_string()
                 .contains("exceeds 16 MiB")
         );
+    }
+
+    #[test]
+    fn artifact_png_turns_a_phone_jpeg_upright_before_the_crop() {
+        use image::{GenericImageView, ImageEncoder};
+        // red on the left half, blue on the right.
+        let pixels = image::RgbImage::from_fn(32, 16, |x, _| {
+            image::Rgb(if x < 16 { [255, 0, 0] } else { [0, 0, 255] })
+        });
+        // orientation 6 in a big-endian exif block: turn clockwise to show.
+        let exif = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let mut jpeg = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut jpeg);
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder
+            .write_image(&pixels, 32, 16, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let (_, width, height) = artifact_png(&jpeg, None, None).unwrap();
+        assert_eq!((width, height), (16, 32));
+        // the lower half exists only once the picture stands upright.
+        let crop = Crop {
+            x: 0,
+            y: 16,
+            width: 16,
+            height: 16,
+        };
+        let (png, ..) = artifact_png(&jpeg, Some(crop), None).unwrap();
+        let [red, _, blue, _] = image::load_from_memory(&png).unwrap().get_pixel(8, 8).0;
+        assert!(red < 40 && blue > 215, "red {red}, blue {blue}");
     }
 
     #[test]
