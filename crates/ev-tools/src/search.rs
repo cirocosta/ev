@@ -991,6 +991,18 @@ mod tests {
 
     #[test]
     fn a_walk_ahead_ends_with_the_search() {
+        // a walk that outlives its search would keep the call from returning.
+        let (ended, end) = mpsc::channel();
+        let searches = std::thread::spawn(move || {
+            end_searches_early();
+            ended.send(()).unwrap();
+        });
+        let end = end.recv_timeout(std::time::Duration::from_secs(60));
+        assert_ne!(end, Err(mpsc::RecvTimeoutError::Timeout));
+        searches.join().unwrap();
+    }
+
+    fn end_searches_early() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
         for index in 0..64 {
@@ -1010,15 +1022,14 @@ mod tests {
                 if taken > 1 {
                     return Ok(true);
                 }
-                // one more batch fits the channel, so by then the walk
-                // waits to send the one after.
                 std::thread::sleep(std::time::Duration::from_millis(wait));
                 cancelled.store(cancel, Ordering::Release);
                 answer()
             });
             (result.map_err(|error| error.to_string()), taken)
         };
-        // the walk is still going, or blocked at the channel.
+        // the wait only makes it likely that the walk is blocked at the
+        // channel by then, and not still going. The outcomes are the same.
         for wait in [0, 0, 0, 30] {
             let interrupted = Err(INTERRUPTED.to_owned());
             assert_eq!(run(false, || Ok(true), wait), (Ok(()), 64));
@@ -1029,8 +1040,10 @@ mod tests {
             assert_eq!(refused, (Err("refused".to_owned()), 1));
             let (result, taken) = run(true, || Ok(true), wait);
             assert_eq!(result, interrupted);
-            // cut off within the batches already walked when it was blocked.
-            assert!(wait == 0 || taken == 3, "{taken} files");
+            // the channel holds the second file, and the walk may have the
+            // third in hand. It reaches a fourth only once the second is
+            // received, and by then the search is cancelled.
+            assert!(taken <= 3, "{taken} files");
         }
     }
 
