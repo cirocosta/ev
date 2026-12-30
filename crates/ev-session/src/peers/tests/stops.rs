@@ -415,6 +415,47 @@ fn a_stop_withdraws_a_task_still_queued_behind_another_turn() {
 }
 
 #[test]
+fn a_stop_before_a_local_child_launches_starts_nothing() {
+    for now in [false, true] {
+        let fixture = Fixture::new();
+        let parent = fixture.session("stopper", &new_id(), None);
+        let child = child_of(&parent, "worker");
+        // the first launch fails for lack of a resource; the retry waits.
+        crate::delegation::faults::unavailable(&child, 1);
+        let task = json!({"task":"work","provider":"test","model":"worker"});
+        delegate(&parent, "worker", task);
+        let result = delegate(
+            &parent,
+            "stop",
+            json!({"action":"stop","session":child,"now":now}),
+        );
+        assert_eq!(
+            result.text,
+            format!("subagent {child}: stopped before it started; status interrupted")
+        );
+        wait(|| status_of(&parent, &child) == "interrupted");
+        assert!(!fixture.manager.path(&child).exists());
+        assert!(fixture.script("worker").requests().is_empty());
+    }
+}
+
+#[test]
+fn a_task_submitted_after_its_stop_is_interrupted() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("stopper", &new_id(), None);
+    let id = child_of(&parent, "worker");
+    // as when the launch has created it, and not yet submitted its task.
+    let child = fixture.child(&parent, "worker", "worker");
+    hold(&fixture.script("worker"));
+    delegate(&parent, "stop", stop(&id));
+    parent.resume_delegations();
+    wait(|| status_of(&parent, &id) == "interrupted");
+    let task = crate::delegation::derive(&format!("{id}/task"));
+    assert!(lock(&child.inner).state.seen(&task));
+    wait(|| lock(&child.inner).state.turn.is_none());
+}
+
+#[test]
 fn now_interrupts_at_once_and_sends_the_child_nothing() {
     let fixture = Fixture::new();
     let (parent, child) = working_child(&fixture);
