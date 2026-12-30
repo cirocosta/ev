@@ -179,6 +179,16 @@ async fn voice_preflight_and_replay_keep_the_attached_room_current() {
         .unwrap();
 }
 
+async fn show(rig: &mut Rig, tab: usize) {
+    rig.desk().activate_tab(tab);
+    wait(rig, "live session displayed", |r| {
+        r.desk()
+            .feed()
+            .is_some_and(|feed| feed.snapshot().status == Status::Live)
+    })
+    .await;
+}
+
 async fn scenario() {
     let scratch = Scratch::new();
     let key_a = SessionKey::new("owner-a", "shared");
@@ -234,13 +244,8 @@ async fn scenario() {
     })
     .await;
     let tab_a = rig.desk().tabs().find(&key_a).unwrap();
-    rig.desk().activate_tab(tab_a);
-    wait(&mut rig, "A displayed", |r| {
-        r.desk()
-            .feed()
-            .is_some_and(|feed| feed.snapshot().status == Status::Live)
-    })
-    .await;
+    let tab_b = rig.desk().tabs().find(&key_b).unwrap();
+    show(&mut rig, tab_a).await;
     let wav_a = scratch.path("a.wav");
     let wav_b = scratch.path("b.wav");
 
@@ -268,10 +273,43 @@ async fn scenario() {
     assert!(!ev_voice::audio::room_owns_microphone());
     no_request(&a).await;
 
+    // Lose B's admission reply before requesting A. The pinned
+    // release succeeds, but B still finishes in Error.
+    show(&mut rig, tab_b).await;
+    rig.desk()
+        .fixture_voice_action(&key_b, "start", &scratch.path("lost.wav"));
+    let lost = preflight(&b).await;
+    let attempt = lost.attempt.clone();
+    reply(lost, "200 OK", "\"ready\"").await;
+    wait(&mut rig, "lost admission", |r| {
+        r.desk().fixture_voice_state().phase == VoicePhase::Joining
+    })
+    .await;
+    drop(Request::next(&b, "POST", BASE).await);
+    let release = Request::next(&b, "DELETE", BASE).await;
+    assert_eq!(release.attempt, attempt);
+    reply(release, "500 Internal Server Error", "{}").await;
+    wait(&mut rig, "unconfirmed lost admission", |r| {
+        r.desk()
+            .fixture_voice_state()
+            .message
+            .contains("Release unconfirmed")
+    })
+    .await;
+
+    show(&mut rig, tab_a).await;
     rig.desk().fixture_voice_action(&key_a, "start", &wav_a);
     let ready = preflight(&a).await;
     let checked = ready.attempt.clone();
     reply(ready, "200 OK", "\"ready\"").await;
+    wait(&mut rig, "checked move from failed admission", |r| {
+        r.rect_of("Retry release").is_some()
+    })
+    .await;
+    let retry = Request::next(&b, "DELETE", BASE).await;
+    assert_eq!(retry.attempt, attempt);
+    no_request(&a).await;
+    reply(retry, "204 No Content", "").await;
     wait(&mut rig, "A admission", |r| {
         r.desk().fixture_voice_state().phase == VoicePhase::Joining
     })
@@ -284,14 +322,7 @@ async fn scenario() {
     let old = Request::next(&a, "GET", &format!("{BASE}/r?since=1")).await;
 
     // A remains audible while B is checked; no release or B admission on Disabled.
-    let tab_b = rig.desk().tabs().find(&key_b).unwrap();
-    rig.desk().activate_tab(tab_b);
-    wait(&mut rig, "B displayed", |r| {
-        r.desk()
-            .feed()
-            .is_some_and(|feed| feed.snapshot().status == Status::Live)
-    })
-    .await;
+    show(&mut rig, tab_b).await;
     rig.desk().fixture_voice_action(&key_b, "start", &wav_b);
     let blocked = preflight(&b).await;
     pcm(&mut media, 1, 0x42).await;
