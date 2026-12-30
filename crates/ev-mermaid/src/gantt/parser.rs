@@ -610,6 +610,7 @@ mod tests {
 
     #[test]
     fn standalone_dates_and_named_rules_do_not_mask_each_other() {
+        assert!(!c::validate_format("[monday]"));
         // Monday before the Unix epoch tests Euclidean weekday arithmetic.
         let start = c::date("1969-12-29", "YYYY-MM-DD").unwrap() + 12 * 3_600_000;
         for format in [
@@ -641,6 +642,17 @@ mod tests {
                 }
             }
 
+            let mut included = Config {
+                format: format.into(),
+                excludes: ["monday".into()].into_iter().collect(),
+                includes: [c::iso(start)].into_iter().collect(),
+                ..Config::default()
+            };
+            included.prepare_exclusions();
+            assert!(included.date_rules);
+            assert!(!excluded(start, &included));
+            assert!(excluded(start + 7 * c::DAY, &included));
+
             let mut custom = Config {
                 format: format.into(),
                 ..Config::default()
@@ -662,13 +674,15 @@ mod tests {
                 ..Config::default()
             };
             unknown.excludes.insert("unknown".into());
+            unknown.excludes.insert("friday".into());
             unknown.prepare_exclusions();
             assert!(unknown.date_rules);
             assert!(!excluded(start, &unknown));
-            assert!(!excluded(
-                c::date("9999-12-31", "YYYY-MM-DD").unwrap(),
-                &unknown
-            ));
+            let boundary = c::date("9999-12-31", "YYYY-MM-DD").unwrap();
+            assert_eq!(
+                excluded(boundary, &unknown),
+                reference_excluded(boundary, &unknown)
+            );
         }
     }
 }
