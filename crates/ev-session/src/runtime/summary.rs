@@ -341,6 +341,20 @@ fn recent_records<'a>(
                 Err(_) => break,
             },
         };
+        // A call too large to quote takes its results with it, and nothing
+        // else: older exchanges can still use the room.
+        if !complete
+            && message
+                .tool_calls
+                .iter()
+                .any(|call| pending_calls.contains(call.id.as_str()))
+        {
+            for (_, record) in recent.drain(coherent..) {
+                *remaining += record.bytes.len() + 1;
+            }
+            pending_calls.clear();
+            continue;
+        }
         *remaining -= bytes.len() + 1;
         recent.push((
             index,
@@ -723,6 +737,33 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0]["text"], "original task");
         assert_eq!(records[1]["text"], "DO NOT PUBLISH");
+        assert_eq!(value["omitted_records"], 2);
+    }
+
+    #[test]
+    fn a_call_too_large_to_quote_does_not_drop_older_exchanges() {
+        let exchange = |id: &str, bytes: usize| {
+            let arguments = json!({"content":"x".repeat(bytes)});
+            [call(id, arguments), result(id, "done")]
+        };
+        let mut messages = vec![message("user", "original task")];
+        messages.extend(exchange("first", 10));
+        messages.extend(exchange("second", 10));
+        messages.extend(exchange("large", 40_000));
+        messages.push(message("user", "steering"));
+        messages.extend(exchange("last", 10));
+        let value = transcript(messages, 0, 32_000);
+        let records = value["records"].as_array().unwrap();
+        let ids = |field: fn(&Value) -> &Value| -> Vec<_> {
+            records
+                .iter()
+                .filter_map(|item| field(item).as_str())
+                .collect()
+        };
+        let kept = ["first", "second", "last"];
+        assert_eq!(ids(|item| &item["tool_calls"][0]["id"]), kept);
+        assert_eq!(ids(|item| &item["tool_call_id"]), kept);
+        assert_eq!(records[5]["text"], "steering");
         assert_eq!(value["omitted_records"], 2);
     }
 
