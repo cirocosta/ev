@@ -119,6 +119,12 @@ final class SessionStart {
             guard model.client(for: attempt.machine) != nil else { throw URLError(.cannotFindHost) }
             throw StartRefusal(StartPairing.replaced)
         }
+        // A retry stays on its original machine even if automatic placement
+        // would send a new start elsewhere. Keep the attempt on refusal.
+        let destination = model.machines.first { $0.client === client }
+        guard destination?.isCompatible == true else {
+            throw StartRefusal(destination?.error?.summary ?? "Wait for the original machine to reconnect.")
+        }
         let server: ServerInfo? = if attempt.requiresGuardedInput {
             try await attempt.requireGuardedServer(on: client, in: model)
         } else {
