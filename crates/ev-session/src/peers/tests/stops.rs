@@ -502,6 +502,27 @@ fn a_stop_that_cannot_be_recorded_cannot_promise_an_idle_task_wont_run() {
 }
 
 #[test]
+fn a_stop_does_not_confirm_interruption_of_an_uncertain_input() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("stopper", &new_id(), None);
+    let child = fixture.child(&parent, "worker", "worker");
+    let id = id_of(&child);
+    lock(&child.inner).journal.fail_next_sync();
+    let task = Input {
+        id: crate::delegation::derive(&format!("{id}/task")),
+        text: "task".into(),
+        mode: "queue".into(),
+        from: ev_protocol::INPUT_FROM_PARENT.into(),
+        ..Default::default()
+    };
+    assert!(child.submit("parent", task).is_err());
+    assert!(lock(&child.inner).journal.pending());
+    let result = delegate(&parent, "stop", stop(&id));
+    assert!(result.failed, "{}", result.text);
+    assert!(!delegation_terminal(&parent, &id));
+}
+
+#[test]
 fn an_immediate_stop_of_an_unaccepted_local_task_is_not_acknowledged_as_interrupted() {
     let fixture = Fixture::new();
     let parent = fixture.session("stopper", &new_id(), None);

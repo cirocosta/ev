@@ -833,8 +833,20 @@ impl Session {
         drop(lock(&session.local_launch));
         let mut task = child_task(&session, child);
         let input = derive(&format!("{child}/task"));
-        if task.turn.is_none() && task.outcome.is_none() && lock(&session.inner).state.seen(&input)
-        {
+        if task.turn.is_none() && task.outcome.is_none() {
+            let owner = lock(&session.inner);
+            // Repair can accept an input. Check its absence and the health
+            // of the journal together before relying on the durable stop.
+            if !owner.state.seen(&input) {
+                crate::check_loaded(&owner)?;
+                if stop.now || stop.record_error.is_some() || owner.journal.pending() {
+                    return Err(SessionError::unavailable(
+                        "delegated input has not been accepted; interruption is not verified",
+                    ));
+                }
+                return Ok(None);
+            }
+            drop(owner);
             // a discard of input delivered meanwhile succeeds, and its turn
             // is interrupted below.
             session.discard_for("parent", &input, "stopped by the parent")?;
@@ -844,18 +856,9 @@ impl Session {
             // one without a turn is a discard, as this stop's, or a close.
             return Ok(task.outcome.filter(|_| task.turn.is_some()));
         }
-        // a task never submitted has no turn, and any the child runs is not
-        // the task's.
-        let Some(turn) = task.turn else {
-            let owner = lock(&session.inner);
-            crate::check_loaded(&owner)?;
-            if stop.now || stop.record_error.is_some() || owner.journal.pending() {
-                return Err(SessionError::unavailable(
-                    "delegated input has not been accepted; interruption is not verified",
-                ));
-            }
-            return Ok(None);
-        };
+        let turn = task.turn.ok_or_else(|| {
+            SessionError::unavailable("delegated input has no verified turn or discard")
+        })?;
         match session.interrupt("parent", &turn) {
             Ok(()) => Ok(None),
             // refused because the turn ended meanwhile.
