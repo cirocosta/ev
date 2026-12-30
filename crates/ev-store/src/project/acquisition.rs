@@ -1151,6 +1151,16 @@ mod tests {
             .unwrap()
     }
 
+    async fn wait_for_fetch_writers(cache: &Path) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while matches!(fetch::pending(cache), Err(Error::Conflict(_))) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn a_fetch_refuses_malformed_objects() {
         let (source, state) = (private_directory(), private_directory());
@@ -1162,14 +1172,34 @@ mod tests {
             repository: source.path().to_str().unwrap().into(),
             base_branch: "main".into(),
         };
-        let fetched = provisioner
-            .resolve(&definition, &CancellationToken::new())
-            .await;
-        assert!(fetched.is_err(), "{fetched:?}");
-        // nor does it keep what it read of them.
-        let packs = provisioner.cache(&definition.endpoint_hash());
-        let mut packs = stdfs::read_dir(packs.join("objects/pack")).unwrap();
-        assert!(packs.next().is_none());
+        let cancel = CancellationToken::new();
+        let fetched = provisioner.resolve(&definition, &cancel).await;
+        assert!(matches!(fetched, Err(Error::Invalid(_))), "{fetched:?}");
+
+        // Git can report the failure while a helper still holds the lock.
+        // A retry against a repaired branch must discard the rejected pack.
+        let cache = provisioner.cache(&definition.endpoint_hash());
+        wait_for_fetch_writers(&cache).await;
+        let rejected = stdfs::read_dir(cache.join("objects/pack"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        let path = source.path();
+        let bad = git(path, &["rev-parse", "main"], None);
+        git(path, &["update-ref", "-d", "refs/heads/main"], None);
+        git(path, &["commit", "--allow-empty", "-m", "fixed"], None);
+        let tip = git(path, &["rev-parse", "main"], None);
+        assert_eq!(
+            provisioner.resolve(&definition, &cancel).await.unwrap(),
+            tip
+        );
+        assert!(rejected.iter().all(|pack| !pack.exists()), "{rejected:?}");
+        assert!(
+            !provisioner
+                .contains(&definition.repository, &bad, &cancel)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1368,13 +1398,7 @@ mod tests {
         assert!(matches!(busy, Err(Error::Conflict(_))), "{busy:?}");
         assert!(abandoned.iter().all(|path| path.exists()));
         drop(writer);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while matches!(fetch::pending(&cache), Err(Error::Conflict(_))) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_fetch_writers(&cache).await;
         drop(feed);
         git(source.path(), &[&commit[..], &["two"]].concat(), None);
         let tip = git(source.path(), &["rev-parse", "main"], None);
