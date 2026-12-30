@@ -4,16 +4,17 @@ import Foundation
 /// A model catalog belongs to one client and the defaults read with it.
 struct StartCatalogKey: Equatable {
     var client: UUID
-    var model: String?
-    var provider: String?
-    var effort: String?
+    var model: String
+    var provider: String
+    var effort: String
     var retry: Int
 
-    init(_ machine: Machine, retry: Int) {
+    init?(_ machine: Machine, retry: Int) {
+        guard machine.isCompatible, let defaults = machine.info?.defaults else { return nil }
         client = machine.client.cacheScope
-        model = machine.info?.defaults.model
-        provider = machine.info?.defaults.provider
-        effort = machine.info?.defaults.effort
+        model = defaults.model
+        provider = defaults.provider
+        effort = defaults.effort
         self.retry = retry
     }
 }

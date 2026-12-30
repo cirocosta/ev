@@ -47,8 +47,8 @@ actor ScriptedHTTP: LocalTransport {
 
 private let profile = Profile(id: newID(), name: "Testing", instructions: "Before", project: nil, revision: "v1")
 
-@Test func `a mismatched server stops discovery before the catalog requests`() async {
-    let server = evAPIVersion + 1
+@Test(arguments: [evAPIVersion - 1, evAPIVersion + 1])
+func `a mismatched server stops discovery before the catalog requests`(server: Int) async {
     let script = ScriptedHTTP(on: SampleChapter().domain, api: server)
     let issue = DaemonError.invalid("The server uses API \(server). This app needs API \(evAPIVersion).")
     await #expect(throws: issue) { try await Daemon(http: script).catalog() }

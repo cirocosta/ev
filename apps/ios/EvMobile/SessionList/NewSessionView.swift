@@ -66,7 +66,8 @@ struct NewSessionView: View {
 
     var body: some View {
         NewSessionForm(
-            mode: field.mode, issues: issues, photos: photos, progress: progress, error: error,
+            mode: field.mode, issues: issues, photos: photos, progress: progress,
+            error: error ?? (target == nil ? model.error : target?.error)?.summary,
             focused: $focused
         ) {
             chips
@@ -151,7 +152,7 @@ struct NewSessionView: View {
             }
         }
         .onChange(of: model.machines.map(\.id)) { machine = model.present(machine) }
-        // again once the machine's defaults arrive with the first poll.
+        // wait for a compatible server and its defaults before asking for models.
         .task(id: catalogKey) { await loadCatalog() }
         .onAppear {
             if case let .machine(url) = scope {
@@ -229,13 +230,7 @@ struct NewSessionView: View {
     /// The chosen machine, or the least busy one that answers: fewest
     /// sessions at work, then the lowest load.
     var target: Machine? {
-        if let machine, let chosen = model.machines.first(where: { $0.id == machine }) {
-            return chosen
-        }
-        return model.machines.filter { $0.error == nil }.min { a, b in
-            let (x, y) = (a.running + a.waiting, b.running + b.waiting)
-            return x != y ? x < y : (a.info?.host?.cpuPressure ?? 1) < (b.info?.host?.cpuPressure ?? 1)
-        }
+        model.startTarget(machine)
     }
 
     func name(of url: URL?) -> String {
@@ -257,7 +252,8 @@ private extension NewSessionView {
     /// `create`, with the choice checked where it goes.
     func start(live: Bool = false) async {
         let selected = payload
-        guard let target, canBegin, live ? catalog != nil || retries(live: true) : selected.canSend else { return }
+        guard let target, target.isCompatible, canBegin,
+              live ? catalog != nil || retries(live: true) : selected.canSend else { return }
         let asked = showing.current
         starting = true
         error = nil
@@ -368,7 +364,7 @@ private extension NewSessionView {
             ComposerAction(
                 title: resumable != nil ? "Resume" : mode == .goal ? "Set Goal" : "Start",
                 symbol: mode == .goal ? "flag.fill" : "arrow.up",
-                look: starting ? .busy : canBegin && target != nil && payload.canSend ? .ready : .idle,
+                look: starting ? .busy : canBegin && target?.isCompatible == true && payload.canSend ? .ready : .idle,
                 accent: glow
             ) {
                 Task { await start() }

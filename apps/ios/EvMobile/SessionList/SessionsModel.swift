@@ -49,6 +49,9 @@ final class SessionsModel {
     /// the newest response applied; an older response arrives too late.
     private var started: [URL: Int] = [:]
     private var accepted: [URL: Int] = [:]
+    /// An archive can retire a response without verifying the server.
+    /// Only the latest requested version check can satisfy that check.
+    @ObservationIgnored private var checking: [URL: Int] = [:]
     /// Servers with a read after an archive on its way; true: one more owed.
     @ObservationIgnored private var catchingUp: [URL: Bool] = [:]
     @ObservationIgnored private var openSessions = 0
@@ -127,28 +130,23 @@ final class SessionsModel {
         if only == nil {
             polls += 1
         }
-        let jobs = machines.filter { only == nil || $0.id == only }.map { machine in
-            let generation = started[machine.id, default: 0] + 1
-            started[machine.id] = generation
-            return (machine.id, generation, machine.client, tags[machine.id])
-        }
+        let jobs = machines.filter { only == nil || $0.id == only }.map { startPoll($0, info: info) }
         let fetch = fetch
-        let epoch = epoch
-        await withTaskGroup(of: (URL, Int, Result<Fetched, Error>).self) { group in
-            for (id, generation, client, tag) in jobs {
-                group.addTask { await (id, generation, Result { try await fetch(client, info, tag) }) }
+        await withTaskGroup(of: (Poll, Result<Fetched, Error>).self) { group in
+            for job in jobs {
+                group.addTask {
+                    let result = await Result { try await fetch(job.client, job.info, job.tag) }
+                    return (job, result)
+                }
             }
-            for await (id, generation, result) in group {
-                // a session opened while this was in flight: resting the
-                // poll stops new requests, and this stops the one already
-                // sent from redrawing the lists under it.
-                guard epoch == self.epoch else { continue }
-                apply(result, from: id, generation: generation)
+            for await (job, result) in group where !Task.isCancelled {
+                apply(result, to: job)
             }
         }
     }
 
-    private func apply(_ result: Result<Fetched, Error>, from id: URL, generation: Int) {
+    private func apply(_ result: Result<Fetched, Error>, to poll: Poll) {
+        let (id, generation) = (poll.id, poll.generation)
         // a poll, a pull, and a command can overlap; an answer to an older
         // request than the one shown would bring back stale rows.
         guard generation > accepted[id, default: 0], let i = machines.firstIndex(where: { $0.id == id }) else { return }
@@ -157,36 +155,56 @@ final class SessionsModel {
         var changed = false
         switch result {
         case let .success(fetched):
+            if checking[id] == generation, fetched.info != nil {
+                checking[id] = nil
+            }
+            // opening a session rests the lists, but another machine's
+            // first version check can still start its notifications.
+            guard poll.epoch == epoch else {
+                if !machines[i].isCompatible, let info = fetched.info {
+                    machines[i].info = info
+                    machines[i].error = nil
+                }
+                return
+            }
             // nil: the server sent no rows, and the ones kept still hold.
             if let mine = adopt(fetched, at: i) {
                 changed = mine != snapshots[id]
                 snapshots[id] = mine
             }
         case let .failure(error):
-            // a server that did not answer keeps its last sessions.
+            // transient failures keep the rows. A different API invalidates
+            // both the machine's capabilities and actions on the old rows.
+            if let refusal = error as? EvError, refusal.status == 0, refusal.code == "incompatible" {
+                changed = discardIncompatible(at: i)
+            } else if poll.epoch != epoch {
+                return
+            }
             if let text = ErrorText(error) {
                 machines[i].error = text
                 machines[i].lastSeen = seen[id]
             }
         }
-        // the fleet's list is filtered and sorted again only for a machine
-        // whose sessions changed: most polls of most machines bring what
-        // was there, and a failed one brings nothing.
         if changed {
-            arranges += 1
-            let next = arrange(machines.map { snapshots[$0.id] ?? [] })
-            if next != sessions {
-                FrameMeter.note("list")
-                sessions = next
-            }
-            let assistant = Self.assistant(in: snapshots[id])
-            if assistant != assistantSessions[id] {
-                assistantSessions[id] = assistant
-            }
-            recount()
+            publishRows(changedOn: id)
         }
         settleReach()
         loaded = true
+    }
+
+    /// Only filter and sort the fleet when a machine's sessions changed.
+    private func publishRows(changedOn id: URL) {
+        arranges += 1
+        let next = arrange(machines.map { snapshots[$0.id] ?? [] })
+        if next != sessions {
+            FrameMeter.note("list")
+            sessions = next
+        }
+        let assistant = Self.assistant(in: snapshots[id])
+        if assistant != assistantSessions[id] {
+            assistantSessions[id] = assistant
+        }
+        recount()
     }
 
     /// What the machines' answers add up to: who failed, and who is
@@ -231,6 +249,7 @@ final class SessionsModel {
             // what it said under the old pairing, and any answer to it
             // still on its way: the generation it carries is now too old.
             accepted[id] = started[id, default: 0]
+            checking[id] = nil
             snapshots[id] = nil
             assistantSessions[id] = nil
             tags[id] = nil
@@ -366,6 +385,25 @@ extension SessionsModel {
         var keepsLabels: Bool
     }
 
+    private func discardIncompatible(at i: Int) -> Bool {
+        let id = machines[i].id
+        if machines[i].info != nil {
+            invalidateDiscussions(at: i)
+            machines[i].info = nil
+        }
+        machines[i].tally([])
+        tags[id] = nil
+        labelled[id] = nil
+        return snapshots.removeValue(forKey: id) != nil
+    }
+
+    private func invalidateDiscussions(at i: Int) {
+        let owner = machines[i].client.cacheScope
+        for (key, discussion) in pullDiscussions where key.owner == owner {
+            discussion.ownerEvidenceChanged()
+        }
+    }
+
     /// Records what server `i` said and labels its sessions with it. Nil
     /// when its sessions are as the snapshot has them: a poll brings the
     /// same list most times, and a thousand rows are then neither decoded
@@ -378,10 +416,7 @@ extension SessionsModel {
                previous.build != info.build || previous.api != info.api
                || Set(previous.capabilities) != Set(info.capabilities)
             {
-                let owner = machines[i].client.cacheScope
-                for (key, discussion) in pullDiscussions where key.owner == owner {
-                    discussion.ownerEvidenceChanged()
-                }
+                invalidateDiscussions(at: i)
             }
             machines[i].info = info
         }
@@ -487,9 +522,8 @@ extension SessionsModel {
         info: Bool,
         tag: String?
     ) async throws -> Fetched {
-        async let list = client.sessions(unless: tag)
-        let info = info ? try? await client.info() : nil
-        let listed = try await list
+        let info = info ? try await client.info() : nil
+        let listed = try await client.sessions(unless: tag)
         return Fetched(sessions: listed.sessions, info: info, tag: listed.tag)
     }
 }
@@ -532,31 +566,33 @@ extension SessionsModel {
         }
     }
 
+    private func startPoll(_ machine: Machine, info: Bool) -> Poll {
+        let id = machine.id
+        let generation = started[id, default: 0] + 1
+        started[id] = generation
+        // a refresh can overtake a poll checking the version. In that case
+        // the newer request must verify the server for itself.
+        let check = info || !machine.isCompatible || machine.error != nil || checking[id] != nil
+        if check {
+            checking[id] = generation
+        }
+        return Poll(id: id, generation: generation, client: machine.client, info: check, tag: tags[id], epoch: epoch)
+    }
+
     /// A request for each machine that is not still answering one.
     private func duePolls() -> [Poll] {
         let info = polls % 10 == 0
         polls += 1
         return machines.filter { !polling.contains($0.id) }.map { machine in
             polling.insert(machine.id)
-            let generation = started[machine.id, default: 0] + 1
-            started[machine.id] = generation
-            // a machine that was busy on the rounds that ask who it is.
-            let info = info || machine.info == nil
-            return Poll(
-                id: machine.id, generation: generation, client: machine.client, info: info,
-                tag: tags[machine.id], epoch: epoch
-            )
+            return startPoll(machine, info: info)
         }
     }
 
     private func answer(_ poll: Poll) async {
         let result = await Result { try await fetch(poll.client, poll.info, poll.tag) }
         polling.remove(poll.id)
-        // the lists left the screen and the request was cancelled, which
-        // says nothing of the machine. or a session opened while this was
-        // in flight: resting the poll stops new requests, and this stops
-        // the one already sent from redrawing the lists under it.
-        guard !Task.isCancelled, poll.epoch == epoch else { return }
-        apply(result, from: poll.id, generation: poll.generation)
+        guard !Task.isCancelled else { return }
+        apply(result, to: poll)
     }
 }
