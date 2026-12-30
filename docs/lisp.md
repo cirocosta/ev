@@ -208,6 +208,9 @@ consumer as soon as its own inputs are ready, without waiting for unrelated
 reads. The result preserves the requested shape and omits prerequisites
 unless you request them too. A recipe runs at most once per program,
 including across `resolve` calls; two separate recipes do not share a reply.
+A graph checks demanded argument projections as each source reply arrives,
+without waiting for the consumer's other inputs. It checks cached source
+replies before starting any reads in the graph.
 
 ```lisp
 (let pointer (defer "read_file" {"path":"path.txt"})
@@ -216,7 +219,12 @@ including across `resolve` calls; two separate recipes do not share a reply.
 ```
 
 In this example, `path.txt` contains the target path with no trailing
-newline. A recipe can take projections from more than one prerequisite.
+newline. After a native editor save, a graph read counts as reading the
+whole file only if the read is complete and the resolved output gives the
+program its exact content (for example, `data.content` above). Metadata-only
+projections and hidden prerequisites do not clear the write guard.
+
+A recipe can take projections from more than one prerequisite.
 For example, use the path and line number from a search match to read
 just that line:
 

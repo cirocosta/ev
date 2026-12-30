@@ -238,7 +238,9 @@ pub struct GraphNode {
 /// Run-local callbacks for the owner thread. Values and budgets stay in the VM.
 pub trait GraphDriver {
     fn materialize(&mut self, recipe: u32) -> Result<DeferredCall, String>;
-    fn accept(&mut self, result: ResolvedReply) -> Result<(), String>;
+    /// Validates demanded projections. Returns whether the resolved output
+    /// exposes the plain `read_file` content window, if this reply has one.
+    fn accept(&mut self, result: ResolvedReply) -> Result<bool, String>;
     fn finish(&mut self) -> Result<(), String>;
 }
 

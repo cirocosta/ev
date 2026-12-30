@@ -170,8 +170,9 @@ fn a_program_edit_is_a_change_of_the_session() {
 
 #[test]
 fn only_a_resolve_that_returned_counts_as_reading_a_human_save() {
-    check_failed_resolve_does_not_observe_save(
+    check_resolve_does_not_observe_save(
         r#"(resolve [(defer "read_file" {"path":"a"}) (defer "read_file" {"path":"missing"})])"#,
+        None,
     );
 }
 
@@ -202,29 +203,47 @@ fn projected_read_data_cannot_authorize_a_deferred_write() {
 
 #[test]
 fn invalid_projected_output_does_not_observe_a_human_save() {
-    check_failed_resolve_does_not_observe_save(
+    check_resolve_does_not_observe_save(
         r#"(let a (defer "read_file" {"path":"a"})
              (resolve {"content":(get a "data" "content") "invalid":(get a "data" "missing")}))"#,
+        None,
     );
 }
 
-fn check_failed_resolve_does_not_observe_save(failed: &str) {
+#[test]
+fn metadata_only_graph_output_does_not_observe_a_human_save() {
+    check_resolve_does_not_observe_save(
+        r#"(let a (defer "read_file" {"path":"a"}) (resolve (get a "data" "total_lines")))"#,
+        Some("1"),
+    );
+}
+
+#[test]
+fn hidden_graph_prerequisite_does_not_observe_a_human_save() {
+    check_resolve_does_not_observe_save(
+        r#"(let a (defer "read_file" {"path":"a"})
+               indirect (defer "read_file" {"path":(get a "data" "path") "start_line":2})
+             (resolve (get indirect "data" "content")))"#,
+        Some(r#""""#),
+    );
+}
+
+fn check_resolve_does_not_observe_save(source: &str, expected: Option<&str>) {
     let plain = || Message {
         role: "assistant".into(),
         text: "ok".into(),
         ..Default::default()
     };
     let write = r#"(call "write_file" {"path":"a","content":"model"})"#;
+    let seen = format!(
+        r#"(do (resolve (get (defer "read_file" {{"path":"a"}}) "data" "content")) {write})"#
+    );
     let script = Script::new(vec![
         program("before", r#"(call "read_file" {"path":"a"})"#),
         plain(),
-        program("failed", failed),
+        program("probe", source),
         program("blind", write),
-        program(
-            "resolved",
-            r#"(resolve [(defer "read_file" {"path":"a"})])"#,
-        ),
-        program("seen", write),
+        program("seen", &seen),
         plain(),
     ]);
     let (root, manager, session) = fixture(&script);
@@ -243,11 +262,15 @@ fn check_failed_resolve_does_not_observe_save(failed: &str) {
         let ends = ends.iter().filter(|e| text(e, "type") == "turn.end");
         ends.count() == 2 && text(&session.info(), "status") == "idle"
     });
-    let failed = outer(&session, "failed");
-    assert_eq!(failed["failed"], true, "{failed}");
-    let message = text(&failed, "text");
-    assert!(serde_json::from_str::<Value>(message).is_err(), "{message}");
-    assert!(!message.contains("human\\n"), "{message}");
+    let probe = outer(&session, "probe");
+    let message = text(&probe, "text");
+    assert_eq!(probe["failed"], expected.is_none(), "{probe}");
+    if let Some(expected) = expected {
+        assert_eq!(message, expected);
+    } else {
+        assert!(serde_json::from_str::<Value>(message).is_err(), "{message}");
+        assert!(!message.contains("human\\n"), "{message}");
+    }
     let blind = outer(&session, "blind");
     assert_eq!(blind["failed"], true, "{}", text(&blind, "text"));
     assert!(text(&blind, "text").contains("native human editor"));
