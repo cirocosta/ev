@@ -12,12 +12,6 @@ extension SessionInfo {
         case let .machine(url): server == url
         }
     }
-
-    /// Whether a search for `query`, trimmed and not empty, finds it.
-    func matches(_ query: String) -> Bool {
-        displayTitle.localizedCaseInsensitiveContains(query) || cwd.localizedCaseInsensitiveContains(query)
-            || labels.contains { $0.description.utf8.elementsEqual(query.utf8) }
-    }
 }
 
 struct SessionSections {
@@ -34,8 +28,12 @@ extension [SessionInfo] {
     /// The rows a list shows for its scope and query, in section order.
     func sections(in scope: Scope, query: String) -> SessionSections {
         let q = query.trimmingCharacters(in: .whitespaces)
+        let pair = SessionLabel(entry: q)
         var sections = SessionSections()
-        for row in self where row.within(scope) && (q.isEmpty || row.matches(q)) {
+        for row in self where row.within(scope) {
+            guard q.isEmpty || pair.map(row.labels.contains) == true
+                || row.displayTitle.localizedCaseInsensitiveContains(q)
+                || row.cwd.localizedCaseInsensitiveContains(q) else { continue }
             if row.needsAttention {
                 sections.needs.append(row)
             } else if row.isAtWork {
