@@ -184,3 +184,62 @@ fn shell_lifecycle_terminal_capacity_rejection_fences_without_pending_write() {
     drop(owner);
     let _ = manager.shutdown();
 }
+
+/// Repair a session's failed journal, as its next message does.
+fn repair(session: &Session) {
+    session.repair_storage(&mut lock(&session.inner)).unwrap();
+}
+
+#[test]
+fn a_shell_that_exits_while_the_journal_is_broken_is_recorded_by_the_repair() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    for code in [7, 0] {
+        let command = format!("until [ -e gate ]; do sleep 0.01; done; exit {code}");
+        assert!(!shell(&session, &command).failed);
+    }
+    lock(&session.inner).journal.fail_next_sync();
+    let hello = input("hello");
+    session.submit("client", hello.clone()).unwrap_err();
+    fs::write(root.join("gate"), "").unwrap();
+    wait(|| session.running_shells() == 0);
+    // the repair itself can fail, and is tried again.
+    lock(&session.inner)
+        .journal
+        .fail_sync_for("shell.lifecycle");
+    session
+        .repair_storage(&mut lock(&session.inner))
+        .unwrap_err();
+    wait(|| lock(&session.inner).cancel.is_none());
+    repair(&session);
+    assert!(input_turn_end(&session.events(), &hello.id).is_some());
+    let owner = lock(&session.inner);
+    let end = |id: &str| owner.state.view.shell_processes[id].end.clone();
+    assert!(matches!(
+        end("sh1"),
+        Some(ev_protocol::ShellEnd::Exited { exit_code: 7, .. })
+    ));
+    assert!(matches!(
+        end("sh2"),
+        Some(ev_protocol::ShellEnd::Exited { exit_code: 0, .. })
+    ));
+    drop(owner);
+    manager.shutdown().unwrap();
+}
+
+#[test]
+fn a_shell_whose_start_was_uncertain_ends_with_the_repair() {
+    let (_root, manager, session) = fixture(&Script::new(vec![]));
+    lock(&session.inner).journal.fail_next_sync();
+    assert!(shell(&session, "sleep 30").failed);
+    assert_eq!(session.running_shells(), 0);
+    // the repair makes the start durable.
+    repair(&session);
+    let end = lock(&session.inner).state.view.shell_processes["sh1"]
+        .end
+        .clone();
+    assert!(
+        matches!(end, Some(ev_protocol::ShellEnd::TrackingLost { .. })),
+        "{end:?}"
+    );
+    manager.shutdown().unwrap();
+}

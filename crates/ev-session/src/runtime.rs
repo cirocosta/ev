@@ -374,6 +374,7 @@ impl Session {
             } else {
                 AppendClass::Normal
             };
+            let pending = owner.journal.pending();
             let result = session.append(
                 &mut owner,
                 ev_protocol::TYPE_SHELL_LIFECYCLE,
@@ -381,11 +382,30 @@ impl Session {
                 json!(event),
                 class,
             );
-            if terminal && let Err(error) = &result {
-                // terminal evidence cannot be retried by polling. capacity and
-                // admission rejection must fence just as uncertain writes do.
-                owner.broken.get_or_insert_with(|| error.clone());
-                session.cancel_work(&owner);
+            if let Err(error) = &result {
+                // an uncertain write of this event is the repair's to finish.
+                let uncertain = !pending && owner.journal.pending();
+                if terminal {
+                    // terminal evidence cannot be retried by polling. capacity and
+                    // admission rejection must fence just as uncertain writes do.
+                    owner.broken.get_or_insert_with(|| error.clone());
+                    session.cancel_work(&owner);
+                    if !uncertain {
+                        owner.shell_ends.push(event);
+                    }
+                } else if uncertain
+                    && matches!(event.phase, ev_protocol::ShellPhase::Started { .. })
+                {
+                    // the shell is stopped, and says nothing of its exit.
+                    owner.shell_ends.push(ev_protocol::ShellLifecycle {
+                        id: event.id,
+                        time: chrono::Utc::now().into(),
+                        phase: ev_protocol::ShellPhase::TrackingLost {
+                            reason: "the shell was stopped because recording its start failed"
+                                .into(),
+                        },
+                    });
+                }
             }
             result.map_err(|error| ev_tools::ToolError(error.to_string()))
         })

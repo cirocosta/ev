@@ -424,6 +424,9 @@ struct Inner {
     opening_refusal: Option<SessionError>,
     partial: String,
     thinking: Option<OpenThinking>,
+    /// Ends of shells that a failed journal could not take. No other event
+    /// tells them, so the repair records them.
+    shell_ends: Vec<ev_protocol::ShellLifecycle>,
     recovery_usage: ev_protocol::model::Usage,
     compaction_failed: bool,
     /// The connection whose missing API key failed the running turn: its
@@ -641,6 +644,7 @@ impl Session {
                 opening_refusal: None,
                 partial: String::new(),
                 thinking: None,
+                shell_ends: Vec::new(),
                 recovery_usage: ev_protocol::model::Usage::default(),
                 compaction_failed: false,
                 missing_key: None,
