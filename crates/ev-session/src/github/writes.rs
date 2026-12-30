@@ -1119,7 +1119,7 @@ impl Service {
             {
                 (LabelPhase::Applied, Value::Null)
             }
-            Ok(answer) if definitive(&answer) => (
+            Ok(answer) if definitive(&answer, access, &path) => (
                 LabelPhase::Rejected,
                 failure(&refusal(&answer, "the label change")),
             ),
@@ -1530,7 +1530,7 @@ impl Service {
                     Outcome::Applied(result)
                 }
             }
-            Ok(answer) if definitive(&answer) => {
+            Ok(answer) if definitive(&answer, access, &path) => {
                 let mut error = refusal(&answer, "the write");
                 if request.kind == "pull.create"
                     && error.message.contains("A pull request already exists")
@@ -1818,10 +1818,29 @@ fn failure(error: &SessionError) -> Value {
     json!({"code": error.code.as_str(), "message": error.message})
 }
 
-/// A refusal GitHub gives before it does anything. The redirect it gives for
-/// a renamed repository is one too: writes do not follow it.
-fn definitive(answer: &Answer) -> bool {
-    matches!(answer.status.as_u16(), 301 | 302 | 307 | 308 | 400..=499)
+/// Only recognize a repository move when GitHub names the same operation
+/// under a numeric repository ID. Other redirects can follow a successful write.
+fn definitive(answer: &Answer, access: &Access, path: &str) -> bool {
+    if answer.status.is_client_error() {
+        return true;
+    }
+    if !matches!(answer.status.as_u16(), 301 | 307 | 308)
+        || text(&answer.body, "message") != "Moved Permanently"
+    {
+        return false;
+    }
+    let target = text(&answer.body, "url");
+    let mut locations = answer.headers.get_all("location").iter();
+    if locations.next().and_then(|value| value.to_str().ok()) != Some(target)
+        || locations.next().is_some()
+    {
+        return false;
+    }
+    target
+        .strip_prefix(access.settings.api_url.trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix("/repositories/"))
+        .and_then(|rest| rest.strip_suffix(path))
+        .is_some_and(|id| !id.starts_with(['0', '+']) && id.parse::<u64>().is_ok())
 }
 
 /// What GitHub accepted, kept even if the item is edited again later.
@@ -2778,9 +2797,11 @@ mod tests {
             if request.path.starts_with("/repos/o/r/") {
                 // GitHub's answer for a renamed or transferred repository.
                 let status = if request.method == "GET" { 301 } else { 307 };
-                return Reply::Json(
+                let target = format!("{url}/repositories/1/issues/7/comments");
+                return Reply::Headers(
                     status,
-                    json!({"message":"Moved Permanently","url":format!("{url}/repositories/1/issues")}),
+                    format!("Location: {target}\r\n"),
+                    json!({"message":"Moved Permanently","url":target}),
                 );
             }
             github(world, request, url)
@@ -2792,6 +2813,67 @@ mod tests {
         assert_eq!(status["phase"], "rejected", "{status}");
         let error = text(&status["error"], "message");
         assert!(error.contains("renamed or moved"), "{error}");
+    }
+
+    #[test]
+    fn a_move_must_identify_the_same_operation_on_the_configured_api() {
+        let fixture = Fixture::start(github);
+        let home = home();
+        let service = service(&fixture, home.path(), "t1");
+        let access = run(service.access("o", "r")).unwrap();
+        let api = access.settings.api_url.trim_end_matches('/');
+        let path = "/pulls/7/merge";
+        let url = format!("{api}/repositories/42{path}");
+        let mut answer = Answer {
+            status: reqwest::StatusCode::TEMPORARY_REDIRECT,
+            headers: reqwest::header::HeaderMap::new(),
+            body: json!({"message":"Moved Permanently","url":url}),
+        };
+        assert!(!definitive(&answer, &access, path));
+        answer.headers.insert("location", url.parse().unwrap());
+        assert!(definitive(&answer, &access, path));
+        assert!(!definitive(&answer, &access, "/pulls/8/merge"));
+        for other in [
+            format!("https://example.org/repositories/42{path}"),
+            format!("{api}/repositories/42/other{path}"),
+            format!("{url}?next=1"),
+        ] {
+            answer.body["url"] = json!(other);
+            assert!(!definitive(&answer, &access, path));
+            answer.headers.insert("location", other.parse().unwrap());
+            assert!(!definitive(&answer, &access, path));
+        }
+    }
+
+    #[test]
+    fn unexplained_redirects_keep_writes_and_label_steps_uncertain() {
+        let fixture = Fixture::start(|world, request, url| {
+            if request.method == "POST" && matches!(request.path.as_str(), COMMENT | LABELS) {
+                return Reply::Redirect(format!("{url}/elsewhere"));
+            }
+            github(world, request, url)
+        });
+        let home = home();
+        let service = service(&fixture, home.path(), "t1");
+        for _ in 0..2 {
+            let status =
+                run(service.submit("o", "r", "client", comment(&"ee".repeat(16)))).unwrap();
+            assert_eq!(status["phase"], "unknown", "{status}");
+        }
+        let access = run(service.access("o", "r")).unwrap();
+        let step = LabelStep {
+            action: LabelAction::Add,
+            names: vec!["a".into()],
+            phase: LabelPhase::Queued,
+            error: Value::Null,
+        };
+        assert_eq!(
+            run(service.dispatch_label(&access, 7, &step)).0,
+            LabelPhase::Unknown
+        );
+        assert_eq!(fixture.count("POST", COMMENT), 1);
+        assert_eq!(fixture.count("POST", LABELS), 1);
+        assert_eq!(fixture.count("GET", "/elsewhere"), 0);
     }
 
     #[test]
