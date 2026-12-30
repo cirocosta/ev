@@ -166,6 +166,10 @@ impl Bands {
         sep: f64,
         used: &mut [f64],
     ) {
+        // Reset only slots this row can read, including shared slots.
+        for &i in row {
+            used[self.slots[i]] = 0.;
+        }
         for &i in row {
             used[self.slots[i]] +=
                 (if sideways { nodes[i].h } else { nodes[i].w }) + 2. * self.depth[i] + sep;
@@ -189,7 +193,7 @@ impl Bands {
             self.row_usage(nodes, row, sideways, sep, used);
             for &i in row {
                 let slot = self.slots[i];
-                self.slot_width[slot] = self.slot_width[slot].max(std::mem::take(&mut used[slot]));
+                self.slot_width[slot] = self.slot_width[slot].max(used[slot]);
             }
         }
         // ancestry order keeps every subtree contiguous even when declarations
@@ -216,8 +220,8 @@ pub(super) fn layout(nodes: &mut [CNode], edges: &mut [CEdge], dir: Dir, opt: &O
     }
     let mut bands = Bands::new(nodes, edges, dir);
     let sideways = !dir.vertical();
-    // The two phases touch the same slot IDs, so share one zeroed scratch
-    // array across all ranks. Each phase clears the slots it consumes.
+    // Reuse the usage table across both phases and all ranks; row_usage
+    // initializes exactly the entries a rank will read.
     let mut used = vec![0.; nodes.len()];
     bands.reserve_slots(nodes, sideways, opt.node_sep, &mut used);
     let separated = edges.iter().any(|e| {
@@ -462,8 +466,6 @@ fn place_row(
             nodes[i].h = nodes[i].h.max(nodes[i].pad_top + PAD);
         }
         cursor[slot] += cross + 2. * bands.depth[i] + sep;
-        // The first loop is finished with usage, so reset only touched slots.
-        used[slot] = 0.;
     }
 }
 
