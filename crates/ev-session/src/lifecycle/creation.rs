@@ -293,7 +293,8 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         description["incarnation"] = json!(new_id());
-        let journal = Journal::create(&self.path(id))?;
+        let path = self.path(id);
+        let journal = Journal::create(&path)?;
         let session = Session::new(self, journal, environment);
         let recorded = session.append(
             &mut lock(&session.inner),
@@ -305,7 +306,7 @@ impl Manager {
         if let Err(error) = recorded {
             // no session has this id, but its file would count as one that
             // may work anywhere, and keep every workspace from being removed.
-            let _ = fs::remove_file(self.path(id));
+            let error = lock(&session.inner).journal.abort_create(&path, error);
             self.catalog_changed(id);
             return Err(error);
         }
