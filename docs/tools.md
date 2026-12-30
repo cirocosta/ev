@@ -237,6 +237,12 @@ the screenshot scale. Window coordinates start at the top left.
 `physical_drag` uses window space. `release_input` can release keys or
 buttons a person is holding. Reserve it for failed physical input.
 
+On Linux, `windows` can return `complete: false` and `unread_pids` if an
+app is busy or its windows change during the scan. A missing window may
+still be open. `wait_window` with `newer_than` excludes all windows from
+processes the earlier listing could not read. Retry `windows` before
+launching the app if you need to identify its new windows.
+
 ### Record the screen
 
 On macOS, the separate `record` tool takes a `region` in points on the
