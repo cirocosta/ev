@@ -7,6 +7,11 @@ private actor Editor: DictationDestination {
     var revoked = false
     var text: [String] = []
     var secure = false
+    private var beforeReply: (@MainActor @Sendable () -> Void)?
+
+    func onWrite(_ action: @escaping @MainActor @Sendable () -> Void) {
+        beforeReply = action
+    }
 
     func move() {
         changed = true
@@ -36,15 +41,18 @@ private actor Editor: DictationDestination {
         }
     }
 
-    func insert(_ words: String) throws {
+    func insert(_ words: String) async throws {
         try validate()
         text.append(words)
+        await beforeReply?()
+        beforeReply = nil
     }
 }
 
 @MainActor private final class HoldFixture {
     let editor = Editor()
     let mic = Recognition()
+    var held = { true }
     let voice: VoiceController
     var views: [DictationHold.Display] = []
     var last: DictationHold.Display? {
@@ -60,7 +68,7 @@ private actor Editor: DictationDestination {
             voice: voice, destination: editor,
             show: { [weak self] display in self?.views.append(display) },
         )
-        hold.start()
+        hold.start { [weak self] in self?.held() == true }
         return hold
     }
 
@@ -122,6 +130,42 @@ private actor Editor: DictationDestination {
     current("next", true, nil)
     try await waitForAudio { !sample.voice.busy }
     #expect(await sample.editor.text == ["next"])
+}
+
+@Test @MainActor func `a missing key up stops capture without another key event`() async throws {
+    let sample = HoldFixture()
+    let hold = try await sample.recording()
+    defer { hold.cancel() }
+    sample.held = { false }
+    try await waitForAudio { !sample.voice.busy }
+    #expect(sample.mic.cancelled == 1 && sample.mic.finished == 0)
+    sample.mic.updates.first?("late", true, nil)
+    #expect(await sample.editor.text.isEmpty)
+}
+
+@Test @MainActor func `a queued key up still finishes a hold when the hardware reports release first`() async throws {
+    let sample = HoldFixture()
+    let hold = try await sample.recording()
+    sample.held = {
+        Task { hold.finish() }
+        return false
+    }
+    try await waitForAudio { sample.mic.finished == 1 }
+    #expect(sample.mic.cancelled == 0)
+    sample.mic.updates.first?("confirmed", true, nil)
+    try await waitForAudio { !sample.voice.busy }
+    #expect(await sample.editor.text == ["confirmed"])
+}
+
+@Test @MainActor func `switching apps before the editor replies cannot promise the edit was discarded`() async throws {
+    let sample = HoldFixture()
+    let hold = try await sample.recording()
+    await sample.editor.onWrite { hold.cancel(FocusedText.Failure.changed.localizedDescription) }
+    hold.finish()
+    sample.mic.updates.first?("inserted", true, nil)
+    try await waitForAudio { !sample.voice.busy }
+    #expect(await sample.editor.text == ["inserted"])
+    #expect(sample.last == .ended(FocusedText.Failure.unconfirmed.localizedDescription))
 }
 
 @Test @MainActor func `secure fields and a short tap cannot start capture`() async throws {

@@ -5,7 +5,7 @@ import Carbon.HIToolbox
 protocol DictationDestination: Actor {
     func locate() throws -> CGRect?
     func validate() throws
-    func insert(_ words: String) throws
+    func insert(_ words: String) async throws
 }
 
 /// Keep cross-process Accessibility requests off the event tap and main
