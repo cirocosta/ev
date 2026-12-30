@@ -41,12 +41,22 @@ pub(crate) fn database() -> Arc<fontdb::Database> {
         .clone()
 }
 
-fn faces() -> &'static [ttf_parser::Face<'static>] {
-    static FACES: OnceLock<Vec<ttf_parser::Face<'static>>> = OnceLock::new();
+struct MeasuredFace {
+    face: ttf_parser::Face<'static>,
+    // Fixed bundled font: a bounded, immutable table of exact glyph advances.
+    ascii: OnceLock<[u16; 128]>,
+}
+
+fn faces() -> &'static [MeasuredFace] {
+    static FACES: OnceLock<Vec<MeasuredFace>> = OnceLock::new();
     FACES.get_or_init(|| {
         FILES
             .iter()
             .filter_map(|file| ttf_parser::Face::parse(file, 0).ok())
+            .map(|face| MeasuredFace {
+                face,
+                ascii: OnceLock::new(),
+            })
             .collect()
     })
 }
@@ -68,20 +78,40 @@ fn face_of(font: Font) -> usize {
     }
 }
 
+fn glyph_advance(face: &ttf_parser::Face<'_>, c: char) -> u16 {
+    let glyph = face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
+    face.glyph_hor_advance(glyph).unwrap_or(0)
+}
+
+impl MeasuredFace {
+    fn ascii(&self) -> &[u16; 128] {
+        self.ascii.get_or_init(|| {
+            std::array::from_fn(|i| glyph_advance(&self.face, char::from(u8::try_from(i).unwrap())))
+        })
+    }
+}
+
 impl Measure for PlexMeasure {
     fn width(&self, text: &str, font: Font) -> f32 {
         let Some(face) = faces().get(face_of(font)) else {
             // the faces failed to parse: a plain estimate keeps layout going
             return text.chars().count() as f32 * font.size * 0.56;
         };
-        let units = f32::from(face.units_per_em().max(1));
-        let advance: u32 = text
-            .chars()
-            .map(|c| {
-                let glyph = face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
-                u32::from(face.glyph_hor_advance(glyph).unwrap_or(0))
-            })
-            .sum();
+        let units = f32::from(face.face.units_per_em().max(1));
+        let ascii = face.ascii();
+        let advance: u32 = if text.is_ascii() {
+            text.bytes().map(|b| u32::from(ascii[usize::from(b)])).sum()
+        } else {
+            text.chars()
+                .map(|c| {
+                    u32::from(if c.is_ascii() {
+                        ascii[c as usize]
+                    } else {
+                        glyph_advance(&face.face, c)
+                    })
+                })
+                .sum()
+        };
         advance as f32 * font.size / units
     }
 }
