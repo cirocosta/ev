@@ -24,11 +24,8 @@ pub(super) struct Start<'a> {
 }
 
 impl Start<'_> {
-    /// Record what the cache holds, then a command that runs Git as the
-    /// record's locked owner. Every process that Git starts inherits the
-    /// lock, and the last of them to exit releases it, however this server
-    /// ends. A process id could not say this: after a restart another
-    /// program can have it.
+    /// Pass the locked record to Git and its pack writers on fd 9. A writer
+    /// can outlive this server, and a process group number can be reused.
     pub(super) fn command(self) -> Result<Command> {
         let mut command = Command::new("/bin/sh");
         command
@@ -62,6 +59,7 @@ impl Start<'_> {
             }
         }
         let bytes = serde_json::to_vec(&Pending {
+            writer_lock: true,
             group: None,
             dirs: dirs.ids,
             refs,
@@ -81,6 +79,9 @@ impl Start<'_> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pending {
+    /// Only a writer started under this contract can be ruled out by `try_lock`.
+    #[serde(default)]
+    writer_lock: bool,
     /// Set by an earlier version, whose Git processes hold no lock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<u32>,
@@ -106,6 +107,10 @@ pub(super) fn pending(cache: &Path) -> Result<Option<Pending>> {
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
     let saved: Pending = serde_json::from_slice(&fs::read_from_file(file, LIMIT)?)?;
+    // Require exactly one ownership scheme before removing any files.
+    if saved.writer_lock == saved.group.is_some() {
+        return Err(invalid("missing or conflicting Git fetch ownership"));
+    }
     if !(1..=2).contains(&saved.refs.len()) || saved.refs.iter().any(|hash| !valid_hex(hash, 64)) {
         return Err(invalid("invalid pending Git fetch"));
     }
@@ -119,7 +124,7 @@ pub(super) fn pending(cache: &Path) -> Result<Option<Pending>> {
         // reused. Only its absence shows that no Git still writes.
         if process::test_kill_process_group(group) != Err(Errno::SRCH) {
             return Err(Error::Conflict(format!(
-                "an earlier version's Git fetch may still be running; once no git writes to {}, remove {}",
+                "an earlier Git fetch may still be running in {}. Keep {} until you verify all writers have stopped",
                 cache.display(),
                 path.display()
             )));
