@@ -1030,7 +1030,6 @@ mod tests {
     use super::*;
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
-    use tokio::io::AsyncWriteExt as _;
 
     #[tokio::test]
     async fn cancelling_git_reaps_the_child_before_returning() {
@@ -1246,11 +1245,24 @@ mod tests {
         let mut saved: serde_json::Value =
             serde_json::from_slice(&stdfs::read(&record).unwrap()).unwrap();
         assert!(saved.get("group").is_none());
+        let left = cache.join(cache_ref("main")).with_extension("lock");
+        fs::replace(&left, b"keep").unwrap();
+        let mut both = saved.clone();
+        both["group"] = writer.id().unwrap().into();
+        saved.as_object_mut().unwrap().remove("writer_lock");
+        let mut null = saved.clone();
+        null["group"] = serde_json::Value::Null;
+        for ambiguous in [&saved, &null, &both] {
+            let bytes = serde_json::to_vec(ambiguous).unwrap();
+            fs::replace(&record, &bytes).unwrap();
+            let refused = provisioner.resolve(&definition, &cancel).await;
+            assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+            assert_eq!(stdfs::read(&left).unwrap(), b"keep");
+            assert_eq!(stdfs::read(&record).unwrap(), bytes);
+        }
         saved["group"] = writer.id().unwrap().into();
         let saved = serde_json::to_vec(&saved).unwrap();
         fs::replace(&record, &saved).unwrap();
-        let left = cache.join(cache_ref("main")).with_extension("lock");
-        fs::replace(&left, b"").unwrap();
         let refused = provisioner.resolve(&definition, &cancel).await;
         assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
         assert!(left.exists());
@@ -1263,25 +1275,26 @@ mod tests {
     async fn orphan_pack_writer(
         cache: &Path,
         unrelated: &[PathBuf],
-    ) -> (tokio::process::Child, PathBuf) {
-        // Simulate a daemon exiting while index-pack is still writing.
-        // Hold its input open after a valid header for one unfinished object.
+    ) -> (ProcessGroup, io::PipeWriter, PathBuf) {
+        // Use the production launcher. Git starts a child for the alias.
+        // Feed that child through stderr so stdin carries the real lock.
         let start = fetch::Start {
             cache,
             selections: &[("refs/heads/main", "main")],
         };
-        let lock = start.record().unwrap();
-        let mut command = Command::new("sh");
-        command.args(["-c", r#"exec git "$@" 9>&2 2>/dev/null"#, "writer"]);
-        let mut command = git_command(command, cache, &["index-pack", "--stdin"], true);
-        let mut writer = command.stdin(Stdio::piped()).stderr(lock).spawn().unwrap();
-        writer
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"PACK\0\0\0\x02\0\0\0\x01")
-            .await
+        let (input, mut feed) = io::pipe().unwrap();
+        let args = [
+            "-c",
+            "alias.held=!exec git index-pack --stdin <&2 2>/dev/null",
+            "held",
+        ];
+        let mut leader = git_command(start.command().unwrap(), cache, &args, true)
+            .stderr(input)
+            .spawn()
             .unwrap();
+        let group = ProcessGroup(leader.id());
+        // A valid header followed by one unfinished object keeps index-pack alive.
+        feed.write_all(b"PACK\0\0\0\x02\0\0\0\x01").unwrap();
         let pack = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 for entry in stdfs::read_dir(cache.join("objects/pack")).unwrap() {
@@ -1296,13 +1309,14 @@ mod tests {
                         return path;
                     }
                 }
-                assert!(writer.try_wait().unwrap().is_none());
+                assert!(leader.try_wait().unwrap().is_none());
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .unwrap();
-        (writer, pack)
+        leader.kill().await.unwrap();
+        (group, feed, pack)
     }
 
     #[tokio::test]
@@ -1344,7 +1358,7 @@ mod tests {
         assert!(!cache.with_extension("fetch").exists());
         stdfs::remove_file(&lock).unwrap();
 
-        let (mut writer, pack) = orphan_pack_writer(&cache, &unrelated).await;
+        let (writer, feed, pack) = orphan_pack_writer(&cache, &unrelated).await;
         stdfs::File::create_new(&lock)
             .unwrap()
             .set_permissions(stdfs::Permissions::from_mode(0o600))
@@ -1353,7 +1367,15 @@ mod tests {
         let busy = provisioner.resolve(&definition, &cancellation).await;
         assert!(matches!(busy, Err(Error::Conflict(_))), "{busy:?}");
         assert!(abandoned.iter().all(|path| path.exists()));
-        writer.kill().await.unwrap();
+        drop(writer);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while matches!(fetch::pending(&cache), Err(Error::Conflict(_))) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(feed);
         git(source.path(), &[&commit[..], &["two"]].concat(), None);
         let tip = git(source.path(), &["rev-parse", "main"], None);
         let fetched = provisioner.resolve(&definition, &cancellation).await;
