@@ -132,6 +132,31 @@ import Testing
         }
     }
 
+    @Test func smallerTIFFKeepsExactFullSizeSettingsAndCap() throws {
+        let image = try noisyRGBA16(edge: 1600)
+        let cases: [([CFString: Any], Bool)] = [
+            ([:], true),
+            ([kCGImagePropertyOrientation: 6], true),
+            ([kCGImagePropertyOrientation: 8, kCGImagePropertyDPIWidth: 72, kCGImagePropertyDPIHeight: 144], false),
+        ]
+        for (options, oversized) in cases {
+            let input = try encoded(image, type: "public.tiff", options: options)
+            let full = try pngReference(input, limit: 1600)
+            let fallback = try pngReference(input, limit: 2048)
+            #expect(full == fallback)
+            try #require((full.count > 16 << 20) == oversized)
+            if oversized {
+                #expect(throws: DaemonError.invalid("Choose a PNG, JPEG or GIF up to 16 MiB.")) {
+                    try PasteImage(input)
+                }
+            } else {
+                let pasted = try PasteImage(input)
+                #expect(pasted.bytes == full)
+                #expect(!pasted.resized)
+            }
+        }
+    }
+
     @Test func resizedTIFFRefusesOversizedFallback() throws {
         let input = try encoded(noisyRGBA16(edge: 2049), type: "public.tiff")
         try #require(pngReference(input, limit: 2049).count > 16 << 20)
