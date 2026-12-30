@@ -269,6 +269,14 @@ fn start_session(call: &Call) -> Reply {
     let app = &call.app;
     crate::sessions::refuse_retired_create_fields(call)?;
     let mut request: Value = call.decode(&["id", "inputs", "settings", "env", "labels"])?;
+    // serde also accepts a positional array for a struct. Create settings
+    // must name each field, even when the caller wants all defaults.
+    if request
+        .get("settings")
+        .is_some_and(|value| !value.is_object())
+    {
+        return Err(ServerError::invalid("settings must be an object"));
+    }
     // a network caller must not read server directories, whether named
     // as one or as a local Git repository.
     if !app.trusted

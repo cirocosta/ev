@@ -1,11 +1,9 @@
-"""A local Chat Completions server that asks for a decision and stops.
+"""A local Chat Completions server that asks a question and stops.
 
 usage: parity-mock-chat.py PORT-FILE
 
 Listens on 127.0.0.1 and writes its port to PORT-FILE. A request whose
-last user message contains "staging stack" answers with a long `shell` call,
-which a session in the `ask` mode holds as a pending approval; one that
-contains "retry policy" answers with an `ask` call, a pending question.
+last user message contains "retry policy" answers with an `ask` call.
 Anything else, and the request after a tool result, answers with a short
 text. It needs no network and no credentials; it is for the paired
 captures of docs/ev-desk/captures/scenarios.toml.
@@ -14,14 +12,6 @@ captures of docs/ev-desk/captures/scenarios.toml.
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-COMMAND = (
-    "cd /Users/dev/work/atlas && docker compose -f deploy/compose.staging.yml down "
-    "--volumes --remove-orphans && rm -rf ./var/cache/imports ./var/tmp/reconcile-* && "
-    "git checkout -- internal/ledger/testdata && go clean -testcache && "
-    "go test ./internal/ledger/... -race -count=20 -run 'TestReconcileRace|TestImport' "
-    "-timeout 10m 2>&1 | tee /tmp/ledger-race.log"
-)
 
 QUESTIONS = [
     {
@@ -77,15 +67,7 @@ class Handler(BaseHTTPRequestHandler):
         after_tool = bool(messages) and messages[-1].get("role") == "tool"
         text = last_user_text(messages)
         frames = []
-        if not after_tool and "staging stack" in text:
-            call = {"action": "run", "command": COMMAND}
-            name = "shell"
-        elif not after_tool and "retry policy" in text:
-            call = {"questions": QUESTIONS}
-            name = "ask"
-        else:
-            call = None
-        if call is None:
+        if after_tool or "retry policy" not in text:
             frames.append(chunk({"role": "assistant", "content": "Understood."}))
             frames.append(chunk({}, "stop"))
         else:
@@ -99,8 +81,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "id": "call_mock_1",
                                 "type": "function",
                                 "function": {
-                                    "name": name,
-                                    "arguments": json.dumps(call),
+                                    "name": "ask",
+                                    "arguments": json.dumps({"questions": QUESTIONS}),
                                 },
                             }
                         ],
