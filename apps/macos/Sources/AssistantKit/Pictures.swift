@@ -105,7 +105,8 @@ struct PasteImage {
               width * height <= 8192 * 8192
         else { throw DaemonError.invalid("Try a smaller screenshot.") }
         suffix = "png"
-        if type == "public.tiff", edge <= 8192 {
+        // At 2048 the fallback uses exactly the same encoder settings.
+        if type == "public.tiff", edge <= 8192, edge != 2048 {
             let png = try Self.encode(source, limit: edge)
             if png.length <= blobLimit {
                 bytes = png as Data
@@ -113,7 +114,11 @@ struct PasteImage {
                 return
             }
         }
-        bytes = try Self.encode(source, limit: 2048) as Data
+        let png = try Self.encode(source, limit: 2048)
+        guard png.length <= blobLimit else {
+            throw DaemonError.invalid("Choose a PNG, JPEG or GIF up to 16 MiB.")
+        }
+        bytes = png as Data
         resized = edge > 2048
     }
 
