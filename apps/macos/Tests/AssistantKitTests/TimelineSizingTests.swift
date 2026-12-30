@@ -587,15 +587,19 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let width = host.frame.width
     let position = host.frame.minX
     #expect(width == 792)
-    #expect(abs(position - (cell.bounds.width - width) / 2) <= 0.5)
+    let scale = window.backingScaleFactor
+    func centeredOrigin() -> CGFloat {
+        ((cell.bounds.width - width) / 2 * scale).rounded() / scale
+    }
+    #expect(abs(position - centeredOrigin()) <= 0.001)
 
-    for expanded: CGFloat in [1020, 940, 900] {
+    for expanded: CGFloat in [1020, 941, 900, 901] {
         window.setContentSize(NSSize(width: expanded, height: 420))
         reader.settle(in: window)
         #expect(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true) === cell)
         #expect(cell.subviews.first === host)
         #expect(host.frame.width == width)
-        #expect(abs(host.frame.minX - (cell.bounds.width - width) / 2) <= 0.5)
+        #expect(abs(host.frame.minX - centeredOrigin()) <= 0.001)
         #expect(reader.table.rect(ofRow: 0).height == height)
         try check()
     }
