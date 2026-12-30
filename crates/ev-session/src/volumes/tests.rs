@@ -1470,6 +1470,56 @@ fn missing_cwd_disjoint_requires_unambiguous_ancestry() {
 }
 
 #[test]
+fn a_session_that_was_never_recorded_keeps_no_workspace() {
+    let mut fixture = Fixture::new();
+    let journals = |fixture: &Fixture| {
+        fs::read_dir(&fixture.manager.config.directory)
+            .unwrap()
+            .filter(|entry| {
+                let path = entry.as_ref().unwrap().path();
+                path.extension()
+                    .is_some_and(|extension| extension == "jsonl")
+            })
+            .count()
+    };
+    // the journal exists when its first record is refused, as by a full disk.
+    let refused = json!({"id":new_id(),"cwd":fixture.root,"settings":{"model":5}});
+    fixture
+        .manager
+        .create_raw(refused, Vec::new())
+        .err()
+        .unwrap();
+    assert_eq!(journals(&fixture), 0);
+    let discard = |fixture: &Fixture, session: &Arc<Session>| {
+        let request = ev_protocol::ArchiveRequest {
+            discard_owned_volume: true,
+            expected_incarnation: Some(text(&session.info(), "incarnation").to_owned()),
+            ..Default::default()
+        };
+        fixture
+            .manager
+            .archive_session(session, "client", request, |_| {})
+            .unwrap();
+        assert!(!cwd(session).exists());
+    };
+    let first = fixture.create(&new_id(), &json!([])).unwrap();
+    discard(&fixture, &first);
+
+    // a server that stops just before the record leaves an empty journal.
+    let second = fixture.create(&new_id(), &json!([])).unwrap();
+    let id = text(&second.info(), "id").to_owned();
+    drop((first, second));
+    fixture.manager.shutdown().unwrap();
+    drop(crate::Journal::create(&fixture.manager.path(&new_id())).unwrap());
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    fixture.manager = Manager::open(config).unwrap();
+    assert_eq!(journals(&fixture), 2);
+    let second = fixture.manager.get(&id).unwrap();
+    discard(&fixture, &second);
+}
+
+#[test]
 fn archive_reclaims_with_missing_disjoint_in_place_cwd() {
     let fixture = Fixture::new();
     let historical_parent = fixture.root.join("historical-parent");
