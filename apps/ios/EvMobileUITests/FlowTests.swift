@@ -90,7 +90,9 @@ struct CommandJournal {
     func cursor(_ session: String) async throws -> UInt64 {
         var last: UInt64 = 0
         let replayed = try await read(session, after: 0) { record in
-            if record["type"] as? String == "live" { return true }
+            if record["type"] as? String == "live" {
+                return true
+            }
             last = max(last, record["seq"] as? UInt64 ?? 0)
             return false
         }
@@ -98,7 +100,12 @@ struct CommandJournal {
         return last
     }
 
-    func sawCommand(_ command: String, in session: String, after cursor: UInt64, requireExit: Bool) async throws -> Bool {
+    func sawCommand(
+        _ command: String,
+        in session: String,
+        after cursor: UInt64,
+        requireExit: Bool
+    ) async throws -> Bool {
         var started: Set<String> = []
         return try await read(session, after: cursor) { record in
             guard record["type"] as? String == "shell.lifecycle",
@@ -116,7 +123,11 @@ struct CommandJournal {
         }
     }
 
-    private func read(_ session: String, after cursor: UInt64, until match: ([String: Any]) -> Bool) async throws -> Bool {
+    private func read(
+        _ session: String,
+        after cursor: UInt64,
+        until match: ([String: Any]) -> Bool
+    ) async throws -> Bool {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = 180
         let client = URLSession(configuration: config)
@@ -132,7 +143,7 @@ struct CommandJournal {
     }
 
     private func request(_ path: String) throws -> URLRequest {
-        var request = URLRequest(url: try XCTUnwrap(URL(string: url + path)))
+        var request = try URLRequest(url: XCTUnwrap(URL(string: url + path)))
         request.setValue("Bearer \(token.prefix { $0 != "," })", forHTTPHeaderField: "Authorization")
         request.setValue("command-journal-test", forHTTPHeaderField: "X-Ev-Client")
         return request
