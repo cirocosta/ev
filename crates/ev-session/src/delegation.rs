@@ -583,11 +583,12 @@ impl Session {
                 retired = self.bind_remote_stop(&owner, child, &machine)?;
             }
             // its launch reads the stop this records, and creates no child.
-            let unlaunched = machine.is_empty()
-                && delegation.status != ev_protocol::DELEGATION_RUNNING
-                && !self.manager()?.path(child).exists();
+            let local_starting =
+                machine.is_empty() && delegation.status != ev_protocol::DELEGATION_RUNNING;
+            let unlaunched = local_starting && !self.manager()?.path(child).exists();
             let record = if machine.is_empty() && !unlaunched {
-                !now
+                // A created journal does not mean the delegated task has been accepted.
+                !now || (local_starting && !delegation.stop_requested)
             } else {
                 !delegation.stop_requested
             };
@@ -696,7 +697,7 @@ impl Session {
         // goes under the session's, which only a close or unload sets.
         let lasting = self.observer_cancel.flag();
         let interrupted = |how: &str| match self
-            .interrupt_child(machine, child, lasting, deadline, generation)?
+            .interrupt_child(machine, child, lasting, deadline, generation, now)?
         {
             // the task's turn ended before the stop reached it, though this
             // session has not recorded that yet: nothing was interrupted.
@@ -800,6 +801,7 @@ impl Session {
         cancel: &AtomicBool,
         deadline: Option<Instant>,
         generation: u64,
+        require_accepted: bool,
     ) -> Result<Option<task::Outcome>> {
         if !machine.is_empty() {
             let remote = self.remote_children()?;
@@ -841,6 +843,11 @@ impl Session {
         // a task never submitted has no turn, and any the child runs is not
         // the task's.
         let Some(turn) = task.turn else {
+            if require_accepted {
+                return Err(SessionError::unavailable(
+                    "delegated input has not been accepted; interruption is not verified",
+                ));
+            }
             return Ok(None);
         };
         match session.interrupt("parent", &turn) {

@@ -679,7 +679,7 @@ fn launch_child(
         // a stop that found no child yet leaves it to this launch.
         if stop_requested(session, id) {
             let lasting = session.observer_cancel.flag();
-            session.interrupt_child("", id, lasting, None, 0)?;
+            session.interrupt_child("", id, lasting, None, 0, false)?;
         }
     }
     Ok(child)

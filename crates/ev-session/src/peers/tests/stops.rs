@@ -440,6 +440,29 @@ fn a_stop_before_a_local_child_launches_starts_nothing() {
 }
 
 #[test]
+fn an_immediate_stop_of_an_unaccepted_local_task_is_not_acknowledged_as_interrupted() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("stopper", &new_id(), None);
+    let id = child_of(&parent, "worker");
+    let child = fixture.child(&parent, "worker", "worker");
+    let result = delegate(
+        &parent,
+        "stop",
+        json!({"action":"stop","session":id,"now":true}),
+    );
+    assert!(result.failed, "{}", result.text);
+    assert!(
+        result.text.contains("interruption is not verified"),
+        "{}",
+        result.text
+    );
+    assert!(recorded(&parent, |e| e["delegation"]["stop"] == true).is_some());
+    let task = crate::delegation::derive(&format!("{id}/task"));
+    assert!(!lock(&child.inner).state.seen(&task));
+    assert!(fixture.script("worker").requests().is_empty());
+}
+
+#[test]
 fn a_task_submitted_after_its_stop_is_interrupted() {
     let fixture = Fixture::new();
     let parent = fixture.session("stopper", &new_id(), None);
