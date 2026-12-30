@@ -440,8 +440,8 @@ impl<'a> Machine<'a> {
                                 current = &projected;
                                 break;
                             }
-                            vm.meter.charge(cost(key)).map_err(|e| (e, Some(pc)))?;
-                            current = get(current, key, segment + 1).map_err(|e| (e, Some(pc)))?;
+                            current = get(current, key, segment + 1, &mut vm.meter)
+                                .map_err(|e| (e, Some(pc)))?;
                         }
                         let found = current.clone();
                         stack.truncate(base + 1);
@@ -1198,7 +1198,9 @@ pub(super) fn get<'a>(
     container: &'a Value,
     key: &Value,
     segment: usize,
+    meter: &mut Meter,
 ) -> Result<&'a Value, String> {
+    meter.charge(cost(key))?;
     match (container, key) {
         (Value::Obj(o), Value::Str(k)) => {
             if let Some(value) = o.get(k) {

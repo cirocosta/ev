@@ -1220,6 +1220,48 @@ fn deferred_forms_reject_effect_tools_and_have_no_json_reference_syntax() {
 }
 
 #[test]
+fn cached_projection_charges_for_long_keys_like_get() {
+    let key = "x".repeat(60_000);
+    let limits = Limits {
+        steps: 1_000,
+        ..defaults()
+    };
+    for lookup in [
+        format!("(get loaded \"data\" \"{key}\")"),
+        format!("(resolve (get r \"data\" \"{key}\"))"),
+    ] {
+        let source = format!("(let r (defer \"read_file\" {{}}) loaded (resolve r) {lookup})");
+        struct LongKey(String);
+        impl Host for LongKey {
+            fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+                unreachable!()
+            }
+            fn can_defer(&mut self, _: &str, _: bool) -> Result<bool, String> {
+                Ok(true)
+            }
+            fn resolve(
+                &mut self,
+                calls: &[DeferredCall],
+                _: usize,
+            ) -> Result<Vec<ResolvedReply>, String> {
+                Ok(vec![ResolvedReply {
+                    recipe: calls[0].recipe,
+                    reply: Reply {
+                        data: Data::Value(serde_json::json!({self.0.clone():7})),
+                        ..Reply::default()
+                    },
+                }])
+            }
+        }
+        let error = eval_with(&source, &limits, &mut LongKey(key.clone())).unwrap_err();
+        assert!(
+            error.message.contains("program exceeds 1000 steps"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn graph_templates_are_inert_and_do_not_fall_back_to_flat_resolve() {
     let source = r#"(let a (defer "read_file" {"path":"pointer"})
         b (defer "read_file" {"path":(get a "data" "content")})

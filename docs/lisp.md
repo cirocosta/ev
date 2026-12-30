@@ -215,9 +215,9 @@ including across `resolve` calls; two separate recipes do not share a reply.
 In this example, `path.txt` contains the target path with no trailing
 newline. A projection only selects a field. To transform it first, such as
 parsing JSON or splitting text, resolve the projection and perform the
-transformation in a separate step. `ev lisp` does not resolve deferred
-projections or schedule dependency graphs. Runner-backed sessions do not
-support `defer`.
+transformation in a separate step. `ev lisp` can select projections from
+replies already resolved in the program, but cannot schedule dependency
+graphs. Runner-backed sessions do not support `defer`.
 
 For a [built-in GitHub read](tools.md#built-in-github-tools), the
 server can overlap calls in a plain `map`. Have the model select
