@@ -1,7 +1,7 @@
 import Foundation
 
 /// The API version this client speaks; see crates/ev-protocol/src/lib.rs.
-public let evAPIVersion = 12
+public let evAPIVersion = 13
 
 /// Where a server listens and how to prove who we are.
 public struct Endpoint: Codable, Hashable, Sendable {

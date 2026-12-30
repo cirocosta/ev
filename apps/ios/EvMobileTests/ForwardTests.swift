@@ -305,7 +305,7 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     let replacement = CapabilityAndPhotoStub.client(pairing: "new")
     let info = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":12,"capabilities":["session-inputs-v3"]}"#.utf8)
+        from: Data(#"{"api":13,"capabilities":["session-inputs-v3"]}"#.utf8)
     )
     let model = SessionsModel(clients: [old]) { _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()

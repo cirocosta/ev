@@ -373,7 +373,7 @@ const CONTROLS: &[Specimen] = &[
     Specimen(
         NoMark,
         "Plain user or assistant message",
-        "The server is running API 12.",
+        "The server is running API 13.",
     ),
 ];
 

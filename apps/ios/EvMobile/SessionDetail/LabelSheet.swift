@@ -3,7 +3,7 @@ import SwiftUI
 
 extension SessionInfo {
     var canEditLabels: Bool {
-        assistant == nil && !archived && status != "closed" && !incarnation.isEmpty
+        assistant == nil && !archived && status != "closed"
     }
 }
 

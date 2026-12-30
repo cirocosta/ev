@@ -11,7 +11,7 @@ import Testing
     let client = LostFrameStub.makeClient()
     let info = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":12,"name":"Owner","capabilities":["session-inputs-v3","session-labels-v2"]}"#.utf8)
+        from: Data(#"{"api":13,"name":"Owner","capabilities":["session-inputs-v3","session-labels-v2"]}"#.utf8)
     )
     let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
@@ -262,7 +262,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     )
     let server = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":12,"capabilities":["session-inputs-v3","session-labels-v2"]}"#.utf8)
+        from: Data(#"{"api":13,"capabilities":["session-inputs-v3","session-labels-v2"]}"#.utf8)
     )
     let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()
@@ -304,7 +304,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
         clientName: "legacy-start",
         configuration: config
     )
-    let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":12,"capabilities":[]}"#.utf8))
+    let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":13,"capabilities":[]}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: old) }
     await model.refresh()
     let attempt = Attempt(
@@ -332,7 +332,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
         clientName: "legacy-forward",
         configuration: config
     )
-    let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":12,"capabilities":[]}"#.utf8))
+    let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":13,"capabilities":[]}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: old) }
     await model.refresh()
     let destination = SessionRef(server: client.endpoint.baseURL, id: "destination")
