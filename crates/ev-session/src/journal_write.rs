@@ -285,6 +285,12 @@ impl Session {
     }
 
     fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
+        self.replay_and_settle(owner)?;
+        // last: a write that fails here must not keep a queued input waiting.
+        self.record_shell_ends(owner)
+    }
+
+    fn replay_and_settle(&self, owner: &mut Inner) -> Result<()> {
         check_storage_replay(owner)?;
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
@@ -353,7 +359,7 @@ impl Session {
         if owner.state.turn.is_none() {
             owner.recovery_usage = ev_protocol::model::Usage::default();
         }
-        Ok(())
+        self.record_shell_ends(owner)
     }
 
     fn replay_records(&self, owner: &mut Inner, mode: ReplayMode) -> Result<ReplayedRecords> {
@@ -415,6 +421,37 @@ impl Session {
             has_delegation,
             queued_input,
         })
+    }
+
+    /// Record the ends of shells that the failed journal did not take, so
+    /// that none shows as running for good. One that is refused is kept.
+    fn record_shell_ends(&self, owner: &mut Inner) -> Result<()> {
+        let mut ends = std::mem::take(&mut owner.shell_ends).into_iter();
+        while let Some(end) = ends.next() {
+            let running = owner
+                .state
+                .view
+                .shell_processes
+                .get(&end.id)
+                .is_some_and(|shell| shell.end.is_none());
+            if !running {
+                continue;
+            }
+            if let Err(error) = self.append(
+                owner,
+                ev_protocol::TYPE_SHELL_LIFECYCLE,
+                "shell_lifecycle",
+                json!(end),
+                AppendClass::ArchiveReplayableFinalization,
+            ) {
+                if owner.journal.pending() {
+                    owner.shell_ends.extend(ends);
+                    return Err(error);
+                }
+                owner.shell_ends.push(end);
+            }
+        }
+        Ok(())
     }
 
     /// Notify only after the entire durable batch has been published.
