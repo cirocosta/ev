@@ -423,6 +423,9 @@ private struct ListPairs: Layout {
     }
 
     private func measure(_ width: CGFloat?, subviews: Subviews, cache: inout Cache) {
+        if cache.rows.count != indents.count {
+            cache = makeCache(subviews: subviews)
+        }
         if cache.valid, cache.width == width { return }
         let layout = pairLayout
         cache.width = width
@@ -434,7 +437,10 @@ private struct ListPairs: Layout {
             let indent = indents[i]
             let marker = subviews[i * 2].dimensions(in: .unspecified)
             let available = width.map { max(0, $0 - indent) }
-            if let available, marker.width > (available - 7) / 2 {
+            // Only these two plain Text children (without individual
+            // layout priorities, frames or line limits) use the fast path.
+            // Let HStackLayout handle the compression boundary itself.
+            if let available, marker.width >= (available - 7) / 2 {
                 let pair = subviews[(i * 2) ..< (i * 2 + 2)]
                 if cache.rows[i] == nil { cache.rows[i] = nativeCache(layout, subviews: pair) }
                 let proposal = ProposedViewSize(width: available, height: nil)
@@ -491,6 +497,8 @@ private struct ListPairs: Layout {
         }
     }
 }
+// Invoke the public Layout requirements generically: the concrete system
+// layout types do not expose these witness methods as members.
 private func nativeCache<L: Layout>(_ layout: L, subviews: LayoutSubviews) -> L.Cache {
     layout.makeCache(subviews: subviews)
 }
