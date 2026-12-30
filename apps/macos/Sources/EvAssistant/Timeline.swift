@@ -45,7 +45,7 @@ struct Timeline: NSViewRepresentable {
         .frame(maxWidth: Self.maximumContentWidth)
         .padding(.horizontal, Self.horizontalPadding)
         .padding(.vertical, 5)
-        .frame(width: width)
+        .frame(width: Self.measurementWidth(width))
     }
 
     @ViewBuilder private func content(_ number: Int) -> some View {
@@ -294,10 +294,12 @@ final class MessageScroll: NSScrollView {
         let bounce = stretch
         super.layout()
         if contentSize.width > 0, width != contentSize.width {
+            let previous = Timeline.measurementWidth(width)
+            let next = Timeline.measurementWidth(contentSize.width)
             recent = RecentRows()
             width = contentSize.width
             column.width = width
-            if let source {
+            if previous != next, let source {
                 for (index, cell) in prepared where index < source.count {
                     rewrap(cell, content: source.row(index, width: width))
                 }
@@ -312,7 +314,7 @@ final class MessageScroll: NSScrollView {
     }
 
     private func rewrap<Content: View>(_ host: NSView, content: Content) {
-        (host as? NSHostingView<Content>)?.rootView = content
+        (host as? CappedRowHost<Content>)?.hosting.rootView = content
     }
 }
 
@@ -564,10 +566,31 @@ extension MessageScroll: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func host(_ content: some View) -> NSView {
-        let view = NSHostingView(rootView: content)
-        view.sizingOptions = [.intrinsicContentSize]
-        view.safeAreaRegions = []
-        return view
+        CappedRowHost(content)
+    }
+}
+
+/// Keep the SwiftUI subtree's physical width capped as the table cell moves.
+private final class CappedRowHost<Content: View>: NSView {
+    let hosting: NSHostingView<Content>
+
+    init(_ content: Content) {
+        hosting = NSHostingView(rootView: content)
+        super.init(frame: .zero)
+        hosting.sizingOptions = [.intrinsicContentSize]
+        hosting.safeAreaRegions = []
+        addSubview(hosting)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var fittingSize: NSSize { hosting.fittingSize }
+
+    override func layout() {
+        super.layout()
+        let width = Timeline.measurementWidth(bounds.width)
+        let frame = NSRect(x: (bounds.width - width) / 2, y: 0, width: width, height: bounds.height)
+        if hosting.frame != frame { hosting.frame = frame }
     }
 }
 
