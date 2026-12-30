@@ -57,7 +57,7 @@ private final class Wire: @unchecked Sendable {
     }
 }
 
-private let info = Wire.Reply.ok(#"{"api":12,"build":"b","name":"xps"}"#)
+private let info = Wire.Reply.ok(#"{"api":13,"build":"b","name":"xps"}"#)
 private let refused = Wire.Reply.status(401, #"{"error":"missing or wrong token","code":"unauthorized"}"#)
 private let ports = Address.candidates("xps")
 

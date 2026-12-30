@@ -158,7 +158,7 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     let lists = Lists()
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: url, token: ""))], fetch: lists.fetch)
     let info = { (capabilities: String) in
-        try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":12,"capabilities":[\#(capabilities)]}"#.utf8))
+        try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":13,"capabilities":[\#(capabilities)]}"#.utf8))
     }
     let row = try session([release, backend], revision: 2)
     func poll(_ fetched: SessionsModel.Fetched) async {
@@ -200,7 +200,10 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     #expect(!row.canEditLabels)
     row.assistant = nil
     row.incarnation = ""
-    #expect(!row.canEditLabels)
+    #expect(row.canEditLabels)
+    let edit = LabelForm(info: row).request()
+    #expect(edit.incarnation.isEmpty)
+    #expect(edit.revision == 2)
 }
 
 /// The Any Machine picker lists each pair once. A start carries the

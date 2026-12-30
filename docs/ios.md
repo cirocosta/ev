@@ -31,7 +31,7 @@ Use a phone to check pairing, interruptions and display timing.
 
 ## Pair a phone
 
-This build requires [API 12](http-api.md#check-the-server). If the
+This build requires [API 13](http-api.md#check-the-server). If the
 versions differ, update the older app or server before you connect.
 
 The phone needs a reachable network listener. A server with only a

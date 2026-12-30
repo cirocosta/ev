@@ -34,8 +34,8 @@ private func labelled(_ labels: [SessionLabel], revision: Int, life: String = "l
 
 @Test func aServerSaysWhetherItKeepsLabels() throws {
     let info = { (json: String) in try JSONDecoder().decode(ServerInfo.self, from: Data(json.utf8)) }
-    #expect(try info(#"{"api":12,"capabilities":["session-labels-v2"]}"#).hasSessionLabels)
-    #expect(try !info(#"{"api":12,"capabilities":["session-labels-v1"]}"#).hasSessionLabels)
+    #expect(try info(#"{"api":13,"capabilities":["session-labels-v2"]}"#).hasSessionLabels)
+    #expect(try !info(#"{"api":13,"capabilities":["session-labels-v1"]}"#).hasSessionLabels)
 }
 
 @Test func labelKeysAreASCIIAndValuesAreTrimmedUTF8() {

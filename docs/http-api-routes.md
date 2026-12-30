@@ -126,7 +126,8 @@ Keep the same filter when using the next cursor.
 
 For an open regular session, take `incarnation` and `label_revision`
 from its summary. Send both with a fresh request ID and the full
-set to `PUT /v1/sessions/{id}/labels`.
+set to `PUT /v1/sessions/{id}/labels`. For an older session with no
+`incarnation`, use an empty string for `expected_incarnation`.
 
 ```json
 {

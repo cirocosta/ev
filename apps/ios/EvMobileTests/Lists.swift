@@ -4,7 +4,7 @@ import Foundation
 
 /// What a server that keeps labels says of itself.
 func labelsInfo(_ name: String = "") throws -> ServerInfo {
-    let line = #"{"api":12,"name":"\#(name)","capabilities":["session-labels-v2"]}"#
+    let line = #"{"api":13,"name":"\#(name)","capabilities":["session-labels-v2"]}"#
     return try JSONDecoder().decode(ServerInfo.self, from: Data(line.utf8))
 }
 

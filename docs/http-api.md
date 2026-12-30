@@ -22,11 +22,16 @@ curl -fsS --unix-socket "$socket" http://localhost/v1/info |
 ```
 
 Check `api` against [the protocol](../crates/ev-protocol/src/lib.rs).
-This checkout speaks **API 12**. Update the CLI, Desk, Mac Assistant,
+This checkout speaks **API 13**. Update the CLI, Desk, Mac Assistant,
 iPhone app and all servers together. A client that sees another version
 must stop before it requests sessions. Check each feature you need in
 `capabilities`. For example, use `session-inputs-v3` for guarded input
 and `assistant-v1` for the default assistant.
+
+API 13 changes the session label format and the response to
+`GET /v1/assistants`. The server can open earlier journals, but old
+label assignments do not carry over. Once you write key-value labels,
+an API 12 server cannot read those journals.
 
 Use one distinct `X-Ev-Client` per client process. Keep it stable across
 requests. Use 1 to 256 visible ASCII characters. Other clients can see
@@ -71,7 +76,7 @@ api() {
 
 info=$(api "$base/info") || { printf '%s\n' "$info" >&2; exit 1; }
 printf '%s\n' "$info" | jq -e '
-    .api == 12 and (.capabilities | index("session-inputs-v3") != null)
+    .api == 13 and (.capabilities | index("session-inputs-v3") != null)
 ' >/dev/null
 
 session=$(openssl rand -hex 16)

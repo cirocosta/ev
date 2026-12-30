@@ -5,7 +5,7 @@ A remote session runs on the server you select. Use an absolute
 must be available there. The CLI sends the prompt and settings.
 It does not copy your shell environment or local directory.
 
-Both servers must speak [API 12](http-api.md#check-the-server).
+Both servers must speak [API 13](http-api.md#check-the-server).
 If the versions differ, update the older installation before you retry.
 
 ## Select a machine
