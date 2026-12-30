@@ -1,18 +1,20 @@
-//! A daemon can die before its Git process group. Record the group and what
-//! was already present under the endpoint lock, before Git can touch the
-//! cache. Only this host's provisioners write a private acquisition cache.
+//! A daemon can die before its Git processes. Record what was already
+//! present under the endpoint lock, before Git can touch the cache, and have
+//! those processes hold the record's lock while they run. Only this host's
+//! provisioners write a private acquisition cache.
 
 use super::ref_hash;
 use crate::{Error, Result, fs, invalid, valid_hex};
 use rustix::{fs as rf, io::Errno, process};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet, fs::File, io, os::unix::fs::MetadataExt, path::Path, process::Stdio,
+    collections::BTreeSet,
+    fs::{File, TryLockError},
+    io,
+    os::unix::fs::MetadataExt,
+    path::Path,
 };
-use tokio::{
-    io::AsyncWriteExt as _,
-    process::{Child, Command},
-};
+use tokio::process::Command;
 
 const LIMIT: u64 = 256 << 10;
 
@@ -22,32 +24,25 @@ pub(super) struct Start<'a> {
 }
 
 impl Start<'_> {
-    pub(super) fn command() -> Command {
-        // EOF before publication must not run a fetch. Pass every argument
-        // verbatim and replace the gate so the group id stays the same.
+    /// Record what the cache holds, then a command that runs Git as the
+    /// record's locked owner. Every process that Git starts inherits the
+    /// lock, and the last of them to exit releases it, however this server
+    /// ends. A process id could not say this: after a restart another
+    /// program can have it.
+    pub(super) fn command(self) -> Result<Command> {
         let mut command = Command::new("/bin/sh");
         command
             .args([
                 "-c",
-                r#"read -r start && [ "$start" = go ] && umask 077 && exec git "$@" </dev/null"#,
+                r#"umask 077; exec git "$@" 9<&0 </dev/null"#,
                 "ev-fetch",
             ])
-            .stdin(Stdio::piped());
-        command
+            .stdin(self.record()?);
+        Ok(command)
     }
 
-    pub(super) async fn release(self, child: &mut Child, pid: u32) -> Result<()> {
-        self.record(pid)?;
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| invalid("missing Git start pipe"))?
-            .write_all(b"go\n")
-            .await?;
-        Ok(())
-    }
-
-    pub(super) fn record(self, pid: u32) -> Result<()> {
+    /// Write the record of this fetch and lock it.
+    pub(super) fn record(self) -> Result<File> {
         let dirs = Dirs::open(self.cache, true)?;
         let mut refs = Vec::new();
         for (_, branch) in self.selections {
@@ -67,7 +62,6 @@ impl Start<'_> {
             }
         }
         let bytes = serde_json::to_vec(&Pending {
-            group: pid,
             dirs: dirs.ids,
             refs,
             existing: packs(&dirs.pack)?,
@@ -75,39 +69,39 @@ impl Start<'_> {
         if bytes.len() as u64 > LIMIT {
             return Err(invalid("too many temporary Git packs"));
         }
-        fs::replace(&self.cache.with_extension("fetch"), &bytes)
+        let path = self.cache.with_extension("fetch");
+        fs::replace(&path, &bytes)?;
+        let file = fs::open_file(&path, fs::OpenMode::ReadOnly)?;
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(file)
     }
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Pending {
-    group: u32,
     dirs: [(u64, u64); 3],
     refs: Vec<String>,
     existing: BTreeSet<String>,
 }
 
 pub(super) fn pending(cache: &Path) -> Result<Option<Pending>> {
-    let bytes = match fs::read(&cache.with_extension("fetch"), LIMIT) {
-        Ok(bytes) => bytes,
+    let file = match fs::open_file(&cache.with_extension("fetch"), fs::OpenMode::ReadOnly) {
+        Ok(file) => file,
         Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    let saved: Pending = serde_json::from_slice(&bytes)?;
-    if !(2..=i32::MAX.cast_unsigned()).contains(&saved.group)
-        || !(1..=2).contains(&saved.refs.len())
-        || saved.refs.iter().any(|hash| !valid_hex(hash, 64))
-    {
-        return Err(invalid("invalid pending Git fetch"));
+    match file.try_lock() {
+        Ok(()) => (),
+        Err(TryLockError::WouldBlock) => {
+            return Err(Error::Conflict(
+                "a previous Git fetch is still running; retry later".into(),
+            ));
+        }
+        Err(TryLockError::Error(e)) => return Err(e.into()),
     }
-    let group = process::Pid::from_raw(saved.group.cast_signed())
-        .ok_or_else(|| invalid("invalid Git group"))?;
-    // Never signal a stored id. Reuse or an uncertain result delays cleanup.
-    if process::test_kill_process_group(group) != Err(Errno::SRCH) {
-        return Err(Error::Conflict(
-            "a previous Git fetch may still be running; retry later".into(),
-        ));
+    let saved: Pending = serde_json::from_slice(&fs::read_from_file(file, LIMIT)?)?;
+    if !(1..=2).contains(&saved.refs.len()) || saved.refs.iter().any(|hash| !valid_hex(hash, 64)) {
+        return Err(invalid("invalid pending Git fetch"));
     }
     fs::check_private_dir(cache)?;
     Ok(Some(saved))
