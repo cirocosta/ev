@@ -352,7 +352,15 @@ impl<'a> Coordinator<'a> {
             .import_historical_direct_subagents(self.cancel, self.deadline)?;
         let root = self.own_address();
         let mut notes = Vec::new();
-        for slot in &self.session.held_subagents()? {
+        let mut held = self.session.held_subagents()?;
+        // one unreachable machine can use up the deadline: settle the slots
+        // this server can prove alone before asking another.
+        held.sort_by_key(|slot| {
+            [&slot.parent, &slot.child]
+                .iter()
+                .any(|address| !normalize_machine(&address.machine, &self.machine).is_empty())
+        });
+        for slot in &held {
             if self.check().is_err() {
                 notes.push("reconciliation deadline exceeded; remaining capacity retained".into());
                 break;

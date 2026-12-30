@@ -1458,6 +1458,39 @@ fn reserve_deadline_open_root_retains_slow_slot_and_admits_available_capacity() 
 }
 
 #[test]
+fn an_unreachable_machine_does_not_hold_the_slots_of_finished_local_children() {
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    let id = |call: &str| ev_protocol::child_id(text(&root.info(), "id"), call);
+    // the ledger lists slots by child id: the slow one comes first.
+    let slow = (0..100)
+        .map(|n| format!("slow-{n}"))
+        .find(|call| id(call) < id("ended"))
+        .unwrap();
+    let remote = intent(root, &slow, "far", Some(2), true);
+    root.reserve_subagent_intent(remote.clone(), &slow, &cancel())
+        .unwrap()
+        .unwrap();
+    let ended = intent(root, "ended", "", None, true);
+    root.reserve_subagent_intent(ended.clone(), "ended", &cancel())
+        .unwrap()
+        .unwrap();
+    let child = fixture.child(&fixture.near, root, "", "ended");
+    finish(&child, &accepted(&child, "frozen task"), "done", "answer");
+    *lock(&fixture.machines.slow_session) = Some(remote.session.clone());
+
+    let next = intent(root, "next", "", None, true);
+    let decision = root
+        .reserve_subagent_intent(next, "next", &cancel())
+        .unwrap()
+        .unwrap();
+    assert_eq!(decision.decision, "admitted");
+    let budget = root.subagent_budget_snapshot().unwrap();
+    assert!(budget.reservations[&ended.session].is_released());
+    assert!(budget.reservations[&remote.session].holds_slot());
+}
+
+#[test]
 fn closed_root_definitively_rejects_later_local_and_remote_descendant_launches() {
     for machine in ["", "near"] {
         let fixture = Fixture::new();
