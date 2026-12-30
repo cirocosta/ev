@@ -153,6 +153,11 @@ fn deletion_description(state: &crate::AuthoritativeState) -> Result<serde_json:
     }
     let mut description = state.session.clone();
     match state.archive_volume_cleanup() {
+        // no proof of creation was recorded, as when the server died between
+        // publishing the workspace and recording it, or on a filesystem
+        // without extended attributes. archive then keeps the workspace for
+        // good, so an explicit delete removes it, as after an older archive.
+        Some("pending") if state.creation_ownership().is_none() => {}
         Some("pending" | "retired") => {
             return Err(SessionError::conflict(
                 "complete archived workspace cleanup before deleting the session",
