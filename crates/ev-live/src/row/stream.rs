@@ -454,6 +454,11 @@ fn cut_fence(src: &str, resume: &Resume, first_svg_cut: bool) -> Option<Cut> {
         return None;
     }
     if first_svg_cut {
+        // A trailing CR may be the first half of CRLF and disappear from
+        // the normalized source on the next delta.
+        if src.ends_with('\r') {
+            return None;
+        }
         let mark = opener.trim_start_matches(' ').as_bytes()[0];
         let line = src.rsplit('\n').next()?;
         let marks = line.trim_start_matches(' ');
@@ -639,6 +644,27 @@ mod tests {
             let text = format!("{prefix} {marks}\n\nAfter the figure.");
             let n = prefix.len();
             streams_as_whole(&text, (n..=n + 1 + marks.len()).chain([text.len()]));
+        }
+    }
+
+    #[test]
+    fn an_svg_at_the_source_limit_can_stream_a_split_crlf() {
+        let mut body = format!("<svg viewBox='0 0 10 10'>\n{}<!--", "\n".repeat(40));
+        let end = "--></svg>";
+        body.push_str(&" ".repeat(256 * 1024 - body.len() - end.len()));
+        body.push_str(end);
+        let prefix = format!("```svg\n{body}");
+        let text = format!("{prefix}\r\n```\n\nAfter the figure.");
+        let mut stream = StreamState::default();
+        for end in [prefix.len(), prefix.len() + 1, prefix.len() + 2, text.len()] {
+            let input = &text[..end];
+            stream.update(RowId(10), 1, input, &mut || 1);
+            let parsed = markdown::parse(input, Role::Answer);
+            assert_eq!(stream.rows().len(), parsed.blocks.len(), "byte {end}");
+            let RowBody::Text(first) = &*stream.rows()[0].body else {
+                panic!("expected an SVG row");
+            };
+            assert!(first.text == parsed.blocks[0].text, "byte {end}");
         }
     }
 
