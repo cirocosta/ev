@@ -49,7 +49,18 @@ impl Recipes {
             return self.register(name, encoded, false, budget);
         }
         let mut dependencies = vec![false; self.entries.len()];
-        visit_refs(arguments, &mut dependencies)?;
+        visit_refs(arguments, &mut |reference| {
+            let (id, path) = reference.parts();
+            if path.is_empty() {
+                return Err(
+                    "defer arguments cannot contain a whole unresolved recipe; use a data projection".into(),
+                );
+            }
+            *dependencies
+                .get_mut(id as usize)
+                .ok_or("invalid recipe identity")? = true;
+            Ok(())
+        })?;
         let recipe = self.register(name, String::new(), false, budget)?;
         let entry = self.entries.last_mut().expect("registered recipe");
         entry.template = Some(arguments.clone());
@@ -193,6 +204,7 @@ impl Recipes {
         meter: &mut Meter,
     ) -> Result<Value, String> {
         let limit = budget.room().min(MAX_RESOLVED_BYTES);
+        let arguments = Arguments::prepare(&self.entries, nodes)?;
         let mut driver = Driver {
             entries: &mut self.entries,
             nodes,
@@ -201,8 +213,16 @@ impl Recipes {
             meter,
             room: limit,
             requested,
+            arguments,
             output: None,
         };
+        for (id, entry) in driver.entries.iter().enumerate() {
+            if let Some(reply) = &entry.reply {
+                driver
+                    .arguments
+                    .select(id, reply, driver.entries, driver.meter)?;
+            }
+        }
         host.resolve_graph(nodes, limit, &mut driver)?;
         driver
             .output
@@ -242,26 +262,21 @@ fn identities(set: &[bool]) -> impl Iterator<Item = u32> + '_ {
 
 // Called only after bounding the expanded template size (including shared
 // collections), so this walk cannot grow with unbounded sharing.
-fn visit_refs(value: &Value, set: &mut [bool]) -> Result<(), String> {
+fn visit_refs(
+    value: &Value,
+    visit: &mut impl FnMut(&Reference) -> Result<(), String>,
+) -> Result<(), String> {
     if value.unresolved() {
         match value {
-            Value::Recipe(Reference::Envelope(_)) => {
-                return Err(
-                    "defer arguments cannot contain a whole unresolved recipe; use a data projection".into(),
-                );
-            }
-            Value::Recipe(Reference::Projection(projection)) => {
-                *set.get_mut(projection.0 as usize)
-                    .ok_or("invalid recipe identity")? = true;
-            }
+            Value::Recipe(reference) => visit(reference)?,
             Value::Arr(array) => {
                 for item in &array.items {
-                    visit_refs(item, set)?;
+                    visit_refs(item, visit)?;
                 }
             }
             Value::Obj(object) => {
                 for (_, item) in &object.entries {
-                    visit_refs(item, set)?;
+                    visit_refs(item, visit)?;
                 }
             }
             _ => unreachable!("unresolved value"),
@@ -314,6 +329,65 @@ pub(super) fn project(
     )))))
 }
 
+struct ArgumentProjection {
+    reference: Reference,
+    consumer: u32,
+    slot: usize,
+}
+
+struct Arguments {
+    by_source: Vec<Vec<ArgumentProjection>>,
+    selected: Vec<Vec<Option<Value>>>,
+}
+
+impl Arguments {
+    fn prepare(entries: &[Recipe], nodes: &[GraphNode]) -> Result<Self, String> {
+        let mut arguments = Self {
+            by_source: (0..entries.len()).map(|_| Vec::new()).collect(),
+            selected: vec![Vec::new(); entries.len()],
+        };
+        for node in nodes {
+            let consumer = node.recipe;
+            if let Some(template) = &entries[consumer as usize].template {
+                let selected = &mut arguments.selected[consumer as usize];
+                visit_refs(template, &mut |reference| {
+                    let (id, _) = reference.parts();
+                    arguments.by_source[id as usize].push(ArgumentProjection {
+                        reference: reference.clone(),
+                        consumer,
+                        slot: selected.len(),
+                    });
+                    selected.push(None);
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(arguments)
+    }
+
+    fn select(
+        &mut self,
+        source: usize,
+        reply: &Value,
+        entries: &[Recipe],
+        meter: &mut Meter,
+    ) -> Result<(), String> {
+        for ArgumentProjection {
+            reference,
+            consumer,
+            slot,
+        } in &self.by_source[source]
+        {
+            self.selected[*consumer as usize][*slot] =
+                Some(select(reply, reference.parts().1, meter).map_err(|error| {
+                    let name = &entries[*consumer as usize].call.name;
+                    format!("{name} recipe {consumer} arguments: {error}")
+                })?);
+        }
+        Ok(())
+    }
+}
+
 struct Driver<'a, 'cancel> {
     entries: &'a mut [Recipe],
     nodes: &'a [GraphNode],
@@ -322,6 +396,7 @@ struct Driver<'a, 'cancel> {
     meter: &'a mut Meter<'cancel>,
     room: usize,
     requested: Output<'a>,
+    arguments: Arguments,
     output: Option<Value>,
 }
 
@@ -337,15 +412,15 @@ impl GraphDriver for Driver<'_, '_> {
         let entry = &self.entries[recipe as usize];
         let mut call = entry.call.clone();
         if let Some(template) = &entry.template {
-            let arguments = rebuild(
-                template,
-                self.budget,
-                self.meter,
-                &mut |reference, meter| {
-                    let (id, path) = reference.parts();
-                    select(reply(self.entries, id)?, path, meter)
-                },
-            )
+            // both walks visit the template in the same order. source
+            // acceptance already checked and charged each projection path.
+            let mut selected = self.arguments.selected[recipe as usize].iter_mut();
+            let arguments = rebuild(template, self.budget, self.meter, &mut |_, _| {
+                selected
+                    .next()
+                    .and_then(Option::take)
+                    .ok_or_else(|| "missing resolved argument projection".into())
+            })
             .map_err(|error| format!("{} recipe {recipe} arguments: {error}", call.name))?;
             call.arguments = encode_arguments(&arguments, self.budget, false)?;
         }
@@ -353,20 +428,22 @@ impl GraphDriver for Driver<'_, '_> {
         Ok(call)
     }
 
-    fn accept(&mut self, result: ResolvedReply) -> Result<(), String> {
+    fn accept(&mut self, result: ResolvedReply) -> Result<bool, String> {
         let i = self
             .nodes
             .binary_search_by_key(&result.recipe, |node| node.recipe)
             .map_err(|_| "resolver returned an unexpected graph recipe")?;
-        let entry = &mut self.entries[result.recipe as usize];
-        if !self.issued[i] || entry.reply.is_some() {
+        let id = result.recipe as usize;
+        if !self.issued[i] || self.entries[id].reply.is_some() {
             return Err("resolver returned an unrequested or duplicate graph reply".into());
         }
         self.room -= result.reply.retained_bytes(self.room)?;
         let reply = vm::envelope(result.reply, self.budget)?;
         self.requested.select(result.recipe, &reply, self.meter)?;
-        entry.reply = Some(reply);
-        Ok(())
+        self.arguments
+            .select(id, &reply, self.entries, self.meter)?;
+        self.entries[id].reply = Some(reply);
+        Ok(self.requested.exposes_file_content(id))
     }
 
     fn finish(&mut self) -> Result<(), String> {
@@ -393,6 +470,7 @@ struct Selection<'a> {
 struct Output<'a> {
     value: &'a Value,
     selections: Vec<VecDeque<Selection<'a>>>,
+    envelopes: Vec<bool>,
 }
 
 impl<'a> Output<'a> {
@@ -406,14 +484,30 @@ impl<'a> Output<'a> {
         let mut output = Self {
             value,
             selections: (0..entries.len()).map(|_| VecDeque::new()).collect(),
+            envelopes: vec![false; entries.len()],
         };
-        collect(value, &mut demanded, &mut output.selections, budget, meter)?;
+        collect(value, &mut demanded, &mut output, budget, meter)?;
         for id in identities(&demanded) {
             if let Some(reply) = &entries[id as usize].reply {
                 output.select(id, reply, meter)?;
             }
         }
         Ok((output, demanded))
+    }
+
+    fn exposes_file_content(&self, id: usize) -> bool {
+        // plain read_file's exact window lives in data.content, not the
+        // possibly capped presentation text. CSV replies never carry Seen.
+        self.envelopes[id]
+            || self.selections[id]
+                .iter()
+                .any(|selection| match selection.path {
+                    [Value::Str(data)] => &**data == "data",
+                    [Value::Str(data), Value::Str(content)] => {
+                        &**data == "data" && &**content == "content"
+                    }
+                    _ => false,
+                })
     }
 
     fn select(&mut self, id: u32, reply: &Value, meter: &mut Meter) -> Result<(), String> {
@@ -447,7 +541,7 @@ impl<'a> Output<'a> {
 fn collect<'a>(
     value: &'a Value,
     demanded: &mut [bool],
-    selections: &mut [VecDeque<Selection<'a>>],
+    output: &mut Output<'a>,
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<(), String> {
@@ -461,8 +555,10 @@ fn collect<'a>(
             let (id, path) = reference.parts();
             let id = usize::try_from(id).map_err(|_| "invalid recipe identity")?;
             *demanded.get_mut(id).ok_or("invalid recipe identity")? = true;
-            if !path.is_empty() {
-                selections[id].push_back(Selection {
+            if path.is_empty() {
+                output.envelopes[id] = true;
+            } else {
+                output.selections[id].push_back(Selection {
                     path,
                     selected: None,
                 });
@@ -470,12 +566,12 @@ fn collect<'a>(
         }
         Value::Arr(array) => {
             for item in &array.items {
-                collect(item, demanded, selections, budget, meter)?;
+                collect(item, demanded, output, budget, meter)?;
             }
         }
         Value::Obj(object) => {
             for (_, item) in &object.entries {
-                collect(item, demanded, selections, budget, meter)?;
+                collect(item, demanded, output, budget, meter)?;
             }
         }
         _ => unreachable!("unresolved value"),

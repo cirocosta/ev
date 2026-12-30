@@ -851,10 +851,12 @@ fn github_graph_invalid_projection_never_admits_its_consumer_and_drains() {
     let source = format!(
         r#"(let a (defer "{READ}" {{"id":"a"}})
         b (defer "{READ}" {{"id":"b"}})
-        child (defer "{READ}" {{"id":(get a "data" "missing")}})
-        (resolve [child b]))"#
+        child (defer "{READ}" {{"id":(get a "data" "missing") "next":(get b "data" "id")}})
+        (resolve child))"#
     );
     let handle = start_program(&fixture, tools, &source);
+    // Keep the other input held through the join; waiting for it would hit
+    // the fixture watchdog instead of reporting the missing key.
     let [a, _held] = two_open(&open);
     a.send(false).unwrap();
     let result = handle.join().unwrap();
@@ -869,7 +871,47 @@ fn github_graph_invalid_projection_never_admits_its_consumer_and_drains() {
             .count(),
         2
     );
+    assert_cancelled_reads(&fixture, 1);
     assert_eq!(lock(&fixture.session.inner).state.open_nested_calls(), []);
+    fixture.finish();
+}
+
+#[test]
+fn github_graph_invalid_cached_argument_projection_admits_no_reads() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let a (defer "{READ}" {{"id":"a"}})
+         cached (resolve a)
+         b (defer "{READ}" {{"id":"b"}})
+         child (defer "{READ}" {{"id":(get a "data" "missing") "next":(get b "data" "id")}})
+         (resolve child))"#
+    );
+    let handle = start_program(&fixture, tools, &source);
+    let (id, a) = open.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(id, "a");
+    a.send(false).unwrap();
+    // Release an unexpected read so the regression fails on admission rather
+    // than the worker watchdog. The sender closes when the program exits.
+    while let Ok((_, release)) = open.recv_timeout(WATCHDOG) {
+        release.send(false).unwrap();
+    }
+    let result = handle.join().unwrap();
+    assert!(
+        result.failed && result.text.contains("missing key"),
+        "{}",
+        result.text
+    );
+    assert_eq!(
+        fixture
+            .session
+            .events()
+            .iter()
+            .filter(|e| e.get("codemode_call").is_some())
+            .count(),
+        1,
+        "only the read that populated the cache may be admitted"
+    );
     fixture.finish();
 }
 

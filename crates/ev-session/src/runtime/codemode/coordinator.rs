@@ -386,16 +386,22 @@ fn run_with<'a>(
                             } else {
                                 graph.driver.accept(result)
                             };
-                            if let Err(error) = accepted {
-                                stop = Some(error);
-                                jobs.cancel();
-                                continue;
+                            match accepted {
+                                Ok(exposes_content) => {
+                                    if exposes_content {
+                                        seen.extend(observation.seen);
+                                    }
+                                    completed |= 1 << admission.recipe;
+                                }
+                                Err(error) => {
+                                    stop = Some(error);
+                                    jobs.cancel();
+                                }
                             }
-                            completed |= 1 << admission.recipe;
                         } else {
                             replies.push(result);
+                            seen.extend(observation.seen);
                         }
-                        seen.extend(observation.seen);
                     }
                     Err(error) => {
                         stop = Some(error);
