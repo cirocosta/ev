@@ -30,7 +30,6 @@ pub mod chrome;
 pub mod cli;
 mod details_ops;
 mod diagram;
-pub mod dictation;
 mod directory_picker;
 pub mod document;
 pub mod draft_doc;
@@ -71,9 +70,6 @@ mod palette_ops;
 mod pane_drag;
 mod pane_ops;
 mod pane_record;
-// only the macOS shell shows it; the rest build it to keep it checked.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod panel;
 pub mod panes;
 pub mod paths;
 #[cfg(feature = "perf")]
@@ -83,8 +79,6 @@ pub mod pictures;
 mod plan_ops;
 pub mod preview;
 mod question_ops;
-#[cfg(target_os = "macos")]
-mod shell;
 #[cfg(feature = "probe")]
 pub use question_ops::card_rows_visited;
 pub mod record;
@@ -113,8 +107,6 @@ pub mod views;
 mod voice;
 #[cfg(feature = "probe")]
 pub use voice::{Phase as VoicePhase, State as VoiceState};
-#[cfg(target_os = "macos")]
-mod voice_menu;
 mod voice_ops;
 mod workbench;
 /// The words of the pages that start a session.

@@ -82,13 +82,6 @@ impl Desk {
         turn: Option<u32>,
         line: Option<(String, u64)>,
     ) {
-        let session = key.clone();
-        let target = line.clone();
-        if self.leaves(Some(key), move |desk| {
-            desk.open_transcript_at(&session, turn, target);
-        }) {
-            return;
-        }
         let snap = self
             .tabs
             .find(key)

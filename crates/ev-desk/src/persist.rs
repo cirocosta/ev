@@ -2780,7 +2780,7 @@ mod tests {
         }
         {
             let (persist, _) = Persist::open(records.clone()).expect("reopen");
-            persist.draft(&key(1), "from the panel");
+            persist.draft(&key(1), "late draft");
             persist.flush().expect("flush");
         }
         let (_persist, restored) = Persist::open(records).expect("reopen");

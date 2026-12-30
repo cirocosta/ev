@@ -1,4 +1,4 @@
-//! The real window: the Metal stack of `ev_ui::run` around a [`Desk`].
+//! The Desk window on the Metal backend of `ev_ui`.
 //!
 //! macOS only. Opens the window, writes screenshots, and adjusts the
 //! frame lead while a visible transcript or session scrolls on a slower
@@ -88,8 +88,32 @@ fn options() -> WindowOptions {
 /// Opens the window and runs until it quits; never returns. `script`
 /// steers it (the scripted run), `sink` receives its screenshots.
 pub fn run(setup: Setup, script: Option<Box<dyn Script>>, sink: Option<Sink>) -> ! {
-    let shell = crate::shell::Shell::new(setup, script, sink, options());
-    ev_host::mac::run(shell);
+    let forced = setup.forced_dark;
+    let config = ev_ui::WindowConfig {
+        options: options(),
+        fonts: ev_fonts::all().iter().map(|font| font.data).collect(),
+        ..ev_ui::WindowConfig::default()
+    };
+    let result = config.run(
+        move |cx| {
+            let mut desk = Desk::new(cx, setup);
+            if let Some(script) = script {
+                desk.set_script(script);
+            }
+            if let Some(sink) = sink {
+                desk.set_sink(sink);
+            }
+            desk
+        },
+        move |cx| {
+            let dark = forced.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
+            crate::theme::make_theme(&*cx.shaper, dark)
+        },
+    );
+    if let Err(error) = result {
+        eprintln!("ev-view: cannot start: {error}");
+        std::process::exit(1);
+    }
     std::process::exit(0)
 }
 

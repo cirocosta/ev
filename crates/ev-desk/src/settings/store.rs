@@ -28,8 +28,6 @@ type Result<T> = std::result::Result<T, String>;
 
 /// The notification sounds key: `false` turns them off.
 const SOUNDS: &str = "notification_sounds";
-/// The computer-wide dictation key: `true` turns it on.
-const DICTATION: &str = "dictation";
 
 /// One SSH worker: a remote machine reached through an SSH alias.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -54,8 +52,6 @@ pub struct Form {
     pub ssh_invalid: Option<String>,
     /// The viewer's notification sounds are off (`"notification_sounds": false`).
     pub sounds_off: bool,
-    /// Computer-wide dictation is on (`"dictation": true`); off by default.
-    pub dictation_on: bool,
 }
 
 /// The file as it was read: its bytes (for the conflict check) and the
@@ -122,9 +118,6 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
             .map(|on| !on)
             .map_err(|_| format!("{SOUNDS} must be boolean"))
     })?;
-    let dictation_on = root.get(DICTATION).map_or(Ok(false), |v| {
-        serde_json::from_str::<bool>(v.get()).map_err(|_| format!("{DICTATION} must be boolean"))
-    })?;
     let (ssh_workers, ssh_invalid) = root.get("ssh_workers").map_or((Vec::new(), None), |raw| {
         match serde_json::from_str::<Vec<SshWorker>>(raw.get()) {
             Ok(workers) => (workers, None),
@@ -141,7 +134,6 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
         ssh_workers,
         ssh_invalid,
         sounds_off,
-        dictation_on,
     };
     Ok(Snapshot { path, bytes, form })
 }
@@ -221,9 +213,6 @@ fn save_with(
     }
     if form.sounds_off != before.sounds_off {
         root.insert(SOUNDS.into(), raw((!form.sounds_off).to_string())?);
-    }
-    if form.dictation_on != before.dictation_on {
-        root.insert(DICTATION.into(), raw(form.dictation_on.to_string())?);
     }
     let bytes = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
     commit(snapshot, &bytes)?;

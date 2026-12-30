@@ -292,7 +292,7 @@ impl Prepare for PreviewPrepare {
         match row {
             PreviewRow::Feed(row, _) => self.feed.estimate(row, width),
             PreviewRow::Raster(_, paint) => {
-                let room = self.raster_width(width).1;
+                let room = Self::raster_width(width).1;
                 let size = match paint {
                     RasterPaint::Stored(key) => self.feed.pictures.store().size(*key),
                     _ => None,
@@ -314,7 +314,7 @@ impl Prepare for PreviewPrepare {
     }
 
     fn prepare(&self, row: &PreviewRow, cx: &mut PrepareCx<'_>) -> Prepared {
-        let (left, w) = self.feed.column(cx.width);
+        let (left, w) = crate::feed::paint::column(cx.width);
         let shapes = &self.feed.shapes;
         match row {
             PreviewRow::Feed(row, syntax) => {

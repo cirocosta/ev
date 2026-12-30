@@ -34,7 +34,7 @@ use crate::chrome::statusbar::{
 use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::{FeedClipboard, FeedCopy, row_text};
-use crate::feed::paint::note;
+use crate::feed::paint::{self, note};
 use crate::icons::{FloatMarks, Icon, Mark};
 use crate::pane_ops::{pane_scope, resource_scope};
 use crate::panes::{PaneId, Resource};
@@ -173,26 +173,22 @@ impl Desk {
                 }
             }
             let body = Style::row().grow();
-            if self.panel.is_some() {
-                self.declare_panel(ui);
-            } else {
-                ui.container(Id::new("body"), &body, |ui| {
-                    if self.sidebar_open {
-                        if self.local.is_some() {
-                            self.local_explorer(ui);
-                        } else {
-                            self.sidebar_column(ui);
-                        }
+            ui.container(Id::new("body"), &body, |ui| {
+                if self.sidebar_open {
+                    if self.local.is_some() {
+                        self.local_explorer(ui);
+                    } else {
+                        self.sidebar_column(ui);
                     }
-                    self.main_column(ui);
-                    // over the foot of the pages: their headers stay clear
-                    if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.presented)
-                        && let Some(area) = ui.rect(Id::new("main"))
-                    {
-                        window_notice(ui, &notice.text, area.w, &self.styles);
-                    }
-                });
-            }
+                }
+                self.main_column(ui);
+                // over the foot of the pages: their headers stay clear
+                if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.presented)
+                    && let Some(area) = ui.rect(Id::new("main"))
+                {
+                    window_notice(ui, &notice.text, area.w, &self.styles);
+                }
+            });
             // a ready surface can wake the driver without an app request.
             let woke = std::mem::replace(&mut self.woke, "driver");
             let trace = self.meter.line(ui, woke);
@@ -579,12 +575,7 @@ impl Desk {
         clipboard: &mut FeedClipboard,
     ) {
         ui.absolute_scope(resource_scope(resource), |ui| {
-            // the panel is as high as what it holds
-            let style = if self.panel.is_some() {
-                Style::column().size(Sizing::GROW, Sizing::FIT)
-            } else {
-                Style::column().grow()
-            };
+            let style = Style::column().grow();
             ui.control(
                 Id::new("resource-root"),
                 Role::None,
@@ -654,7 +645,6 @@ impl Desk {
         let focus_feed = command && std::mem::take(&mut self.focus_feed);
         let unstarted = self.unstarted_assistant(index);
         let mut earlier = None;
-        let room = self.panel_room(index);
         let mut copy_candidates = Vec::new();
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.data.sync_agent_names(self.agent_authority.as_ref());
@@ -678,7 +668,11 @@ impl Desk {
                 #[cfg(target_os = "macos")]
                 let before = tab.data.scroll_position();
                 let view = tab.data.shown_view();
-                let response = crate::panel::declare_feed(ui, view, serial, room, target.map(|id| (id, &mut copy_candidates)));
+                let response = if let Some(id) = target {
+                    view.declare_with_copy_candidates(ui, Sizing::GROW, Sizing::GROW, id, &mut copy_candidates)
+                } else {
+                    view.declare(ui)
+                };
                 #[cfg(target_os = "macos")]
                 if ui.presentation_visible()
                     && self.workbench.feed_wheels.scrolled(serial, tab.data.scroll_position() - before)
@@ -742,7 +736,7 @@ impl Desk {
                 // hands the keyboard on past the last one
                 if ui.focused() == Some(feed_id) {
                     ui.keep_tabs(feed_id);
-                    let column = ui.rect(Id::new("feed")).map_or((0.0, 0.0), |area| tab.data.column(area.w));
+                    let column = ui.rect(Id::new("feed")).map_or((0.0, 0.0), |area| paint::column(area.w));
                     if ui.focus_visible()
                         && let Some((rect, label)) = tab.data.fold_focus_ring()
                         && let Some(area) = ui.rect(Id::new("feed"))
@@ -771,7 +765,7 @@ impl Desk {
                     && let Some(bottom) = tab.data.delegated_bottom(&hovered)
                     && let Some(rect) = tab.data.head_rect(&hovered)
                 {
-                    let (left, width) = tab.data.column(rect.w);
+                    let (left, width) = paint::column(rect.w);
                     message::delegated(ui, &self.styles, Id::new("feed"), (rect.x + left + width, bottom), hovered.head);
                 }
                 if let Some(order) = keys.copy
@@ -792,7 +786,7 @@ impl Desk {
                 }
                 tab.data.diagram_header_controls(ui, &self.styles, self.workbench.transcript_width(serial), self.md_retirement.tiles(self.wiring.hub()));
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
-                    let column = tab.data.column(area.w);
+                    let column = paint::column(area.w);
                     jump = jump_to_latest(ui, area, column, &mut self.float_marks);
                 }
                 // A blank feed has no scroll range after a run of empty journals.
@@ -943,7 +937,7 @@ impl Desk {
         };
         self.plan_sync(index);
         self.settle_plans();
-        let inset = (self.panel.as_ref()).map_or(crate::theme::size::INSET, |_| crate::panel::EDGE);
+        let inset = crate::theme::size::INSET;
         ui.scope(Id::new("tab").with(serial), |ui| {
             self.fork_controls(ui, index, inset);
         });

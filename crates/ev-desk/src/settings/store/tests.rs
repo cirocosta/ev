@@ -27,11 +27,10 @@ fn a_malformed_file_is_an_error_that_a_save_cannot_paper_over() {
             .expect_err("malformed")
             .starts_with("Invalid settings object")
     );
-    for bad in [r#"{"notification_sounds":"no"}"#, r#"{"dictation":1}"#] {
-        fs::write(&path, bad).expect("write");
-        assert!(load(path.clone()).is_err(), "{bad}");
-    }
-    assert_eq!(fs::read(&path).expect("read"), br#"{"dictation":1}"#);
+    let bad = br#"{"notification_sounds":"no"}"#;
+    fs::write(&path, bad).expect("write");
+    assert!(load(path.clone()).is_err());
+    assert_eq!(fs::read(&path).expect("read"), bad);
 }
 
 #[test]
@@ -61,17 +60,18 @@ fn a_save_keeps_fields_outside_the_form_opaque() {
 }
 
 #[test]
-fn sounds_default_on_and_dictation_off_and_only_changes_are_written() {
+fn the_retired_dictation_key_is_opaque_when_saving_other_settings() {
     let (_dir, path) = fixture();
+    fs::write(&path, br#"{"dictation":true}"#).expect("write");
     let snapshot = load(path.clone()).expect("load");
-    assert!(!snapshot.form.sounds_off && !snapshot.form.dictation_on);
+    assert_eq!(snapshot.form, Form::default());
     let mut form = snapshot.form.clone();
-    form.dictation_on = true;
-    let saved = save(&snapshot, &form).expect("save");
-    let value = json(&path);
-    assert_eq!(value["dictation"], true);
-    assert!(value.get("notification_sounds").is_none());
-    assert!(saved.form.dictation_on);
+    form.sounds_off = true;
+    save(&snapshot, &form).expect("save");
+    assert_eq!(
+        json(&path),
+        serde_json::json!({"dictation":true, "notification_sounds":false})
+    );
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn a_save_is_private_and_a_symlink_is_refused() {
     let (dir, path) = fixture();
     let snapshot = load(path.clone()).expect("load");
     let mut form = snapshot.form.clone();
-    form.dictation_on = true;
+    form.sounds_off = true;
     save(&snapshot, &form).expect("save");
     #[cfg(unix)]
     {

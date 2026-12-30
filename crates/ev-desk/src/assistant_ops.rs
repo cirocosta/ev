@@ -201,30 +201,6 @@ impl Desk {
         self.assistants.rows = rows;
     }
 
-    /// Whether this machine's server has an assistant to open.
-    pub(crate) fn has_own_assistant(&self) -> bool {
-        self.assistants.machines.iter().any(|name| &**name == LOCAL)
-    }
-
-    /// Why this machine's assistant is not on screen, once there is
-    /// something to say: what, and the rest of it.
-    pub(crate) fn assistant_wait(&self) -> Option<(&'static str, &'static str)> {
-        let snap = self.wiring.directory().load();
-        let machine = snap
-            .machines
-            .iter()
-            .find(|machine| &*machine.name == LOCAL)?;
-        if matches!(machine.status, MachineStatus::Lost(_)) {
-            return Some((
-                "ev's server is not running",
-                "It is tried again on its own.",
-            ));
-        }
-        let waits = self.assistants.opening.iter().any(|name| &**name == LOCAL);
-        (self.has_own_assistant() && !waits)
-            .then_some(("The assistant did not open", "Its server did not answer."))
-    }
-
     /// Whether the session's page is on screen.
     pub(crate) fn assistant_on_screen(&self, key: &SessionKey) -> bool {
         let tab = self.tabs.find(key).and_then(|at| self.tabs.get(at));
@@ -342,16 +318,6 @@ impl Desk {
         let snap = self.wiring.directory().load();
         snap.session(key)
             .is_some_and(|session| session.is_assistant())
-    }
-
-    /// The session the assistant in `key` was in before.
-    pub(crate) fn earlier_chapter(&self, key: &SessionKey) -> Option<SessionKey> {
-        if let Some(earlier) = self.named_chapter_before(key) {
-            return Some(earlier);
-        }
-        let snap = self.wiring.directory().load();
-        let earlier = snap.session(key)?.extra.as_ref()?.earlier.as_ref()?;
-        Some(SessionKey::new(&key.machine, earlier))
     }
 
     fn sync_assistant_machines(&mut self, machines: &[ev_live::MachineSnap]) {

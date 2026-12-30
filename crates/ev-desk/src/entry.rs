@@ -60,7 +60,6 @@ pub fn run(args: &[String]) -> u8 {
         Command::DumpHelp => 0,
         Command::Showcase(args) => showcase_command(&args),
         Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
-        Command::DictationPreview => dictation_preview(),
         Command::SoundTest => not_built("this window"),
     }
 }
@@ -120,17 +119,6 @@ fn not_built(what: &str) -> u8 {
     2
 }
 
-#[cfg(target_os = "macos")]
-fn dictation_preview() -> u8 {
-    crate::dictation::preview()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn dictation_preview() -> u8 {
-    eprintln!("ev-view: dictation preview needs macOS");
-    2
-}
-
 /// Writes to stdout and ignores a closed pipe, as `| head` closes it.
 fn write_out(text: &str) {
     let _ = std::io::stdout().lock().write_all(text.as_bytes());
@@ -182,15 +170,12 @@ fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
     // the installed app's own launch starts the server it reads; only
     // the instance owner does, as a second launch hands off and exits
     crate::bootstrap::start(&env.paths().panic_log());
-    // a monitoring window hosts no dictation: it reads one pull request.
-    let dictation = keeps_workbench(&launch);
+    let resident = keeps_workbench(&launch);
     let mut setup = match real_setup(env, Some(owner), launch, isolated) {
         Ok(setup) => setup,
         Err(error) => return workbench_startup_failure(&error),
     };
-    if dictation {
-        setup.dictation = Some(crate::dictation::Host::native());
-    }
+    setup.resident = resident;
     #[cfg(feature = "perf")]
     let script = crate::scroll_run::script();
     #[cfg(not(feature = "perf"))]
@@ -288,9 +273,7 @@ pub(crate) fn real_setup(
     Ok(setup)
 }
 
-/// Whether a window keeps the workbench: its presentation records, its
-/// settings files, and its dictation host. A monitoring window keeps none of
-/// them; it draws one pull request and writes nothing.
+/// Monitoring windows open neither workbench records nor settings.
 #[cfg(target_os = "macos")]
 fn keeps_workbench(launch: &Launch) -> bool {
     !matches!(launch, Launch::Monitor(_))

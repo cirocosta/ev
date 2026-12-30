@@ -118,10 +118,7 @@ impl Desk {
             .tabs
             .find(key)
             .is_none()
-            .then(|| crate::feed::view::Restore {
-                edge: self.panel.as_ref().map(|_| crate::panel::EDGE),
-                ..self.restored.session_for_tab(key)
-            });
+            .then(|| self.restored.session_for_tab(key));
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
         let (compact, pictures) = (self.compact, &self.pictures);
         // one rule for "this conversation may not be evicted": local work
@@ -283,13 +280,13 @@ impl Desk {
     }
 
     fn open_session_in_from(&mut self, origin: Origin, key: &SessionKey, snap: &DirectorySnap) {
-        if !self.origin_live(origin) || self.leaves(Some(key), |_| {}) {
+        if !self.origin_live(origin) {
             return;
         }
         self.show_session_in(origin, key, snap);
     }
 
-    /// Shows a session in this window, the panel too: its own conversation.
+    /// Shows a session in the command pane.
     pub(crate) fn show_session(&mut self, key: &SessionKey) {
         let snap = Arc::clone(self.sidebar.snapshot());
         self.show_session_in((self.panes.command(), self.command_resource()), key, &snap);
@@ -583,9 +580,6 @@ impl Desk {
         if self.local.is_some() && self.run_local_action(action) {
             return;
         }
-        if self.run_panel_action(action) {
-            return;
-        }
         match action {
             Action::Pane(action) => self.run_pane(action),
             Action::Quit => self.quit(),
@@ -684,10 +678,6 @@ impl Desk {
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Voice => self.toggle_voice(),
-            #[cfg(target_os = "macos")]
-            Action::AssistantPanel => self.ask_for_panel(),
-            #[cfg(not(target_os = "macos"))]
-            Action::AssistantPanel => self.unbuilt("app.assistant_panel"),
             Action::Unbuilt(id) => self.unbuilt(id),
         }
     }
@@ -904,7 +894,7 @@ impl Desk {
         false
     }
 
-    /// A resident viewer keeps its service and instance when the window hides.
+    /// Closing the workbench hides it. Explicit quit still saves drafts and releases the instance.
     pub(crate) fn close_window(&mut self, cx: &mut ev_ui::EventCx) {
         if self.local.is_some() {
             self.begin_local_close();
@@ -913,12 +903,7 @@ impl Desk {
         } else if self.quit_blocked() {
             cx.handled();
             cx.request_frame();
-        } else if self
-            .dictation
-            .as_ref()
-            .is_some_and(crate::dictation::Host::resident)
-            || self.voice.state().key.is_some()
-        {
+        } else if self.resident || self.voice.state().key.is_some() {
             cx.handled();
             if let Some(window) = cx.native_window() {
                 window.hide();
@@ -977,9 +962,6 @@ impl Desk {
     pub(crate) fn finish_shutdown(&mut self) {
         self.cancel_voice_start();
         self.voice.shutdown();
-        if let Some(dictation) = &mut self.dictation {
-            dictation.stop();
-        }
         self.dismiss_expansion(false);
         self.expansion.accepted_close();
         // the socket and the lock go with the owner

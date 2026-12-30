@@ -79,7 +79,6 @@ pub const CATALOG: &[Entry] = &[
     app("app.new_terminal", "New Terminal", "cmd-t"),
     app("app.inspector", "Toggle Details", "cmd-r"),
     unbound("app.voice", "Start or End Voice"),
-    unbound("app.assistant_panel", "Show or Hide the Assistant Panel"),
     // not in the old viewer's table: its toolbar had the button the strip
     // lost, and the command takes its place with no default key
     unbound("app.compact", "Toggle Compact"),
@@ -132,6 +131,7 @@ pub const CATALOG: &[Entry] = &[
 /// IDs the old viewer wrote and no longer has; a file that holds one still
 /// loads, and the entry is dropped.
 pub const RETIRED: &[&str] = &[
+    "app.assistant_panel",
     "app.expand_children",
     "composer.send",
     "composer.queue",
@@ -230,7 +230,7 @@ mod tests {
                 assert!(keys.insert(chord), "{default} is bound twice");
             }
         }
-        assert_eq!(CATALOG.len(), 39);
+        assert_eq!(CATALOG.len(), 38);
     }
 
     #[test]

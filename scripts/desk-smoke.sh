@@ -88,7 +88,7 @@ done
 
 mkdir -p "$STATE/sessions" "$W/ev" "$W/codex" "$W/home" "$W/work/atlas" "$W/work/created" "$OUT"
 chmod 700 "$W" "$STATE" "$STATE/sessions" "$W/ev" "$W/codex"
-printf '%s\n' '{"tailscale": false, "notification_sounds": false, "dictation": false}' >"$W/ev/settings.json"
+printf '%s\n' '{"tailscale": false, "notification_sounds": false}' >"$W/ev/settings.json"
 chmod 600 "$W/ev/settings.json"
 swiftc -O "$ROOT/scripts/parity-capture.swift" -o "$W/tools" 2>&1 | grep -v '^$' >&2 || true
 [ -x "$W/tools" ] || fail "cannot build the swift helper"

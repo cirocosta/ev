@@ -38,42 +38,39 @@ fn a_reload_that_fails_keeps_the_edits_unsaved() {
 }
 
 #[test]
-fn only_current_successful_settings_answers_publish_dictation_policy() {
+fn stale_or_failed_settings_answers_preserve_the_current_edit() {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("settings.json");
-    std::fs::write(&path, br#"{"dictation":true}"#).expect("settings");
+    std::fs::write(&path, br#"{"notification_sounds":false}"#).expect("settings");
     let mut state = State::new(Files {
         settings: Some(path),
         shortcuts: None,
     });
     let (ticket, path) = state.begin_load().expect("read starts");
     let snapshot = store::load(path).expect("snapshot");
-    assert_eq!(state.loaded(ticket + 1, Ok(snapshot.clone())), None);
+    state.loaded(ticket + 1, Ok(snapshot.clone()));
     assert!(state.busy, "stale answer cannot end the current read");
-    assert_eq!(state.loaded(ticket, Ok(snapshot.clone())), Some(true));
-    state.general.dictation_on = false;
+    state.loaded(ticket, Ok(snapshot.clone()));
+    assert!(state.general.sounds_off);
+    state.general.sounds_off = false;
     state.general.dirty = true;
     let (ticket, _, _) = state.begin_save().expect("save starts");
-    assert_eq!(state.saved(ticket - 1, Ok(snapshot.clone())), None);
+    state.saved(ticket - 1, Ok(snapshot.clone()));
     assert!(state.busy);
     assert!(
-        !state.general.dictation_on,
+        !state.general.sounds_off,
         "stale answer preserves the draft"
     );
-    assert_eq!(state.saved(ticket, Err("write refused".into())), None);
-    assert!(
-        !state.general.dictation_on,
-        "failed save preserves the draft"
-    );
+    state.saved(ticket, Err("write refused".into()));
+    assert!(!state.general.sounds_off, "failed save preserves the draft");
     assert!(state.general.dirty);
     let (ticket, _, _) = state.begin_save().expect("retry starts");
-    // even if the draft has changed since the write, effects follow its answer.
-    assert_eq!(state.saved(ticket, Ok(snapshot)), Some(true));
-    assert!(state.general.dictation_on);
+    state.saved(ticket, Ok(snapshot));
+    assert!(state.general.sounds_off);
     let (ticket, _) = state.begin_load().expect("reload starts");
-    assert_eq!(state.loaded(ticket, Err("read refused".into())), None);
+    state.loaded(ticket, Err("read refused".into()));
     assert!(
-        state.general.dictation_on,
+        state.general.sounds_off,
         "failed read preserves accepted state"
     );
 }

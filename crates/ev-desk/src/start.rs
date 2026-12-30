@@ -2001,7 +2001,6 @@ impl Desk {
                 machine: prep.machine.as_str().into(),
                 id: prep.id.as_str().into(),
             },
-            edge: None,
             rasters: None,
         });
         let mut feed = SurfaceView::new(Id::new("feed"), Surface::new(prepare, &self.cx.pool));
@@ -2409,9 +2408,6 @@ impl Desk {
     /// Opens Home with the sources and the message of a session whose
     /// sources failed. The session stays as it is: its request fixed them.
     pub(crate) fn edit_sources(&mut self, tab_index: usize) {
-        if self.tab_leaves(tab_index, Desk::edit_sources) {
-            return;
-        }
         if self.start.is_some() {
             self.notify("Close the other New session tab before editing these sources.".into());
             return;

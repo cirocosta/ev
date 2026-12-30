@@ -325,9 +325,6 @@ pub struct FeedPrepare {
     pub pictures: Arc<Pictures>,
     /// The session whose rows these are: its blobs are fetched by it.
     pub session: SessionKey,
-    /// Where the text goes when not in the reading column: this far in
-    /// from both edges of the surface.
-    pub edge: Option<f32>,
     pub(crate) rasters: Option<Arc<super::rasters::Rasters>>,
 }
 
@@ -340,16 +337,7 @@ impl FeedPrepare {
             shapes,
             pictures: Arc::new(Pictures::none()),
             session: SessionKey::new("", ""),
-            edge: None,
             rasters: None,
-        }
-    }
-
-    /// The left edge and the width of the text on a surface `width` wide.
-    pub fn column(&self, width: f32) -> (f32, f32) {
-        match self.edge {
-            Some(edge) => (edge, (width - 2.0 * edge).max(120.0)),
-            None => column(width),
         }
     }
 }
@@ -385,7 +373,7 @@ pub struct Canvas<'a, 'b> {
 
 impl<'a, 'b> Canvas<'a, 'b> {
     pub fn new(p: &'a FeedPrepare, cx: &'a mut PrepareCx<'b>, row: &'a FeedRow) -> Self {
-        let (col_left, col_w) = p.column(cx.width);
+        let (col_left, col_w) = column(cx.width);
         let indent = indent_of(row);
         Self {
             document: p.document,
@@ -705,7 +693,7 @@ impl Prepare for FeedPrepare {
         if row.hidden_lead() {
             return 0.0;
         }
-        self.gap_above(row) + self.estimate_content(row, width)
+        gap_above(row) + self.estimate_content(row, width)
     }
 
     fn prepare(&self, row: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
@@ -723,7 +711,7 @@ impl FeedPrepare {
         if row.hidden_lead() {
             return Canvas::new(self, cx, row).finish(0.0);
         }
-        let gap = self.gap_above(row);
+        let gap = gap_above(row);
         // the row paints below its gap
         cx.builder.shift(gap);
         let mut c = Canvas::new(self, cx, row);
@@ -731,20 +719,9 @@ impl FeedPrepare {
         c.finish(gap + height)
     }
 
-    /// [`gap_above`], less the turn's own at the head of a small card: the
-    /// reader's bubble there has air enough.
-    fn gap_above(&self, row: &FeedRow) -> f32 {
-        let first = matches!(row.body(), RowBody::Turn(_)) && row.before() == Before::Other;
-        if self.edge.is_some() && first && row.open() {
-            0.0
-        } else {
-            gap_above(row)
-        }
-    }
-
     /// The height of the row's content, without the gap above it.
     fn estimate_content(&self, row: &FeedRow, width: f32) -> f32 {
-        let (_, col_w) = self.column(width);
+        let (_, col_w) = column(width);
         let w = (col_w - indent_of(row)).max(80.0);
         let st = &self.styles;
         // rows that do not fold show everything

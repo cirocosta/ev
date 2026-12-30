@@ -1,6 +1,4 @@
-//! The General tab: Preferences (notification sounds,
-//! system-wide dictation), Connections (SSH workers), and a footer with
-//! the status, Reload and Save changes. A banner asks what to do with
+//! Notification sounds and SSH workers. A banner asks what to do with
 //! unsaved edits when the reader closes the page.
 
 use ev_draw::color::Paint;
@@ -11,8 +9,6 @@ use crate::chrome::controls::{Button, Kind, button};
 use crate::settings::general::{General, MOST_WORKERS, WorkerRow};
 use crate::theme::{Styles, Type, bleed, height, page, radius, role, space};
 
-/// The words under the two preferences about what the dictation asks for.
-pub const DICTATION_NOTE: &str = "Dictation asks for Accessibility and Microphone access. It sees every keystroke\u{2019}s keycode and modifiers, never the text. Audio is sent to OpenAI using your Codex login. Off by default.";
 /// Notification sounds are saved for the pending sound implementation.
 pub const NOT_BUILT: &str =
     "This viewer does not play notification sounds yet. The choice is saved in the settings file.";
@@ -49,8 +45,6 @@ pub struct Facts<'a> {
 pub struct Out {
     /// The sounds switch.
     pub sounds: bool,
-    /// The dictation switch.
-    pub dictation: bool,
     /// The SSH workers header.
     pub toggle_workers: bool,
     /// "Add SSH worker".
@@ -71,27 +65,11 @@ pub struct Out {
     pub discard: bool,
 }
 
-/// The words of a preference: the node's name, the title, the line under
-/// it, and the switch's name for the window.
-#[derive(Clone, Copy)]
-struct Words<'a> {
-    id: &'static str,
-    title: &'a str,
-    description: &'a str,
-    switch: &'a str,
-}
-
 /// A switch with its words: title (`ui`) and description (`label`, the
 /// second ink) on the text edge, "On" or "Off" and the track ending on
 /// the right text edge. The track is [`page::SWITCH`]; on is the ink,
 /// since amber means "waiting for you".
-fn preference(ui: &mut Ui, styles: &Styles, words: &Words, on: bool, enabled: bool) -> bool {
-    let Words {
-        id,
-        title,
-        description,
-        switch,
-    } = *words;
+fn sounds_switch(ui: &mut Ui, styles: &Styles, on: bool, enabled: bool) -> bool {
     // the switch's box takes a step of 4 beside the track; the row's right
     // padding gives it back so the track ends on the text edge
     let line = Style::row()
@@ -105,20 +83,20 @@ fn preference(ui: &mut Ui, styles: &Styles, words: &Words, on: bool, enabled: bo
         .gap(space::S24)
         .align(Align::Start, Align::Center);
     let mut clicked = false;
-    ui.container(Id::new(id), &line, |ui| {
+    ui.container(Id::new("sounds"), &line, |ui| {
         let words = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S2);
         ui.container(Id::new("words"), &words, |ui| {
             ui.label(
                 Id::new("title"),
-                title,
+                "Notification sounds",
                 &typed(styles, Type::UI, role::TEXT),
                 false,
             );
             ui.label(
                 Id::new("description"),
-                description,
+                "Play sounds for other sessions at the alert volume.",
                 &typed(styles, Type::LABEL, role::TEXT_2),
                 true,
             );
@@ -157,7 +135,7 @@ fn preference(ui: &mut Ui, styles: &Styles, words: &Words, on: bool, enabled: bo
                 .clickable(
                     Id::new("switch"),
                     Role::Button,
-                    switch,
+                    "Notification sounds switch",
                     &track_style,
                     |ui, _| {
                         body(ui);
@@ -327,31 +305,8 @@ pub fn body(ui: &mut Ui, styles: &Styles, facts: &Facts, edits: &mut General) ->
     let mut out = Out::default();
     let enabled = facts.editable;
     section(ui, styles, "preferences", "Preferences", |ui| {
-        let sounds = Words {
-            id: "sounds",
-            title: "Notification sounds",
-            description: "Play sounds for other sessions at the alert volume.",
-            switch: "Notification sounds switch",
-        };
-        out.sounds = preference(ui, styles, &sounds, !edits.sounds_off, enabled);
-        let dictation = Words {
-            id: "dictation",
-            title: "System-wide dictation",
-            description: if cfg!(target_os = "macos") {
-                "Hold left ⌥Space in any app to type into the focused field."
-            } else {
-                "Hold left Option-Space in any app to type into the focused field."
-            },
-            switch: "System-wide dictation switch",
-        };
-        out.dictation = preference(ui, styles, &dictation, edits.dictation_on, enabled);
-        let notes = Style::column()
-            .size(Sizing::GROW, Sizing::FIT)
-            .gap(space::S4);
-        ui.container(Id::new("preferences-notes"), &notes, |ui| {
-            note(ui, styles, "dictation-note", DICTATION_NOTE);
-            note(ui, styles, "not-built", NOT_BUILT);
-        });
+        out.sounds = sounds_switch(ui, styles, !edits.sounds_off, enabled);
+        note(ui, styles, "not-built", NOT_BUILT);
     });
     section(ui, styles, "connections", "Connections", |ui| {
         workers(ui, styles, edits, enabled, &mut out);

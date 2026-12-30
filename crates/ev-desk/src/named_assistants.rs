@@ -2,7 +2,7 @@
 
 mod form;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,7 +59,7 @@ struct Entry {
     current: Option<SessionInfo>,
     opening: Option<Opening>,
     read: bool,
-    chapters: BTreeMap<String, Option<String>>,
+    chapters: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -97,7 +97,7 @@ impl Entry {
             current: None,
             opening: None,
             read: false,
-            chapters: BTreeMap::new(),
+            chapters: BTreeSet::new(),
         }
     }
 
@@ -122,11 +122,10 @@ impl Entry {
         if self.current.as_ref().is_none_or(|old| old.id != info.id) {
             self.read = false;
         }
-        let previous = info.assistant.as_ref().and_then(|a| a.previous.clone());
-        if let Some(previous) = &previous {
-            self.chapters.entry(previous.clone()).or_insert(None);
+        if let Some(previous) = info.assistant.as_ref().and_then(|a| a.previous.as_ref()) {
+            self.chapters.insert(previous.clone());
         }
-        self.chapters.insert(info.id.clone(), previous);
+        self.chapters.insert(info.id.clone());
         self.current = Some(info);
         true
     }
@@ -148,20 +147,6 @@ impl NamedAssistants {
 
     pub(crate) fn can_create(&self) -> bool {
         self.machines.values().any(|m| m.connected && m.supported)
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn menu_rows(
-        &self,
-    ) -> impl Iterator<Item = (&Arc<str>, &NamedAssistantId, &Arc<str>)> {
-        self.machines
-            .iter()
-            .filter(|(_, m)| m.connected && m.supported)
-            .flat_map(|(machine, m)| {
-                m.entries
-                    .iter()
-                    .map(move |(id, entry)| (machine, id, &entry.title))
-            })
     }
 
     pub(crate) fn selection(&mut self, origin: Origin) {
@@ -211,7 +196,7 @@ impl NamedAssistants {
         let (id, _) = machine
             .entries
             .iter()
-            .find(|(_, e)| e.chapters.contains_key(&*key.id))?;
+            .find(|(_, e)| e.chapters.contains(&*key.id))?;
         Some(Identity {
             machine: Arc::clone(&key.machine),
             id: id.clone(),
@@ -591,7 +576,7 @@ impl Desk {
                 None => machine
                     .entries
                     .values()
-                    .find(|e| e.chapters.contains_key(&*tab.key.id)),
+                    .find(|e| e.chapters.contains(&*tab.key.id)),
             };
             let Some(entry) = entry else { continue };
             tab.data.named_assistant_title = Some(Arc::clone(&entry.title));
@@ -629,7 +614,7 @@ impl Desk {
                 && info.assistant.as_ref().is_some_and(|a| {
                     a.previous.as_deref() == Some(&*tab.key.id)
                         || (snap.closed && header.is_some_and(|old| old.chapter < a.chapter))
-                        || entry.chapters.contains_key(&*tab.key.id)
+                        || entry.chapters.contains(&*tab.key.id)
                 })
             {
                 moves.push((
@@ -688,17 +673,6 @@ impl Desk {
 
     pub(crate) fn named_identity(&self, key: &SessionKey) -> Option<Identity> {
         self.named_assistants.for_chapter(key)
-    }
-
-    pub(crate) fn named_chapter_before(&self, key: &SessionKey) -> Option<SessionKey> {
-        let who = self.named_identity(key)?;
-        let previous = self
-            .named_assistants
-            .entry(&who)?
-            .chapters
-            .get(&*key.id)?
-            .as_ref()?;
-        Some(SessionKey::new(&key.machine, previous))
     }
 
     pub(crate) fn named_rows<'a>(

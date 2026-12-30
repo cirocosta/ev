@@ -405,7 +405,7 @@ launch_viewer() { # OLD|NEW SIZE ARGS...
     rm -rf "$vh"
     mkdir -p "$vh/ev" "$vh/h"
     chmod 700 "$vh" "$vh/ev"
-    printf '%s\n' '{"tailscale": false, "notification_sounds": false, "dictation": false}' >"$vh/ev/settings.json"
+    printf '%s\n' '{"tailscale": false, "notification_sounds": false}' >"$vh/ev/settings.json"
     chmod 600 "$vh/ev/settings.json"
     case $which in
     old) binary=$OLD_BIN ;;

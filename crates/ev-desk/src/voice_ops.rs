@@ -1,4 +1,4 @@
-//! Session-targeted Live Voice controls shared by the composer and the menu.
+//! Live Voice controls for a session in the viewer.
 
 use std::sync::Arc;
 
@@ -63,8 +63,6 @@ pub(crate) struct VoiceUi {
     seen: Option<Arc<State>>,
     #[cfg(feature = "probe")]
     fixture_output: Option<std::path::PathBuf>,
-    #[cfg(target_os = "macos")]
-    pub(super) menu: super::voice_menu::Menu,
 }
 
 fn rejoin_muted(state: &State, key: &SessionKey) -> bool {
@@ -80,7 +78,7 @@ fn attached(phase: Phase) -> bool {
     )
 }
 
-pub(crate) fn label(phase: Phase) -> &'static str {
+fn label(phase: Phase) -> &'static str {
     match phase {
         Phase::Off => "Live Voice",
         Phase::Joining => "Joining Live Voice…",
@@ -342,10 +340,7 @@ impl Desk {
     }
 
     pub(crate) fn wake_voice(&mut self) -> bool {
-        let changed = self.sync_voice();
-        #[cfg(target_os = "macos")]
-        self.handle_voice_menu();
-        changed || self.voice_meter_woke()
+        self.sync_voice() || self.voice_meter_woke()
     }
 
     fn voice_meter_woke(&self) -> bool {
@@ -424,25 +419,6 @@ impl Desk {
         let Some(at) = self.tabs.find(key) else {
             return;
         };
-        // one voice for the viewer, which the main window and the menu show
-        let own = key.clone();
-        if self.leaves(Some(key), move |desk| desk.voice_action(&own, action, None)) {
-            return;
-        }
-        let shown = Arc::clone(self.tabs.get(at).unwrap().data.snapshot());
-        self.voice_action_shown(key, action, draft, shown);
-    }
-
-    pub(super) fn voice_action_shown(
-        &mut self,
-        key: &SessionKey,
-        action: Act,
-        draft: Option<u64>,
-        shown: Arc<SessionSnap>,
-    ) {
-        let Some(at) = self.tabs.find(key) else {
-            return;
-        };
         let state = self.voice.state();
         let supported = cfg!(target_os = "macos");
         #[cfg(feature = "probe")]
@@ -460,13 +436,14 @@ impl Desk {
         self.again = true;
         match action {
             Act::Start => {
-                if self.tabs.get(at).unwrap().data.slot().load().closed {
+                let data = &self.tabs.get(at).unwrap().data;
+                if data.slot().load().closed {
                     return;
                 }
                 self.request_voice(
                     Start {
                         key: key.clone(),
-                        shown,
+                        shown: Arc::clone(data.snapshot()),
                         draft,
                     },
                     &state,

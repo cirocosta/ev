@@ -13,7 +13,6 @@ check_crate() (
 
 check_crate ev-protocol protocol 'ev-protocol'
 check_crate ev-client client 'ev-client|ev-protocol'
-check_crate ev-dictation dictation 'ev-dictation|ev-voice|ev-provider|ev-protocol'
 # the data plane never draws. codecs and SVG preparation share the fonts.
 check_crate ev-visuals visuals 'ev-visuals|ev-fonts'
 check_crate ev-raster raster 'ev-raster|ev-mermaid|ev-visuals|ev-fonts'

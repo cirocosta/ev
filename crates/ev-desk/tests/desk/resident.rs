@@ -1,10 +1,7 @@
-//! The ordinary viewer owns dictation; probes never access native services.
-
-use std::sync::{Arc, Mutex};
+//! A workbench remains available to Dock reopen and subsequent launches.
 
 use crate::common::{Rig, calm, rest::assert_rests, wakes::Notifications};
 use ev_desk::{
-    dictation::Host,
     instance::{Identity, Instance, Role},
     settings::Files,
     showcase,
@@ -12,17 +9,16 @@ use ev_desk::{
 use ev_host::{Command, Event, Window, code};
 
 struct World {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
     rig: Rig,
-    effects: Arc<Mutex<Vec<bool>>>,
     wakes: Notifications,
     identity: Identity,
 }
 
-fn world(enabled: bool) -> World {
+fn world() -> World {
     let dir = tempfile::tempdir().expect("scratch");
     let path = dir.path().join("settings.json");
-    std::fs::write(&path, format!(r#"{{"dictation":{enabled}}}"#)).expect("settings");
+    std::fs::write(&path, br#"{"dictation":true}"#).expect("settings");
     let identity = Identity::new(
         &dir.path().join("ev.sock"),
         &path,
@@ -34,104 +30,48 @@ fn world(enabled: bool) -> World {
         panic!("fresh owner");
     };
     let shortcuts = dir.path().join("view-shortcuts.json");
-    std::fs::write(&shortcuts, br#"{"app.settings":"cmd-u"}"#).expect("shortcuts");
-    let effects = Arc::new(Mutex::new(Vec::new()));
+    std::fs::write(
+        &shortcuts,
+        br#"{"app.settings":"cmd-u","app.assistant_panel":"cmd-y"}"#,
+    )
+    .expect("shortcuts");
     let (mut setup, firehose) = showcase::setup(calm(), 1);
     setup.owner = Some(owner);
     setup.files = Files {
         settings: Some(path),
         shortcuts: Some(shortcuts),
     };
-    setup.dictation = Some(Host::probe(Arc::clone(&effects)));
+    setup.resident = true;
     let wakes = Notifications::new();
     let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&wakes));
-    wakes.until(&mut rig, "startup settings read", |d| {
-        d.settings_consumed() >= 1
-    });
+    rig.ready();
     World {
-        dir,
+        _dir: dir,
         rig,
-        effects,
         wakes,
         identity,
     }
 }
 
 impl World {
-    fn effects(&self) -> Vec<bool> {
-        self.effects.lock().expect("effects").clone()
-    }
-
     fn open_settings(&mut self) {
         let before = self.rig.desk().settings_consumed();
         self.rig.cmd(',', code::COMMA);
         self.wakes
-            .until(&mut self.rig, "initial shortcuts read", |d| {
-                d.settings_consumed() > before && !d.settings_busy()
+            .until(&mut self.rig, "settings and shortcuts", |d| {
+                d.settings_consumed() >= before + 2 && !d.settings_busy()
             });
     }
-
-    fn save(&mut self) {
-        let before = self.rig.desk().settings_consumed();
-        self.rig.click_label("Save changes");
-        self.wakes.until(&mut self.rig, "save answered", |d| {
-            d.settings_consumed() > before
-        });
-    }
 }
 
 #[test]
-fn startup_applies_the_saved_switch_without_opening_settings() {
-    let mut w = world(true);
-    assert!(!w.rig.desk().settings_open());
-    assert_eq!(w.effects(), [true]);
-}
-
-#[test]
-fn successful_save_applies_the_persisted_switch() {
-    let mut w = world(true);
-    w.open_settings();
-    w.rig.click_label("System-wide dictation switch");
-    assert!(w.rig.desk().settings_dirty());
-    assert_eq!(w.effects(), [true], "an unsaved draft has no native effect");
-    w.save();
-    assert_eq!(w.effects(), [true, false]);
-    w.rig.click_label("Notification sounds switch");
-    w.save();
-    assert_eq!(
-        w.effects(),
-        [true, false],
-        "saving other fields is idempotent"
-    );
-}
-
-#[test]
-fn failed_save_keeps_the_running_value_and_the_edit() {
-    let mut w = world(true);
-    w.open_settings();
-    w.rig.click_label("System-wide dictation switch");
-    std::fs::write(w.dir.path().join("settings.json"), br#"{"external":true}"#)
-        .expect("external edit");
-    w.save();
-    assert!(w.rig.desk().settings_dirty());
-    assert!(w.rig.desk().settings_status().contains("changed on disk"));
-    assert_eq!(w.effects(), [true]);
-}
-
-#[test]
-fn startup_keeps_dictation_disabled_when_the_saved_switch_is_off() {
-    let w = world(false);
-    assert_eq!(w.effects(), [false]);
-}
-
-#[test]
-fn close_keeps_the_service_owner_and_reopen_restores_the_window() {
-    let mut w = world(true);
+fn close_keeps_the_owner_and_reopen_restores_the_window() {
+    let mut w = world();
     w.rig.send(Event::CloseRequested);
     w.rig.pump();
     assert!(
         !w.rig.script.host().quit_called,
-        "ordinary close keeps dictation alive"
+        "ordinary close keeps the workbench available"
     );
     assert!(
         !w.rig
@@ -141,7 +81,6 @@ fn close_keeps_the_service_owner_and_reopen_restores_the_window() {
             .expect("retained")
             .is_visible()
     );
-    assert_eq!(w.effects(), [true]);
     assert!(matches!(
         Instance::acquire(&w.identity).expect("second launch"),
         Role::Other(_)
@@ -161,7 +100,6 @@ fn close_keeps_the_service_owner_and_reopen_restores_the_window() {
     w.rig.cmd('q', code::Q);
     w.rig.pump();
     assert!(w.rig.script.host().quit_called);
-    assert_eq!(w.effects(), [true, false]);
     assert!(matches!(
         Instance::acquire(&w.identity).expect("released owner"),
         Role::Owner(_)
@@ -169,10 +107,10 @@ fn close_keeps_the_service_owner_and_reopen_restores_the_window() {
 }
 
 #[test]
-fn hosted_close_still_protects_unsaved_settings() {
-    let mut w = world(true);
+fn workbench_close_still_protects_unsaved_settings() {
+    let mut w = world();
     w.open_settings();
-    w.rig.click_label("System-wide dictation switch");
+    w.rig.click_label("Notification sounds switch");
     w.rig.send(Event::CloseRequested);
     w.rig.pump();
     assert!(!w.rig.script.host().quit_called);
@@ -185,13 +123,17 @@ fn hosted_close_still_protects_unsaved_settings() {
             .is_visible()
     );
     assert!(w.rig.rect_of("Keep editing").is_some());
-    assert_eq!(w.effects(), [true]);
 }
 
 #[test]
-fn opening_settings_after_startup_still_loads_shortcut_bindings() {
-    let mut w = world(true);
+fn old_settings_allow_editing_and_preserve_active_shortcuts() {
+    let mut w = world();
     w.open_settings();
+    assert!(w.rig.rect_of("System-wide dictation switch").is_none());
+    w.rig.click_label("Notification sounds switch");
+    assert!(w.rig.desk().settings_dirty());
+    w.rig.click_label("Save changes");
+    w.wakes.until(&mut w.rig, "saved", |d| !d.settings_dirty());
     w.rig
         .key(ev_host::Key::Escape, ev_host::Modifiers::NONE, code::ESCAPE);
     assert!(!w.rig.desk().settings_open());
@@ -201,7 +143,7 @@ fn opening_settings_after_startup_still_loads_shortcut_bindings() {
 
 #[test]
 fn a_second_launch_reopens_the_hidden_window_without_an_input_event() {
-    let mut w = world(true);
+    let mut w = world();
     w.rig.send(Event::CloseRequested);
     w.rig.pump();
     let Role::Other(other) = Instance::acquire(&w.identity).expect("second launch") else {

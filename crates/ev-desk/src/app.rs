@@ -110,10 +110,8 @@ pub struct Setup {
     pub browser_url: Option<String>,
     /// The synthetic component page, when requested by showcase.
     pub gallery: Option<crate::chrome::gallery::Section>,
-    /// This is the panel under the menu bar item.
-    pub panel: bool,
-    /// The process service; synthetic and automated windows leave this absent.
-    pub dictation: Option<crate::dictation::Host>,
+    /// Keep an ordinary workbench available for Dock reopen after closing its window.
+    pub resident: bool,
 }
 
 impl Setup {
@@ -137,9 +135,8 @@ impl Setup {
             files: crate::settings::Files::default(),
             #[cfg(target_os = "macos")]
             browser_url: None,
-            panel: false,
+            resident: false,
             gallery: None,
-            dictation: None,
         }
     }
 }
@@ -293,7 +290,7 @@ pub struct Desk {
     pub(crate) menus_plain: bool,
     /// The Settings page: its tab and what the settings file said.
     pub(crate) settings: crate::settings::State,
-    pub(crate) dictation: Option<crate::dictation::Host>,
+    pub(crate) resident: bool,
     pub(crate) voice: crate::voice::Voice,
     pub(crate) voice_ui: crate::voice_ops::VoiceUi,
     /// Retained synthetic component states; absent in normal windows.
@@ -321,10 +318,6 @@ pub struct Desk {
     pub(crate) link_menu: Option<crate::feed_ops::LinkMenu>,
     /// The view that was just shown takes the keyboard in its next frame.
     pub(crate) focus_view: bool,
-    /// Set on the panel under the menu bar item.
-    pub(crate) panel: Option<crate::panel::Panel>,
-    /// What the panel left to this window, until its session is there.
-    pub(crate) panel_job: Option<(Option<SessionKey>, crate::panel::Job)>,
     /// What closed pull request tabs had not posted yet.
     pub(crate) pull_drafts: Vec<crate::review::PullDraft>,
     pub(crate) pull_recovery: Option<crate::review::recovery::Recovery>,
@@ -718,11 +711,10 @@ impl Desk {
             images,
             terminals,
             files,
-            dictation,
+            resident,
             gallery,
             #[cfg(target_os = "macos")]
             browser_url,
-            panel,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -811,7 +803,7 @@ impl Desk {
             voice_ui: crate::voice_ops::VoiceUi::default(),
             menus_plain: false,
             settings: crate::settings::State::new(files),
-            dictation,
+            resident,
             gallery: gallery.map(|section| Box::new(crate::chrome::gallery::Gallery::new(section))),
             start: None,
             pending_starts: BTreeMap::default(),
@@ -827,8 +819,6 @@ impl Desk {
             tab_menu: None,
             view_menu: None,
             focus_view: false,
-            panel: panel.then(Default::default),
-            panel_job: None,
             pull_drafts: Vec::new(),
             pull_recovery: None,
             preview_return: None,
@@ -920,7 +910,7 @@ impl Desk {
         if let (Some(url), Some(owner)) = (browser_url, open.first()) {
             desk.open_browser_in(desk.panes.command(), owner, &url);
         }
-        if gallery.is_some() || panel {
+        if gallery.is_some() {
             desk.set_sidebar_open(false);
         }
         desk
@@ -978,12 +968,7 @@ impl Desk {
 
     /// The theme for the first frame.
     pub fn theme(&self) -> Theme {
-        let theme = make_theme(&*self.cx.shaper, self.dark);
-        if self.panel.is_some() {
-            crate::panel::clear(theme)
-        } else {
-            theme
-        }
+        make_theme(&*self.cx.shaper, self.dark)
     }
 
     /// Installs a script that steers the window.
@@ -1172,12 +1157,6 @@ impl Desk {
         self.sidebar_width
     }
 
-    /// A quit has begun, and saves what is open.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn quitting(&self) -> bool {
-        self.system_quit.is_some()
-    }
-
     /// Whether the window asked to quit (headless runs record it).
     pub fn quit_requested(&self) -> bool {
         self.quit_requested
@@ -1326,7 +1305,6 @@ impl Desk {
         self.sync_named_assistants(ui);
         self.sync_assistants(ui);
         self.sync_transcripts();
-        self.run_panel_job();
         self.sync_archives();
         self.sync_machine_page();
         self.notices.take();
@@ -1452,8 +1430,7 @@ impl Desk {
     /// ahead of the clock, so what the session does while the reader
     /// watches is not a new result when it ends.
     fn see_active(&mut self) {
-        let hidden = |panel: &crate::panel::Panel| !panel.on_screen();
-        if self.covered() || self.panel.as_ref().is_some_and(hidden) {
+        if self.covered() {
             return;
         }
         let now = (self.clock)();
@@ -1476,14 +1453,11 @@ impl Desk {
         }
         for key in seen {
             self.saw(&key, at);
-            if let Some(panel) = &mut self.panel {
-                panel.act(crate::panel::Act::Seen(key, at));
-            }
         }
     }
 
     /// Notes that the reader has seen the session up to `at`.
-    pub(crate) fn saw(&mut self, key: &SessionKey, at: i64) {
+    fn saw(&mut self, key: &SessionKey, at: i64) {
         let index = self.sidebar.seen_index().with(key, at);
         self.sidebar.set_seen(index);
         if let (Some(persist), Some(time)) =
@@ -2104,7 +2078,7 @@ impl App for Desk {
             return false;
         }
         let frame = self.wake();
-        // asked from the menu bar, maybe with no window to draw a frame
+        // a quit command can arrive while the window is hidden
         if std::mem::take(&mut self.local_quit) {
             self.begin_quit(host, None);
         }
@@ -2121,9 +2095,7 @@ impl App for Desk {
         {
             self.workbench.list_wheels.clear();
             self.workbench.feed_wheels.clear();
-            if self.panel.is_none()
-                && let Some(window) = cx.native_window()
-            {
+            if let Some(window) = cx.native_window() {
                 window.set_frame_lead(Some(self.frame_lead()));
             }
         }
@@ -2179,10 +2151,7 @@ impl App for Desk {
         self.finish_shell_copy(ui);
         self.finish_transcript_reads();
         #[cfg(target_os = "macos")]
-        {
-            self.expire_scroll(*ui.frame_time());
-            self.sync_voice_menu();
-        }
+        self.expire_scroll(*ui.frame_time());
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -2206,7 +2175,6 @@ impl App for Desk {
         self.check_settings_edge(cx);
         self.paint_pane_drag(cx);
         self.paint_workbench(cx);
-        self.measure_panel(cx);
         #[cfg(feature = "probe")]
         self.trace_paint();
     }
@@ -2324,21 +2292,10 @@ impl App for Desk {
     }
 
     fn start(&mut self, cx: &mut EventCx) {
-        // the menus, the menu bar item and the window's buttons are the main
-        // window's
-        if self.panel.is_some() {
-            return;
-        }
         // Quit is a command of the keymap: it can move to another key, and
         // Cmd-Q can run something else.
         cx.host().set_quit_key(false);
         cx.host().set_menus(&self.menu_items());
-        #[cfg(target_os = "macos")]
-        self.install_voice_menu();
-        if let Some(dictation) = &mut self.dictation {
-            dictation.start();
-            self.load_settings();
-        }
         // the window's own set-up (the buttons, the appearance) can leave
         // the first frame unseen on a page with nothing else to draw: one
         // more frame shortly after puts the page on screen
@@ -2524,11 +2481,8 @@ impl App for Desk {
                     // the page closes; the conversation used last shows
                     self.close_start();
                     cx.request_frame();
-                } else {
-                    self.panel_key(key);
                 }
             }
-            Event::Pointer(p) if self.panel.is_some() => self.panel_press(p, target),
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
             Event::FilesDropped { position, paths } => {

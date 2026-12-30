@@ -71,8 +71,6 @@ pub enum Action {
     ToggleCompact,
     /// Start or end Live Voice in the selected session.
     Voice,
-    /// Show or hide the panel under the menu bar item.
-    AssistantPanel,
     /// Search the conversation.
     Search,
     /// Show the session's terminal, or start one.
@@ -105,7 +103,7 @@ pub enum PaneAction {
 }
 
 /// Menu command numbers: the action's index in this list plus one.
-const MENU: [Action; 19] = [
+const MENU: [Action; 18] = [
     Action::Quit,
     Action::ToggleSidebar,
     Action::CloseTab,
@@ -124,7 +122,6 @@ const MENU: [Action; 19] = [
     Action::NewDirectory,
     Action::Files,
     Action::ToggleFilePreview,
-    Action::AssistantPanel,
 ];
 
 impl Action {
@@ -151,7 +148,7 @@ impl Action {
 
 /// What each catalog command does: every ID of the catalog is here, and a
 /// test keeps it so. A command whose feature is not built says so.
-const COMMANDS: [(&str, Action); 38] = [
+const COMMANDS: [(&str, Action); 37] = [
     ("app.quit", Action::Quit),
     ("app.settings", Action::Settings),
     ("app.next", Action::NextNeeding),
@@ -161,7 +158,6 @@ const COMMANDS: [(&str, Action); 38] = [
     ("app.new_terminal", Action::NewTerminal),
     ("app.inspector", Action::ToggleDetails),
     ("app.voice", Action::Voice),
-    ("app.assistant_panel", Action::AssistantPanel),
     ("app.file_preview", Action::ToggleFilePreview),
     ("app.compact", Action::ToggleCompact),
     ("app.sidebar", Action::ToggleSidebar),
@@ -446,8 +442,6 @@ impl Keys {
                     item("Previous Tab", Action::PreviousTab),
                     item("Back", Action::Back),
                     item("Forward", Action::Forward),
-                    MenuItem::Separator,
-                    item("Assistant Panel", Action::AssistantPanel),
                 ],
             },
         ]

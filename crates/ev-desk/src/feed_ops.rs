@@ -729,13 +729,8 @@ impl Desk {
                         height: item.height,
                     };
                     let resource = crate::panes::Resource::Session(tab.serial);
-                    let key = tab.key.clone();
-                    if self.panel.is_some() {
-                        self.leaves(Some(&key), move |desk| desk.open_preview_in(preview, None));
-                    } else {
-                        let origin = self.resource_origin(resource);
-                        self.open_preview_in(preview, origin);
-                    }
+                    let origin = self.resource_origin(resource);
+                    self.open_preview_in(preview, origin);
                 }
             }
             Hit::WorkspaceRaster => {
@@ -750,9 +745,7 @@ impl Desk {
                     } else {
                         block.text.clone()
                     };
-                    if self.panel.is_some() {
-                        self.show_row_in_main(&session, row.id.0);
-                    } else if !self.covered() && self.resource_visible(resource) {
+                    if self.resource_visible(resource) {
                         self.open_workspace_preview(key, session, name);
                     }
                 }
@@ -765,9 +758,7 @@ impl Desk {
                     let resource = crate::panes::Resource::Session(tab.serial);
                     let session = tab.key.clone();
                     let source = block.text.clone();
-                    if self.panel.is_some() {
-                        self.show_row_in_main(&session, row.id.0);
-                    } else if !self.covered() && self.resource_visible(resource) {
+                    if self.resource_visible(resource) {
                         self.open_svg_preview(session, source, key);
                     }
                 }
@@ -796,16 +787,6 @@ impl Desk {
         self.again = true;
     }
 
-    /// A picture drawn here is not one the main window can open yet: it
-    /// goes to its row, which draws it larger.
-    fn show_row_in_main(&mut self, session: &SessionKey, row: u64) {
-        let key = session.clone();
-        self.leaves(Some(session), move |desk| {
-            desk.pending_jump = Some((key, row));
-        });
-    }
-
-    /// Takes the clicked turn's evidence from this view before forwarding.
     fn review_edits(&mut self, tab_index: usize, index: usize, end: ev_live::RowId, file: usize) {
         use crate::panes::Resource;
 
@@ -819,17 +800,7 @@ impl Desk {
             return;
         }
         let key = tab.key.clone();
-        if self.panel.is_some() {
-            self.tab_leaves(tab_index, move |desk, at| {
-                let Some(tab) = desk.tabs.get(at) else {
-                    return;
-                };
-                let Some(origin) = desk.panes.placement(Resource::Session(tab.serial)) else {
-                    return;
-                };
-                desk.open_recorded_review(origin, &key, end, &files, file);
-            });
-        } else if let Some((origin, _)) = self.resource_origin(Resource::Session(tab.serial)) {
+        if let Some((origin, _)) = self.resource_origin(Resource::Session(tab.serial)) {
             self.open_recorded_review(origin, &key, end, &files, file);
         }
     }
@@ -966,12 +937,6 @@ impl Desk {
         line: u32,
         followed: bool,
     ) {
-        let name = path.to_owned();
-        if self.tab_leaves(tab_index, move |desk, at| {
-            desk.open_file_as_at(at, &name, line, followed);
-        }) {
-            return;
-        }
         let Some(tab) = self.tabs.get(tab_index) else {
             self.notify(format!("Cannot open {path}: no session is open"));
             return;
@@ -1291,13 +1256,7 @@ impl Desk {
             }
         }
         let mut action = out.action.clone();
-        if out.escape
-            && let Some(panel) = &mut self.panel
-        {
-            // the panel goes away and what runs goes on, as it does when
-            // the reader clicks elsewhere
-            panel.act(crate::panel::Act::Hide);
-        } else if out.escape {
+        if out.escape {
             // Esc stops the turn that runs; with none it returns to the feed
             if snap.running {
                 action = Some(Action::Stop);
