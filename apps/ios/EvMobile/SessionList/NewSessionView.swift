@@ -19,9 +19,6 @@ struct NewSessionView: View {
     /// nil picks the least busy machine when Start is tapped.
     @State private var machine: URL?
     @State private var place: Workplace = .ownFolder
-    /// The project of a start that an earlier version left unfinished, which
-    /// goes again as it was. A new one has none: labels took their place.
-    @State private var project: String?
     @State private var labels: [SessionLabel]
     /// The model by its provider, and its effort: one choice. A name alone
     /// does not say whose model it is when two providers share it.
@@ -205,26 +202,7 @@ struct NewSessionView: View {
     }
 
     private func resumes(_ attempt: Attempt, live: Bool) -> Bool {
-        attempt.matches(
-            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(after:)
-        )
-    }
-
-    /// Only resolves a changed representative when retry identity needs
-    /// it, on the original owner rather than today's least busy machine.
-    private func labels(after attempt: Attempt) -> [SessionLabel]? {
-        model.labelsForRetry(labels, after: attempt)
-    }
-
-    private func checkLabelRetry(live: Bool) throws {
-        guard let saved = sessionStart.created?.attempt ?? sessionStart.attempt else { return }
-        if saved.match(
-            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(after:)
-        ) == .unresolved {
-            throw StartRefusal(
-                "Cannot verify the changed labels. Reconnect the original machine or restore the selection."
-            )
-        }
+        attempt.matches(place: place, labels: labels, live: live, chosen: machine)
     }
 
     /// The chosen machine, or the least busy one that answers: fewest
@@ -272,7 +250,6 @@ private extension NewSessionView {
                 }
                 try selected.checkReplacement(resuming: resumable)
             }
-            try checkLabelRetry(live: live)
             let session: SessionInfo, done: Attempt
             if !live, uploadsAgain, let created = sessionStart.created {
                 (session, done) = created
@@ -299,21 +276,19 @@ private extension NewSessionView {
     func create(on target: Machine, payload: SessionStart.Payload?) async throws -> SessionStart.Outcome {
         let live = payload == nil
         var attempt = Attempt.next(
-            after: sessionStart.attempt, place: place, project: project, labels: labels, live: live,
-            chosen: machine, target: target.id, resolveLabels: labels(after:)
+            after: sessionStart.attempt, place: place, labels: labels, live: live,
+            chosen: machine, target: target.id
         )
-        let (now, projectID): (StartSettings, String?)
+        let now: StartSettings
         if let sent = attempt.settings {
             now = catalog == nil || attempt.restored ? sent : StartSettings(selection, usual: usualName)
-            projectID = attempt.projectID
         } else {
             now = try checked(on: target)
-            projectID = nil
             attempt.labels = try model.labels(labels, startingOn: target.id)
         }
         // a resume sends the photos of its first try, as its words.
         guard attempt.confirms(
-            now, projectID: projectID, prompt: payload?.draft,
+            now, prompt: payload?.draft,
             photos: payload?.photos ?? [], issues: issues
         ) else {
             sessionStart.attempt = attempt // the menu moved on since it was sent: said once.
@@ -528,7 +503,6 @@ private extension NewSessionView {
         photos.hold(restored.photos)
         sessionStart.attempt = restored
         place = restored.place
-        project = restored.project
         labels = restored.labels ?? []
         machine = start.server
     }

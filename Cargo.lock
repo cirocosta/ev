@@ -1319,7 +1319,6 @@ dependencies = [
  "tokio-util",
  "unicode-segmentation",
  "url",
- "uuid",
  "x11rb",
 ]
 

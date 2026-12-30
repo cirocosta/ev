@@ -2,6 +2,10 @@
 import Foundation
 import Testing
 
+func profileCatalog(_ named: Data = Data("[]".utf8)) -> Data {
+    Data(#"{"primary":{"revision":"v1","labels":[]},"named":"#.utf8) + named + Data("}".utf8)
+}
+
 /// The session list has a validator. The host and profiles can change
 /// independently, even when the session rows are byte-for-byte identical.
 actor CatalogServer: LocalTransport {
@@ -64,18 +68,25 @@ actor CatalogServer: LocalTransport {
             let server = ScriptedHTTP(on: (replacement ?? first).domain)
             return try await server.request(path, method: method, body: body, consume: consume)
         case "/v1/assistants":
-            var rows = [
+            var rows: [[String: [String: Any]]] = [
                 ["config": [
                     "id": first.worker,
                     "name": "Notes \(revision)",
                     "instructions": "",
                     "revision": "\(revision)",
+                    "labels": [],
                 ]],
             ]
             if added {
-                rows.append(["config": ["id": second.worker, "name": "Travel", "instructions": "", "revision": "1"]])
+                rows.append(["config": [
+                    "id": second.worker,
+                    "name": "Travel",
+                    "instructions": "",
+                    "revision": "1",
+                    "labels": [],
+                ]])
             }
-            return try JSONSerialization.data(withJSONObject: rows)
+            return try profileCatalog(JSONSerialization.data(withJSONObject: rows))
         default: throw DaemonError.invalid("unexpected request")
         }
     }

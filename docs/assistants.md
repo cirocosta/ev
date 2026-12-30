@@ -121,6 +121,12 @@ creates a second profile. Omitting `project` gives the assistant a
 server-managed folder. To bind a project, set `project` to its absolute
 path at creation. Replacing the directory can invalidate the binding.
 
+To group an assistant with regular sessions in the
+[Mac sidebar](macos.md#organize-sessions-and-assistants), give both
+the same [label](http-api-routes.md#conversation-labels), such as
+`project=ev`. The profile's `project` field still selects the working
+directory. Changing a label leaves that directory in place.
+
 Open the assistant before each new turn. Use the returned **session
 ID** with the CLI. A saved session ID still points to the old chapter
 after a rollover. Named assistants have a separate catalog, so ordinary

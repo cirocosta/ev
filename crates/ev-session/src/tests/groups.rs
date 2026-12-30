@@ -310,8 +310,8 @@ fn exact_label_retry_repairs_only_its_receipt() {
         expected_incarnation: text(&session.info(), "incarnation").to_owned(),
         expected_revision: 0,
         labels: vec![Label {
-            id: new_id(),
-            name: "review".into(),
+            key: "stage".into(),
+            value: "review".into(),
         }],
     };
     let seq = {
@@ -335,7 +335,7 @@ fn exact_label_retry_repairs_only_its_receipt() {
     );
 
     let mut different = edit.clone();
-    different.labels[0].name = "different".into();
+    different.labels[0].value = "different".into();
     let rejected = manager.set_labels(&id, different).unwrap_err();
     assert_eq!(rejected.code, failure.code);
     assert_eq!(rejected.message, failure.message);

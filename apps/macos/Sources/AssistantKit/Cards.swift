@@ -21,12 +21,8 @@ package struct QuestionSend: Identifiable, OutboxEntry {
 
     var valid: Bool {
         let card = request.target
-        if case let .named(id) = target.assistant, !LinkedStatusRequest.validID(id) {
-            return false
-        }
-        guard !target.domain.server.isEmpty, !target.domain.account.isEmpty,
-              !request.takeControl, card.matches(target),
-              [id, card.question, target.incarnation, target.session].allSatisfy(LinkedStatusRequest.validID)
+        guard target.valid, !request.takeControl, card.matches(target),
+              LinkedStatusRequest.validID(id), LinkedStatusRequest.validID(card.question)
         else { return false }
         switch request.action {
         case let .resume(attempt): return LinkedStatusRequest.validID(attempt)

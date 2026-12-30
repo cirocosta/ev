@@ -225,7 +225,7 @@ struct FirstInputStorageTests {
         let pendingDir = directory.appending(path: "starts")
         let starts = PendingStarts(directory: pendingDir, inbox: nil)
         let firsts = FirstInputs(directory: directory.appending(path: "firsts"), starts: starts)
-        var attempt = Attempt(machine: ref.server, id: ref.id, place: .ownFolder, project: nil)
+        var attempt = Attempt(machine: ref.server, id: ref.id, place: .ownFolder)
         attempt.settings = StartSettings(provider: "codex", model: "model", effort: "low")
         attempt.pairing = Endpoint(baseURL: ref.server, token: "", pairing: "pair")
         attempt.prompt = Draft(text: "hello", revision: 1)

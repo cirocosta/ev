@@ -9,6 +9,7 @@ actor ScriptedHTTP: LocalTransport {
     let socket: String
     let domain: DaemonInfo.Owner
     let api: Int
+    let profiles: Data?
     var replies: [Result<Data, DaemonError>]
     private(set) var calls: [String] = []
     private(set) var bodies: [Data] = []
@@ -17,10 +18,12 @@ actor ScriptedHTTP: LocalTransport {
         on domain: DaemonInfo.Owner,
         _ replies: [Result<Data, DaemonError>] = [],
         api: Int = evAPIVersion,
+        profiles: Data? = nil,
         socket: String = "unused",
     ) {
         self.domain = domain
         self.api = api
+        self.profiles = profiles
         self.replies = replies
         self.socket = socket
     }
@@ -30,13 +33,17 @@ actor ScriptedHTTP: LocalTransport {
     ) async throws -> Data {
         if method == "GET", path == "/v1/info" {
             let info = """
-            {"api":\(api),"build":"test","capabilities":["assistant-v1","session-inputs-v3"],
+            {"api":\(api),"build":"test","capabilities":["assistant-v1","session-inputs-v3","session-labels-v2"],
              "owner_domain":{"server_id":"\(domain.server)","account_id":"\(domain.account)"}}
             """
             return Data(info.utf8)
         }
         calls.append("\(method) \(path)")
         bodies.append(body)
+        // The catalog and session list load concurrently in either order.
+        if method == "GET", path == "/v1/assistants", let profiles {
+            return profiles
+        }
         guard !replies.isEmpty else {
             Issue.record("unexpected request")
             throw DaemonError.invalid("Unexpected request.")
@@ -56,12 +63,14 @@ func `a mismatched server stops discovery before the catalog requests`(server: I
 }
 
 @Test func `viewing the catalog never opens an assistant`() async throws {
-    let script = ScriptedHTTP(on: SampleChapter().domain, [.success(Data("[]".utf8)), .success(Data("[]".utf8))])
-    let catalog = try await Daemon(http: script).catalog()
-    #expect(catalog.primary == nil)
-    #expect(catalog.named.isEmpty)
-    let calls = await script.calls
-    #expect(calls.sorted() == ["GET /v1/assistants", "GET /v1/sessions"])
+    let server = CatalogServer()
+    let catalog = try await Daemon(http: server).catalog()
+    #expect(catalog.items.count == 2)
+    #expect(await server.received == [nil])
+    let script = ScriptedHTTP(on: server.first.domain)
+    let id = ConversationID.session(id: newID(), incarnation: newID())
+    await #expect(throws: DaemonError.self) { try await Daemon(http: script).open(id, on: server.first.domain) }
+    #expect(await script.calls.isEmpty)
 }
 
 @Test func `changing the server or account blocks mutations`() async {
@@ -84,7 +93,7 @@ func `a mismatched server stops discovery before the catalog requests`(server: I
 @Test func `refused or uncertain edits are never retried`() async throws {
     let domain = SampleChapter().domain
     let unchanged = """
-    {"id":"\(profile.id)","name":"Testing","revision":"v1","instructions":"Before"}
+    {"id":"\(profile.id)","name":"Testing","revision":"v1","instructions":"Before","labels":[]}
     """
     let outcomes: [Result<Data, DaemonError>] = [
         .failure(.refused(status: 403, code: "forbidden", reason: nil, message: "Denied")),

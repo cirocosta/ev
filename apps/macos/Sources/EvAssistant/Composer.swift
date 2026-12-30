@@ -238,7 +238,7 @@ extension Composer {
                 .padding(.horizontal, 5)
                 .hidden()
                 .overlay {
-                    DraftEditor(text: $draft.text, title: book.title, insertion: insertion, attach: paste) {
+                    DraftEditor(text: $draft.text, title: book.recipient, insertion: insertion, attach: paste) {
                         if writable, view.question != nil {
                             focus = .answer(0)
                         } else {
@@ -250,7 +250,7 @@ extension Composer {
                 }
                 .overlay(alignment: .leading) {
                     if draft.text.isEmpty {
-                        Text("Message \(book.title)").foregroundStyle(.placeholder)
+                        Text("Message \(book.recipient)").foregroundStyle(.placeholder)
                             .padding(.leading, 5)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)

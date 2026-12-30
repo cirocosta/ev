@@ -20,25 +20,47 @@ package struct DaemonInfo: Decodable, Equatable, Sendable {
     }
 }
 
-package enum AssistantID: Hashable, Sendable, Codable {
+package enum ConversationID: Hashable, Sendable, Codable {
     case primary
     case named(String)
+    case session(id: String, incarnation: String)
 
-    var openPath: String {
+    package var isSession: Bool {
+        if case .session = self {
+            return true
+        }
+        return false
+    }
+
+    var openPath: String? {
         switch self {
         case .primary: "/v1/assistant"
         case let .named(id): "/v1/assistants/\(id)/open"
+        case .session: nil
         }
     }
 }
 
 /// The same header appears in the catalog and in the first journal record.
 struct ChapterHeader: Decodable, Equatable, Sendable {
-    let owner: AssistantID
+    let owner: ConversationID
     let number: Int
     let previous: String?
 
     enum Key: String, CodingKey { case owner, chapter, previous }
+
+    /// An omitted header is an ordinary session. A malformed or null
+    /// header must never change the identity of a conversation.
+    static func read(from decoder: Decoder) throws -> Self? {
+        enum Field: CodingKey { case assistant, parent, companion }
+        let row = try decoder.container(keyedBy: Field.self)
+        for field in [Field.parent, .companion] where row.contains(field) {
+            guard try row.decodeNil(forKey: field) else {
+                throw DaemonError.invalid("This session belongs to another conversation.")
+            }
+        }
+        return row.contains(.assistant) ? try row.decode(Self.self, forKey: .assistant) : nil
+    }
 
     init(from decoder: Decoder) throws {
         let header = try decoder.container(keyedBy: Key.self)
@@ -60,27 +82,27 @@ struct ChapterHeader: Decodable, Equatable, Sendable {
 package struct Chapter: Identifiable, Decodable, Sendable, Equatable {
     package let id: String
     package let incarnation: String
-    let header: ChapterHeader
-    package var owner: AssistantID {
-        header.owner
+    let header: ChapterHeader?
+    package var owner: ConversationID {
+        header?.owner ?? .session(id: id, incarnation: incarnation)
     }
 
-    package var number: Int {
-        header.number
+    package var number: Int? {
+        header?.number
     }
 
     package var previous: String? {
-        header.previous
+        header?.previous
     }
 
     package let status: String
-    private enum Key: String, CodingKey { case id, incarnation, assistant, status }
+    private enum Key: String, CodingKey { case id, incarnation, status }
 
     package init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: Key.self)
         id = try row.decode(String.self, forKey: .id)
         incarnation = try row.decode(String.self, forKey: .incarnation)
-        header = try row.decode(ChapterHeader.self, forKey: .assistant)
+        header = try ChapterHeader.read(from: decoder)
         status = try row.decode(String.self, forKey: .status)
         guard LinkedStatusRequest.validID(id), LinkedStatusRequest.validID(incarnation) else {
             throw DaemonError.invalid("Invalid session identity.")
@@ -91,13 +113,27 @@ package struct Chapter: Identifiable, Decodable, Sendable, Equatable {
 /// Bind all requests from a conversation to the observed host and chapter.
 package struct Target: Hashable, Sendable, Codable {
     package let domain: DaemonInfo.Owner
-    package let assistant: AssistantID
+    package let conversation: ConversationID
     package let session: String
     package let incarnation: String
 
+    enum CodingKeys: String, CodingKey {
+        case domain, conversation = "assistant", session, incarnation
+    }
+
+    var valid: Bool {
+        guard !domain.server.isEmpty, !domain.account.isEmpty,
+              LinkedStatusRequest.validID(session), LinkedStatusRequest.validID(incarnation) else { return false }
+        switch conversation {
+        case .primary: return true
+        case let .named(id): return LinkedStatusRequest.validID(id)
+        case let .session(id, life): return id == session && life == incarnation
+        }
+    }
+
     package init(domain: DaemonInfo.Owner, chapter: Chapter) {
         self.domain = domain
-        assistant = chapter.owner
+        conversation = chapter.owner
         session = chapter.id
         incarnation = chapter.incarnation
     }
@@ -113,6 +149,7 @@ package struct Profile: Identifiable, Decodable, Hashable, Sendable {
     package let instructions: String
     package let project: String?
     package let revision: String
+    package private(set) var labels: [SessionLabel] = []
 
     package static func validName(_ name: String) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,21 +165,6 @@ package struct CatalogEntry: Decodable, Equatable, Sendable {
     package let current: Chapter?
 }
 
-package struct Catalog: Equatable, Sendable {
-    package let host: DaemonInfo
-    package let primary: Chapter?
-    package let named: [CatalogEntry]
-    fileprivate let socket: String
-    fileprivate let sessionsTag: String?
-
-    package func chapter(for id: AssistantID) -> Chapter? {
-        switch id {
-        case .primary: primary
-        case let .named(key): named.first { $0.config.id == key }?.current
-        }
-    }
-}
-
 /// Freeze the id and fields together so retrying a lost reply is idempotent.
 package struct NewAssistant: Encodable, Sendable {
     package let id = newID()
@@ -150,10 +172,13 @@ package struct NewAssistant: Encodable, Sendable {
     package let project: String?
     package let instructions: String
 
-    package init(name: String, project: String?, instructions: String) {
+    package let labels: [SessionLabel]
+
+    package init(name: String, project: String?, instructions: String, labels: [SessionLabel] = []) {
         self.name = name
         self.project = project
         self.instructions = instructions
+        self.labels = labels.sorted()
     }
 }
 
@@ -192,72 +217,22 @@ package struct Daemon: Sendable {
         }
         guard !info.owner.server.isEmpty, !info.owner.account.isEmpty,
               info.capabilities.contains("assistant-v1"),
+              info.capabilities.contains("session-labels-v2"),
               info.capabilities.contains("session-inputs-v3")
         else {
-            throw DaemonError.invalid("The server must identify its owner and support assistants and input receipts.")
+            throw DaemonError
+                .invalid("Update ev to a server that supports assistants, key-value labels and input receipts.")
         }
         return info
     }
 
-    /// Listing is passive. Only an explicit open can create or roll a chapter.
-    package func catalog(reusing previous: Catalog? = nil) async throws -> Catalog {
-        let info = try await host()
-        // Only the default chapter comes from the session list. A named
-        // assistant can change without a single session row changing.
-        let prior = previous?.host == info && previous?.socket == socket ? previous : nil
-        async let listing = http.sessions(ifNoneMatch: prior?.sessionsTag)
-        async let named = profiles()
-        let (data, tag) = try await listing
-        let primary: Chapter?
-        if let data {
-            let rows = try JSONDecoder().decode([SessionRow].self, from: data)
-            primary = rows.compactMap(\.chapter).max { $0.number < $1.number }
-        } else {
-            guard let prior, let tag, prior.sessionsTag == tag else {
-                throw DaemonError.invalid("The session list response did not match the request.")
-            }
-            primary = prior.primary
-        }
-        return try await Catalog(host: info, primary: primary, named: named, socket: socket, sessionsTag: tag)
-    }
-
-    private struct SessionRow: Decodable {
-        var chapter: Chapter?
-        enum Key: CodingKey { case assistant, status }
-
-        init(from decoder: Decoder) throws {
-            let row = try decoder.container(keyedBy: Key.self)
-            guard row.contains(.assistant), try row.decode(String.self, forKey: .status) != "closed" else { return }
-            let current = try Chapter(from: decoder)
-            if current.owner == .primary {
-                chapter = current
-            }
-        }
-    }
-
-    package func profiles() async throws -> [CatalogEntry] {
-        let entries: [CatalogEntry]
-        do {
-            entries = try await read("/v1/assistants")
-        } catch DaemonError.refused(404, _, _, _) {
-            return []
-        }
-        var ids: Set<String> = []
-        for entry in entries {
-            let id = entry.config.id
-            guard LinkedStatusRequest.validID(id), ids.insert(id).inserted,
-                  entry.current.map({ $0.owner == .named(id) }) ?? true
-            else { throw DaemonError.invalid("The server returned an inconsistent assistant catalog.") }
-        }
-        return entries
-    }
-
-    package func open(_ id: AssistantID, on domain: DaemonInfo.Owner) async throws -> Chapter {
+    package func open(_ id: ConversationID, on domain: DaemonInfo.Owner) async throws -> Chapter {
+        guard let path = id.openPath else { throw DaemonError.invalid("Select an existing session.") }
         if case let .named(key) = id, !LinkedStatusRequest.validID(key) {
             throw DaemonError.invalid("Invalid assistant ID.")
         }
         try await verify(domain)
-        let chapter: Chapter = try await read(id.openPath, method: "PUT", body: Data("{}".utf8))
+        let chapter: Chapter = try await read(path, method: "PUT", body: Data("{}".utf8))
         guard chapter.owner == id, chapter.status != "closed" else {
             throw DaemonError.invalid("The server did not open the requested assistant.")
         }
@@ -274,6 +249,7 @@ package struct Daemon: Sendable {
     }
 
     package func create(_ request: NewAssistant, on domain: DaemonInfo.Owner) async throws -> Profile {
+        try validateLabels(request.labels)
         try await verify(domain)
         let profile: Profile = try await read("/v1/assistants", method: "POST", body: JSONEncoder().encode(request))
         guard profile.id == request.id else { throw DaemonError.invalid("Unexpected assistant ID.") }
@@ -301,6 +277,7 @@ package struct Daemon: Sendable {
         let body = try JSONEncoder().encode(["revision": profile.revision, field: value])
         let updated: Profile = try await read("/v1/assistants/\(profile.id)/\(field)", method: "PUT", body: body)
         guard updated.id == profile.id, !updated.revision.isEmpty, updated.project == profile.project,
+              updated.labels == profile.labels,
               updated == profile || updated.revision != profile.revision,
               updated.name == (field == "name" ? value : profile.name),
               updated.instructions == (field == "instructions" ? value : profile.instructions)

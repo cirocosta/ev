@@ -11,7 +11,7 @@ import Testing
     let client = LostFrameStub.makeClient()
     let info = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":12,"name":"Owner","capabilities":["session-inputs-v3"]}"#.utf8)
+        from: Data(#"{"api":12,"name":"Owner","capabilities":["session-inputs-v3","session-labels-v2"]}"#.utf8)
     )
     let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
@@ -24,7 +24,7 @@ import Testing
         settings: StartSettings(provider: "", model: "fixture", effort: "low"),
         prompt: Draft(text: "Plan this issue", revision: 0, mode: .plan)
     )
-    attempt.labels = [SessionLabel(named: "release")]
+    attempt.labels = [SessionLabel(key: "stage", value: "release")]
     try attempt.prepare(on: client)
     do {
         _ = try await attempt.send(on: client, issues: issues) { _ in }
@@ -46,7 +46,7 @@ import Testing
     ])
     let creates = LostFrameStub.creates(for: client)
     #expect(creates.count == 2 && creates[0] == creates[1], "the resume repeats the same id and inputs")
-    #expect((creates[0]["labels"] as? [[String: String]])?.map { $0["name"] } == ["release"])
+    #expect((creates[0]["labels"] as? [[String: String]]) == [["key": "stage", "value": "release"]])
 }
 
 @MainActor @Test func anUncertainVoiceStartVerifiesItsOriginalMachine() async throws {
@@ -59,7 +59,7 @@ import Testing
         }
         return try .init(sessions: [], info: labelsInfo())
     }
-    var lost = Attempt.next(after: nil, place: .ownFolder, project: nil, live: true, chosen: nil, target: original)
+    var lost = Attempt.next(after: nil, place: .ownFolder, live: true, chosen: nil, target: original)
     lost.settings = StartSettings(provider: "", model: "fixture", effort: "low")
     try lost.prepare(on: first)
     lost.uncertain = true
@@ -69,7 +69,7 @@ import Testing
     let target = try #require(model.startTarget(nil))
     #expect(target.client === second)
     let retry = Attempt.next(
-        after: start.attempt, place: .ownFolder, project: nil, live: true, chosen: nil, target: target.id
+        after: start.attempt, place: .ownFolder, live: true, chosen: nil, target: target.id
     )
     #expect(retry == lost)
     do {
@@ -170,10 +170,10 @@ func startRequestBody(_ request: URLRequest) -> Data {
 func aGatewayErrorKeepsTheAdmittedStart(code: String) async throws {
     let a = try #require(URL(string: "http://a.test"))
     let b = try #require(URL(string: "http://b.test"))
-    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, chosen: nil, target: a)
+    var first = Attempt.next(after: nil, place: .ownFolder, chosen: nil, target: a)
     let error = EvError(status: 408, code: code, message: "gateway timeout")
     let finished = await first.settle(after: error) { _ in Issue.record("a gateway error is ambiguous") }
-    let retry = Attempt.next(after: finished ? nil : first, place: .ownFolder, project: nil, chosen: nil, target: b)
+    let retry = Attempt.next(after: finished ? nil : first, place: .ownFolder, chosen: nil, target: b)
     #expect(retry.id == first.id)
     #expect(retry.machine == first.machine)
 }
@@ -184,7 +184,7 @@ func aGatewayErrorKeepsTheAdmittedStart(code: String) async throws {
 func aRepositoryRefusalChecksTheOriginalSession(lookup: String) async throws {
     let target = try #require(URL(string: "http://a.test"))
     let place = Workplace.repositories([EvClient.Repository(url: "https://example.test/ev", branch: "main")])
-    var first = Attempt.next(after: nil, place: place, project: nil, chosen: nil, target: target)
+    var first = Attempt.next(after: nil, place: place, chosen: nil, target: target)
     let admittedID = first.id
     let refusal = EvError(status: 409, code: "conflict", message: "preparation failed")
     var reads: [String] = []
@@ -200,7 +200,7 @@ func aRepositoryRefusalChecksTheOriginalSession(lookup: String) async throws {
             throw URLError(.networkConnectionLost)
         }
     }
-    let retry = Attempt.next(after: finished ? nil : first, place: place, project: nil, chosen: nil, target: target)
+    let retry = Attempt.next(after: finished ? nil : first, place: place, chosen: nil, target: target)
     #expect(reads == [admittedID])
     #expect((retry.id == admittedID) == (lookup != "absent"))
 }
@@ -262,7 +262,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     )
     let server = try JSONDecoder().decode(
         ServerInfo.self,
-        from: Data(#"{"api":12,"capabilities":["session-inputs-v3"]}"#.utf8)
+        from: Data(#"{"api":12,"capabilities":["session-inputs-v3","session-labels-v2"]}"#.utf8)
     )
     let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()

@@ -625,16 +625,7 @@
       "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "incarnation": "cccccccccccccccccccccccccccccccc",
       "label_revision": 1,
-      "labels": [
-        {
-          "id": "11111111111111111111111111111111",
-          "name": "UI"
-        },
-        {
-          "id": "22222222222222222222222222222222",
-          "name": "Design"
-        }
-      ],
+      "labels": [],
       "last_seq": 9,
       "meta": {
         "description": null,
@@ -658,5 +649,5 @@
       "watchers": 0
     }
   },
-  "version": 12
+  "version": 13
 }

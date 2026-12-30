@@ -168,8 +168,8 @@ struct SampleQuestion {
     }
     let socket = temp.directory.appending(path: "ev.sock").path
     let script = try ScriptedHTTP(on: q.sample.domain, [
-        .success(Data("[]".utf8)), .success(Data("[]".utf8)), .success(status(newID())), .success(status(send.id)),
-    ], socket: socket)
+        .success(Data("[]".utf8)), .success(status(newID())), .success(status(send.id)),
+    ], profiles: profileCatalog(), socket: socket)
     let book = Notebook(daemon: Daemon(http: script))
     await book.refresh()
     #expect(book.savedQuestions == [send])
@@ -190,8 +190,8 @@ struct SampleQuestion {
     let first = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
     try await first.prepare(send, retry: false)
     let script = ScriptedHTTP(on: q.sample.domain, [
-        .success(Data("[]".utf8)), .success(Data("[]".utf8)),
-    ], socket: temp.directory.appending(path: "ev.sock").path)
+        .success(Data("[]".utf8)),
+    ], profiles: profileCatalog(), socket: temp.directory.appending(path: "ev.sock").path)
     let book = Notebook(daemon: Daemon(http: script))
     await book.refresh()
     #expect(book.savedQuestions == [send])
@@ -209,11 +209,11 @@ struct SampleQuestion {
     let store = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
     try await store.prepare(send, retry: false)
     let script = ScriptedHTTP(on: q.sample.domain, [
-        .success(Data("[]".utf8)), .success(Data("[]".utf8)),
+        .success(Data("[]".utf8)),
         .failure(.unavailable("storage repair needed")),
         .failure(.refused(status: 409, code: "not_controller", reason: nil, message: "In use")),
         .success(q.receipt(send)),
-    ], socket: temp.directory.appending(path: "ev.sock").path)
+    ], profiles: profileCatalog(), socket: temp.directory.appending(path: "ev.sock").path)
     let book = Notebook(daemon: Daemon(http: script))
     await book.refresh()
     await #expect(throws: DaemonError.self) { try await book.check(send) }

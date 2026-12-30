@@ -27,7 +27,7 @@ protocol LocalTransport: Sendable {
 
 extension LocalTransport {
     func sessions(ifNoneMatch _: String?) async throws -> (data: Data?, tag: String?) {
-        let rows = try await request("/v1/sessions", method: "GET", body: Data(), consume: nil)
+        let rows = try await request("/v1/sessions?top_level=true", method: "GET", body: Data(), consume: nil)
         return (rows, nil)
     }
 }
@@ -63,7 +63,8 @@ struct SocketHTTP: LocalTransport {
     func sessions(ifNoneMatch tag: String?) async throws -> (data: Data?, tag: String?) {
         let condition = tag.flatMap(Self.condition)
         let reply = try await exchange(
-            "/v1/sessions", method: "GET", body: Data(), consume: nil, extra: condition.map(Extra.validator),
+            "/v1/sessions?top_level=true", method: "GET", body: Data(), consume: nil,
+            extra: condition.map(Extra.validator),
         )
         let validator = reply.tag.flatMap { Self.condition($0) == nil ? nil : $0 }
         return (reply.unchanged ? nil : reply.data, validator)

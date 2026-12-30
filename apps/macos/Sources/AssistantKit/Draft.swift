@@ -2,6 +2,26 @@ import EvKit
 import Foundation
 import Observation
 
+/// An unfinished answer belongs to a single question in one stream.
+/// A new page can reuse it after replaying that same question.
+@MainActor @Observable
+package final class AnswerDraft: Identifiable {
+    package let question: Question
+    package var replies: [Int: Reply] = [:]
+    private let lineage: String
+    private let turn: String?
+
+    init(_ question: Question, in view: Conversation) {
+        self.question = question
+        lineage = view.lineage
+        turn = view.turn
+    }
+
+    package func matches(_ view: Conversation) -> Bool {
+        !view.closed && view.lineage == lineage && view.turn == turn && view.question == question
+    }
+}
+
 /// Owned by a chapter, never by the current selection. A late response
 /// finishes here even if the window now shows another assistant.
 @MainActor @Observable
@@ -20,9 +40,26 @@ package final class Draft: Identifiable {
     package private(set) var needsControl = false
     package private(set) var canRetry = false
     package var notice: String?
+    package private(set) var answer: AnswerDraft?
+
+    func updateQuestion(in view: Conversation) {
+        guard view.target == target else { return }
+        if let question = view.question, !view.closed {
+            if answer?.matches(view) != true {
+                answer = AnswerDraft(question, in: view)
+            }
+        } else if answer != nil {
+            answer = nil
+        }
+    }
 
     package var hasContent: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !references.isEmpty
+    }
+
+    var canDiscard: Bool {
+        !busy && !uploading && pending == nil && text.isEmpty && attachments.isEmpty && references.isEmpty &&
+            answer?.replies.values.contains { !$0.text.isEmpty || !$0.options.isEmpty } != true
     }
 
     package var message: String {

@@ -1,7 +1,9 @@
 //! Pages over one immutable listing. Use the same content generation as
 //! the full response so an unchanged cache refresh keeps cursors valid.
 use super::{App, Hint, Projection, ServerError, Time, current, parse_filters};
+use ev_protocol::session_labels::Label;
 use ev_protocol::{DEFAULT_SESSION_PAGE_SIZE, MAX_SESSION_PAGE_SIZE};
+use sha2::{Digest as _, Sha256};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -14,9 +16,14 @@ pub(super) const MAX_PAGE_BYTES: usize = 2 << 20;
 // leaves room for the response envelope and a continuation cursor.
 pub(super) const PAGE_OVERHEAD: usize = 128;
 
+enum LabelFilter {
+    Unlabeled,
+    Pair(Label),
+}
+
 pub(crate) struct PageQuery {
     hint: Hint,
-    label: Option<String>,
+    label: Option<LabelFilter>,
     limit: usize,
     cursor: Option<Cursor>,
 }
@@ -46,13 +53,13 @@ impl PageQuery {
                 "limit must be 1..{MAX_SESSION_PAGE_SIZE}"
             )));
         }
-        let label = query.get("label").cloned();
-        if label
-            .as_deref()
-            .is_some_and(|id| id != "unlabeled" && !ev_protocol::session_labels::valid_id(id))
-        {
-            return Err(ServerError::invalid("label must be an id or unlabeled"));
-        }
+        let label = match query.get("label").map(String::as_str) {
+            None => None,
+            Some("unlabeled") => Some(LabelFilter::Unlabeled),
+            Some(pair) => Some(LabelFilter::Pair(
+                Label::parse(pair).map_err(ServerError::invalid)?,
+            )),
+        };
         let mut page = Self {
             hint: Hint {
                 statuses,
@@ -70,10 +77,16 @@ impl PageQuery {
     }
 
     fn encode_cursor(&self, generation: u64, index: usize) -> String {
-        let label = self
-            .label
-            .as_deref()
-            .map_or_else(String::new, |id| format!(".{id}"));
+        // cursors are embedded in JSON and have a fixed byte budget. bind the
+        // full filter without including arbitrary text from the label value.
+        let label = match &self.label {
+            None => String::new(),
+            Some(LabelFilter::Unlabeled) => ".unlabeled".to_owned(),
+            Some(LabelFilter::Pair(pair)) => {
+                let hash = format!("{:x}", Sha256::digest(pair.to_string()));
+                format!(".{}", &hash[..32])
+            }
+        };
         format!(
             "{generation:016x}.{}.{}.{}{label}.{index}",
             self.hint.statuses,
@@ -83,18 +96,17 @@ impl PageQuery {
     }
 
     fn matches_labels(&self, summary: &serde_json::Value) -> bool {
-        let Some(filter) = self.label.as_deref() else {
+        let Some(filter) = &self.label else {
             return true;
         };
         let labels = summary["labels"]
             .as_array()
             .map_or([].as_slice(), Vec::as_slice);
-        if filter == "unlabeled" {
-            labels.is_empty()
-        } else {
-            labels
+        match filter {
+            LabelFilter::Unlabeled => labels.is_empty(),
+            LabelFilter::Pair(pair) => labels
                 .iter()
-                .any(|label| label["id"].as_str() == Some(filter))
+                .any(|label| label["key"] == pair.key && label["value"] == pair.value),
         }
     }
 

@@ -4,8 +4,8 @@ import Foundation
 import os
 import Testing
 
-private let release = SessionLabel(named: "release")
-private let backend = SessionLabel(named: "backend")
+private let release = SessionLabel(key: "stage", value: "release")
+private let backend = SessionLabel(key: "area", value: "backend")
 
 private func entry(_ labels: [SessionLabel], revision: Int) throws -> Data {
     let encoded = try JSONEncoder().encode(labels)
@@ -173,7 +173,7 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     #expect(model.sessions.first?.labels == [])
 
     // the same list, from the server as it is after an upgrade.
-    try await poll(.init(sessions: nil, info: info(#""session-labels-v1""#), tag: "v1"))
+    try await poll(.init(sessions: nil, info: info(#""session-labels-v2""#), tag: "v1"))
     #expect(model.keepsLabels(url))
     await poll(.init(sessions: [row], info: nil, tag: "v1"))
     #expect(lists.tags == [nil, "v1", nil])
@@ -181,139 +181,70 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     #expect(model.sessions.first?.labels == [backend, release])
 }
 
-/// A start names a label as its machine does: by the id it already has
-/// there, never by another machine's project, and not at all on a machine
-/// without labels.
-@MainActor @Test func aStartUsesTheLabelsOfItsMachine() async throws {
+@Test func labelEntriesSplitOnceAndPreserveTheOriginalValue() {
+    #expect(SessionLabel(entry: "area") == nil)
+    #expect(SessionLabel(entry: "area=one=two") == SessionLabel(key: "area", value: "one=two"))
+    #expect(SessionLabel(entry: "area=\u{301}") == SessionLabel(key: "area", value: "\u{301}"))
+}
+
+@Test func onlyActiveOrdinarySessionsOfferLabelEdits() throws {
+    var row = try session([release], revision: 2)
+    #expect(row.canEditLabels)
+    row.status = "closed"
+    #expect(!row.canEditLabels)
+    row.status = "idle"
+    row.archived = true
+    #expect(!row.canEditLabels)
+    row.archived = false
+    row.assistant = try JSONDecoder().decode(SessionInfo.Assistant.self, from: Data("{}".utf8))
+    #expect(!row.canEditLabels)
+    row.assistant = nil
+    row.incarnation = ""
+    #expect(!row.canEditLabels)
+}
+
+/// The Any Machine picker lists each pair once. A start carries the
+/// exact selection even if its owner has never seen the pair.
+@MainActor @Test func aStartUsesTheSelectedPairsOnAnyMachine() async throws {
     let hosts = ["a", "b"].map { URL(string: "http://\($0).test:7448")! }
     let lists = Lists()
     let model = SessionsModel(
         clients: hosts.map { EvClient(endpoint: Endpoint(baseURL: $0, token: "")) }, fetch: lists.fetch
     )
-    let project = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "ev")
+    let project = SessionLabel(key: "project", value: "ev")
+    let other = SessionLabel(key: "project", value: "ev-ui")
     let refresh = Task { await model.refresh() }
     await lists.settle(requests: 2)
     for n in 0 ..< 2 {
         let isA = lists.requests[n] == hosts[0]
         try lists.answer(n, with: .init(
-            sessions: [session(isA ? [project] : [SessionLabel(named: "ev"), backend], revision: 0)],
+            sessions: [session(isA ? [project, backend] : [other, backend], revision: 0)],
             info: labelsInfo(isA ? "a" : "b")
         ))
     }
     await refresh.value
-    #expect(model.startLabels(on: hosts[0]) == [project])
-    #expect(model.startLabels(on: nil).map(\.name) == ["backend", "ev"], "a name once, whichever machine it goes to")
+    #expect(model.startLabels(on: hosts[0]) == [backend, project])
+    #expect(model.startLabels(on: nil) == [backend, project, other])
     #expect(try model.labels([], startingOn: hosts[0]) == nil)
-    #expect(try model.labels([SessionLabel(named: "ev"), release], startingOn: hosts[0]) == [project, release])
-    #expect(try model.labels([project], startingOn: hosts[1]) == [SessionLabel(named: "ev")])
+    #expect(try model.labels([release, other], startingOn: hosts[0]) == [other, release])
+    #expect(try model.labels([project], startingOn: hosts[1]) == [project])
     let older = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: hosts[0], token: ""))], fetch: lists.fetch)
     #expect(try older.labels([], startingOn: hosts[0]) == nil)
     #expect(throws: StartRefusal.self) { try older.labels([release], startingOn: hosts[0]) }
 }
 
-@MainActor private struct LabelRetryFixture {
-    let owner: URL
-    let target: URL
-    let lists = Lists()
-    let model: SessionsModel
-    let attempt: Attempt
-    let sent = SessionLabel(id: "project:" + String(repeating: "b", count: 32), name: "release")
-    let foreign = SessionLabel(id: "project:" + String(repeating: "c", count: 32), name: "release")
-    let distinct = SessionLabel(id: "project:" + String(repeating: "d", count: 32), name: "release")
-
-    init() throws {
-        let owner = try #require(URL(string: "http://owner.test:7448"))
-        self.owner = owner
-        target = try #require(URL(string: "http://other.test:7448"))
-        let pairing = Endpoint(baseURL: owner, token: "", pairing: "original")
-        model = SessionsModel(clients: [EvClient(endpoint: pairing)], fetch: lists.fetch)
-        let chosen = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "release")
-        var attempt = Attempt.next(
-            after: nil, place: .ownFolder, project: nil, labels: [chosen], chosen: nil, target: owner
-        )
-        attempt.labels = [sent]
-        attempt.pairing = pairing
-        attempt.uncertain = true
-        self.attempt = attempt
-    }
-
-    func poll(_ labels: [SessionLabel]?) async throws {
-        let n = lists.requests.count
-        let refresh = Task { await model.refresh(only: owner) }
-        await lists.settle(requests: n + 1)
-        if let labels {
-            try lists.answer(n, with: .init(sessions: [session(labels, revision: n)], info: labelsInfo()))
-        } else {
-            lists.fail(n)
-        }
-        await refresh.value
-    }
-
-    func match(_ label: SessionLabel) -> Attempt.Match {
-        attempt.match(place: .ownFolder, project: nil, labels: [label], live: false, chosen: nil) {
-            model.labelsForRetry([label], after: $0)
-        }
-    }
-
-    func next(_ label: SessionLabel) -> Attempt {
-        Attempt.next(
-            after: attempt, place: .ownFolder, project: nil, labels: [label], chosen: nil, target: target
-        ) { model.labelsForRetry([label], after: $0) }
-    }
-}
-
-/// The list's ordinary create mapping can invent a fallback ID. That is
-/// not evidence of changed intent after an uncertain create.
-@MainActor @Test func aChangedRepresentativeNeedsEvidenceFromTheOriginalPairing() async throws {
-    let fixture = try LabelRetryFixture()
-    let (sent, foreign, distinct) = (fixture.sent, fixture.foreign, fixture.distinct)
-    let (attempt, model, owner) = (fixture.attempt, fixture.model, fixture.owner)
-
-    // the original create may have landed after the last list. A fallback
-    // would be a new ID, even though the user has not selected a new label.
-    try await fixture.poll([])
-    #expect(fixture.match(foreign) == .unresolved)
-    #expect(fixture.next(foreign) == attempt)
-
-    // a unique different name match, without the sent ID, is still not
-    // proof: the owner may not yet have listed the session just created.
-    try await fixture.poll([distinct])
-    #expect(fixture.match(foreign) == .unresolved)
-    #expect(fixture.next(foreign) == attempt)
-
-    // now the owner has provided positive evidence of the sent ID.
-    try await fixture.poll([sent])
-    #expect(fixture.match(foreign) == .same)
-    #expect(fixture.next(foreign) == attempt)
-
-    // the replacement tap was for the saved attempt. A poll while the
-    // replacement is being saved can make the same representative distinct.
+/// A replacement tap is still bound to the original attempt if the
+/// selected pair changes while the draft is being saved.
+@MainActor @Test func aReplacementCannotCrossAChangedLabel() throws {
+    let owner = try #require(URL(string: "http://owner.test:7448"))
+    var attempt = Attempt.next(after: nil, place: .ownFolder, labels: [release], chosen: nil, target: owner)
+    attempt.uncertain = true
     let start = SessionStart()
     start.resumeChoice = (attempt.id, true)
     let tapped = start.payload(resuming: attempt, draft: Draft(text: "new draft", revision: 1), photos: DraftPhotos())
     #expect(tapped.replacing == attempt.id)
     try tapped.checkReplacement(resuming: attempt)
-    try await fixture.poll([sent, foreign])
-    #expect(fixture.match(foreign) == .different)
-    let afterPoll = fixture.match(foreign) == .same ? attempt : nil
-    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: afterPoll) }
-    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: fixture.next(foreign)) }
-
-    try await fixture.poll([sent, distinct])
-    #expect(fixture.match(distinct) == .different)
-    #expect(fixture.next(distinct).id != attempt.id)
-    #expect(fixture.match(foreign) == .unresolved, "two same-name IDs do not identify a foreign one")
-
-    // a failed poll retains labels, but cannot prove changed intent.
-    try await fixture.poll(nil)
-    #expect(model.labels(on: owner).count == 2)
-    #expect(fixture.match(distinct) == .unresolved)
-    #expect(fixture.next(distinct) == attempt)
-
-    // the same address under another pairing must not interpret this start.
-    model.reconcile([EvClient(endpoint: Endpoint(baseURL: owner, token: "", pairing: "replacement"))])
-    try await fixture.poll([sent, distinct])
-    #expect(model.machines.first?.error == nil)
-    #expect(fixture.match(distinct) == .unresolved)
-    #expect(fixture.next(distinct) == attempt)
+    let changed = Attempt.next(after: attempt, place: .ownFolder, labels: [backend], chosen: nil, target: owner)
+    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: nil) }
+    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: changed) }
 }

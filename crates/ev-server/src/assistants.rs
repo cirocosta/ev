@@ -1,4 +1,4 @@
-//! The opt-in, manual named assistant catalog. Default keeps its legacy route.
+//! The assistant catalog and manual profile edits.
 use crate::ServerError;
 use crate::routes::{Call, Reply, json_response};
 use ev_protocol::assistants::NamedAssistantId;
@@ -10,6 +10,22 @@ fn id(call: &Call) -> Result<NamedAssistantId, ServerError> {
 
 pub(crate) fn catalog(call: &Call) -> Reply {
     Ok(json_response(call.app.sessions.assistant_catalog()?))
+}
+
+pub(crate) fn set_primary_labels(call: &Call) -> Reply {
+    Ok(json_response(
+        call.app
+            .sessions
+            .set_primary_assistant_labels(call.json()?)?,
+    ))
+}
+
+pub(crate) fn set_labels(call: &Call) -> Reply {
+    Ok(json_response(
+        call.app
+            .sessions
+            .set_assistant_labels(&id(call)?, call.json()?)?,
+    ))
 }
 
 pub(crate) fn create(call: &Call) -> Reply {

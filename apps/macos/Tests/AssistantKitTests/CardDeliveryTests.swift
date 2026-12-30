@@ -30,10 +30,10 @@ private final class QuestionHTTP: LocalTransport {
         }
         let card = "/v1/sessions/\(s.id)/questions/\(question.id)"
         switch (method, path) {
-        case ("GET", "/v1/sessions"):
+        case ("GET", "/v1/sessions?top_level=true"):
             return Data(#"[{\#(s.identity),"status":"idle"}]"#.utf8)
         case ("GET", "/v1/assistants"):
-            return Data("[]".utf8)
+            return profileCatalog()
         case ("GET", card):
             guard let receipt else { return question.detail() }
             statusReads += 1

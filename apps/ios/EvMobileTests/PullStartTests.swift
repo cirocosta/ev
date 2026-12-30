@@ -12,11 +12,11 @@ private let b = URL(string: "http://b:7448")!
 func aPastedPullRequestRetriesUnderItsMachineAndId() throws {
     let pull = try #require(EvClient.Repository.pull("https://github.com/cirocosta/ev/pull/123"))
     #expect(pull.label == "cirocosta/ev#123")
-    let first = Attempt.next(after: nil, repositories: [pull], project: nil, chosen: nil, target: a)
+    let first = Attempt.next(after: nil, repositories: [pull], chosen: nil, target: a)
     // the stream dropped: the same request goes to the same machine and id.
-    let retry = Attempt.next(after: first, repositories: [pull], project: nil, chosen: nil, target: b)
+    let retry = Attempt.next(after: first, repositories: [pull], chosen: nil, target: b)
     #expect(retry == first)
     // another pull request is another session.
     let other = try #require(EvClient.Repository.pull("https://github.com/cirocosta/ev/pull/124"))
-    #expect(Attempt.next(after: first, repositories: [other], project: nil, chosen: nil, target: a).id != first.id)
+    #expect(Attempt.next(after: first, repositories: [other], chosen: nil, target: a).id != first.id)
 }

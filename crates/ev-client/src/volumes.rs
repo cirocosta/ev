@@ -349,8 +349,8 @@ mod tests {
                 .is_none()
         );
         request.labels = Some(vec![ev_protocol::session_labels::Label {
-            id: "b".repeat(32),
-            name: "release".into(),
+            key: "stage".into(),
+            value: "release".into(),
         }]);
         let result = serde_json::json!({"type":"result", "result": {
             "id": request.id, "cwd":"/v", "status":"idle", "updated":"2026-10-24T00:00:00Z",

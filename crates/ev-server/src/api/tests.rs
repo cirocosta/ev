@@ -4280,7 +4280,7 @@ async fn info_advertises_route_capabilities() {
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
-    for name in ["session-inputs-v3", "session-labels-v1", "assistant-v1"] {
+    for name in ["session-inputs-v3", "session-labels-v2", "assistant-v1"] {
         assert!(capabilities.contains(&json!(name)), "{info}");
     }
     local.sessions.shutdown().unwrap();

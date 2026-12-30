@@ -25,8 +25,8 @@ private func decodeChapter(id: String = newID(), extra: String) throws -> Chapte
 
 @Test func `named and default open different routes`() {
     let id = newID()
-    #expect(AssistantID.primary.openPath == "/v1/assistant")
-    #expect(AssistantID.named(id).openPath == "/v1/assistants/\(id)/open")
+    #expect(ConversationID.primary.openPath == "/v1/assistant")
+    #expect(ConversationID.named(id).openPath == "/v1/assistants/\(id)/open")
 }
 
 private let testSocket = ProcessInfo.processInfo.environment["EV_MAC_TEST_SOCKET"]

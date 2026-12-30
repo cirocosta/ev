@@ -127,7 +127,7 @@ pub enum LabelFilter {
     #[default]
     Any,
     Unlabeled,
-    Id(Arc<str>),
+    Pair(ev_protocol::session_labels::Label),
 }
 
 /// What the sidebar's search box, machine menu and label menu ask for.
@@ -173,9 +173,7 @@ impl Filter {
         match &self.label {
             LabelFilter::Any => false,
             LabelFilter::Unlabeled => !labels.is_some_and(<[_]>::is_empty),
-            LabelFilter::Id(id) => {
-                !labels.is_some_and(|labels| labels.iter().any(|label| label.id == **id))
-            }
+            LabelFilter::Pair(pair) => !labels.is_some_and(|labels| labels.contains(pair)),
         }
     }
 }

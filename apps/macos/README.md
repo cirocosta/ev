@@ -1,8 +1,9 @@
 # ev Assistant for macOS
 
-A SwiftUI client for the assistants on this Mac. The ev server runs
+A SwiftUI client for sessions and assistants on this Mac. The ev server runs
 the model and tools. See [Using ev Assistant](../../docs/macos.md)
-for [workspace browsing](../../docs/macos.md#explore-the-workspace),
+for [organizing conversations](../../docs/macos.md#organize-sessions-and-assistants),
+[workspace browsing](../../docs/macos.md#explore-the-workspace),
 [model selection](../../docs/macos.md#choose-the-model-and-effort),
 [dictation](../../docs/macos.md#dictate-a-draft)
 and [Live Voice](../../docs/macos.md#talk-to-the-assistant) examples.
@@ -64,13 +65,13 @@ the [repository version](../../CONTRIBUTING.md#check-platform-specific-code).
 
 The default suite uses local fixtures. Set `EV_MAC_TEST_SOCKET` to
 include the daemon tests. Use a disposable server. The tests create
-named assistants, open chapters, check control from two clients,
+sessions and named assistants, edit labels, open chapters, check control from two clients,
 change a model, read and update a test file, upload a test image and
 reserve and release a voice room.
 The model test needs a second model on the default provider. It checks
 the saved choice without sending a prompt. The tests also check
 dictation setup without sending audio. Use a server from this checkout.
-The tests leave the assistants on the server. They never attach a microphone.
+The tests leave the sessions and assistants on the server. They never attach a microphone.
 
 ```sh
 test -S "${EV_STATE:?set EV_STATE to the test state directory}/ev.sock" &&
@@ -205,9 +206,14 @@ composer and scroll back while the response is still arriving.
 | [EvVoice](../ios/EvKit/Sources/EvVoice) | Shared call lifecycle, caption updates, mute and interruption. |
 | [Tests](Tests/AssistantKitTests) | Scripted transport, replay, identity checks, write recovery and daemon tests. |
 
+[Catalog](Sources/AssistantKit/Catalog.swift) combines the assistant
+profiles and the session list. The [sidebar](Sources/EvAssistant/ConversationList.swift)
+groups both by label. [Label edits](Sources/AssistantKit/ConversationWrites.swift)
+check the revision that the user saw, including on Undo.
+
 [Notebook](Sources/AssistantKit/Notebook.swift) owns the selection and
-drafts. A [follower](Sources/AssistantKit/Follow.swift) reads one
-chapter. Its [journal](Sources/AssistantKit/Conversation.swift) applies
+drafts. A [follower](Sources/AssistantKit/Follow.swift) reads one session
+or assistant chapter. Its [journal](Sources/AssistantKit/Conversation.swift) applies
 complete events in order before publishing a view. The UI can skip a
 redraw without losing a record.
 

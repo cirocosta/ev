@@ -42,16 +42,16 @@ private actor CatalogHTTP: LocalTransport {
             return try await host.request(path, method: method, body: Data(), consume: nil)
         }
         switch (method, path) {
-        case ("GET", "/v1/sessions"):
+        case ("GET", "/v1/sessions?top_level=true"):
             return Data(#"[{\#(primary.identity),"status":"idle"},{"id":"ignored","status":"idle"}]"#.utf8)
         case ("GET", "/v1/sessions/\(primary.id)"):
             return Data(#"{\#(primary.identity),"status":"idle"}"#.utf8)
         case ("GET", "/v1/assistants"):
-            return Data("""
-            [{"config":{"id":"\(profile)","name":"ev","revision":"a","instructions":""},
+            return profileCatalog(Data("""
+            [{"config":{"id":"\(profile)","name":"ev","revision":"a","instructions":"","labels":[]},
               "current":{"id":"\(other)","incarnation":"\(otherLife)","status":"idle",
                          "assistant":{"chapter":1,"owner":"\(profile)"}}}]
-            """.utf8)
+            """.utf8))
         case ("POST", "/v1/sessions/\(primary.id)/commands"):
             writes.append(path)
             started?.resume()
@@ -139,7 +139,7 @@ private actor CatalogHTTP: LocalTransport {
     let saved = Outbox(directory: temp.directory.appending(path: "assistant-outbox"))
     let stored = try await saved.load(for: input.target.domain)
     #expect(stored.messages == [SavedSend(input: input, takingControl: false)])
-    #expect(input.target.assistant == .primary)
+    #expect(input.target.conversation == .primary)
     book.select(.named(script.profile))
     let next = try #require(book.page?.draft)
     next.text = "Second"

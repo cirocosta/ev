@@ -38,7 +38,8 @@ package final class Page: Identifiable {
         self.draft = draft
     }
 
-    package func read(from daemon: Daemon) async {
+    package func read(from daemon: Daemon, ready: () -> Void = {}) async {
+        var first = true
         defer { connected = false }
         do {
             for try await update in daemon.follow(domain: target.domain, chapter: chapter) {
@@ -64,17 +65,25 @@ package final class Page: Identifiable {
                         modelError = nil
                     }
                     view = current
-                    if modelReceipt != nil {
-                        checkModel()
-                    }
+                    checkModel()
                     reconnecting = false
                     connected = !current.closed
+                }
+                guard let view else { continue }
+                draft.updateQuestion(in: view)
+                if first {
+                    first = false
+                    ready()
                 }
             }
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled else { return }
             failure = error.localizedDescription
+            if first {
+                ready()
+            }
         }
     }
 
@@ -133,10 +142,20 @@ package final class Notebook {
     var sendingQuestion: String?
     var questionBusy = false
     package private(set) var catalog: Catalog?
-    package private(set) var selection: AssistantID = .primary
+    package private(set) var selection: ConversationID = .primary
+    package private(set) var lastAssistant: ConversationID = .primary
     package private(set) var page: Page?
+    package private(set) var pending: Page?
+    package var requestedPage: Page? {
+        pending ?? page
+    }
+
     package private(set) var opening = false
-    package private(set) var loading = false
+    package var loading: Bool {
+        refreshTask != nil
+    }
+
+    package internal(set) var editingLabels = false
     package private(set) var suspended = false
     package var notice: String?
     package private(set) var outboxNotice: String?
@@ -145,8 +164,8 @@ package final class Notebook {
     // one chapter. The last draft viewed for that chapter comes first.
     private var drafts: [Draft] = []
     @ObservationIgnored private var restored: DaemonInfo.Owner?
-    @ObservationIgnored private var chapters: [AssistantID: Chapter] = [:]
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var chapters: [ConversationID: Chapter] = [:]
+    private var refreshTask: Task<Void, Never>?
 
     package init(daemon: Daemon = Daemon()) {
         self.daemon = daemon
@@ -158,12 +177,20 @@ package final class Notebook {
         switch selection {
         case .primary: "ev"
         case .named: profile?.name ?? "Assistant unavailable"
+        case .session: item?.name ?? "Session unavailable"
         }
     }
 
+    package var item: ConversationItem? {
+        catalog?[selection]
+    }
+
+    package var recipient: String {
+        selection.isSession ? "ev" : title
+    }
+
     package var profile: Profile? {
-        guard case let .named(id) = selection else { return nil }
-        return catalog?.named.first { $0.config.id == id }?.config
+        catalog?.profile(for: selection)
     }
 
     package var latest: Chapter? {
@@ -176,15 +203,13 @@ package final class Notebook {
     }
 
     package var unavailable: Bool {
-        if case .named = selection, profile == nil {
-            return true
-        }
-        return false
+        selection != .primary && item == nil
     }
 
     package var writable: Bool {
-        guard !suspended, !unavailable, let page, page.connected, let latest else { return false }
-        return page.target.assistant == selection && page.target.session == latest.id &&
+        guard !suspended, pending == nil, item?.archived == false, let page, page.connected, let latest,
+              latest.status != "closed", latest.status != "provisioning" else { return false }
+        return page.target.conversation == selection && page.target.session == latest.id &&
             page.target.incarnation == latest.incarnation && page.target.domain == catalog?.host.owner
     }
 
@@ -199,11 +224,10 @@ package final class Notebook {
         }
     }
 
-    private func restore(_ owner: DaemonInfo.Owner, token: Int) async {
+    private func restore(_ owner: DaemonInfo.Owner) async {
         guard owner != restored else { return }
         do {
             let contents = try await outbox.load(for: owner)
-            guard generation == token, !Task.isCancelled else { return }
             let existing = Set(drafts.compactMap { $0.pending?.id })
             for saved in contents.messages where !existing.contains(saved.input.id) {
                 drafts.append(Draft(restoring: saved, outbox: outbox))
@@ -214,40 +238,44 @@ package final class Notebook {
             outboxNotice = contents.unreadable == 0 ? nil :
                 "Some saved messages could not be read in \(outbox.directory.path)."
         } catch {
-            if generation == token {
-                outboxNotice = "Could not load saved messages. \(error.localizedDescription)"
-            }
+            outboxNotice = "Could not load saved messages. \(error.localizedDescription)"
         }
     }
 
-    /// Periodic discovery only reads the catalog. Never follow a replacement
-    /// host or change the target of an open draft as a side effect.
-    package func refresh(acceptChange: Bool = false) async {
-        guard !suspended || acceptChange else { return }
-        generation += 1
-        let token = generation
-        loading = true
-        defer {
-            if token == generation {
-                loading = false
-            }
+    /// Polls join the current read. A write needs a read that started
+    /// after its receipt, even if an earlier poll is still in flight.
+    package func refresh(acceptChange: Bool = false, afterWrite: Bool = false) async {
+        if afterWrite {
+            await refreshTask?.value
         }
+        guard !suspended || acceptChange else { return }
+        if let refreshTask {
+            await refreshTask.value
+            return
+        }
+        let task = Task {
+            defer { refreshTask = nil }
+            await discover(acceptChange: acceptChange)
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func discover(acceptChange: Bool) async {
         do {
             let new = try await daemon.catalog(reusing: catalog)
-            guard !Task.isCancelled, token == generation else { return }
             if let old = catalog?.host.owner, old != new.host.owner, !acceptChange {
                 suspended = true
+                pending = nil
                 page = nil
-                notice = "The server or account changed. Reconnect to see its assistants."
+                notice = "The server or account changed. Reconnect to see its conversations."
                 return
             }
-            await restore(new.host.owner, token: token)
-            guard !Task.isCancelled, token == generation else { return }
+            await restore(new.host.owner)
             apply(new)
         } catch is CancellationError {
             return
         } catch {
-            guard token == generation else { return }
             notice = error.localizedDescription
         }
     }
@@ -256,28 +284,54 @@ package final class Notebook {
         if catalog?.host.owner != new.host.owner {
             chapters.removeAll()
             selection = .primary
+            lastAssistant = .primary
+            pending = nil
             page = nil
+        }
+        if new[lastAssistant] == nil {
+            lastAssistant = .primary
         }
         suspended = false
         if catalog != new {
             catalog = new
         }
         notice = nil
+        if let pending, new[pending.chapter.owner] == nil {
+            self.pending = nil
+            reload()
+        }
         if page == nil, let chapter = latest {
             show(chapter)
         }
     }
 
-    package func select(_ id: AssistantID) {
-        guard !suspended, let catalog, selection != id else { return }
-        if case let .named(key) = id, !catalog.named.contains(where: { $0.config.id == key }) {
-            return
+    /// A user-initiated switch follows the destination immediately. Keep
+    /// the outgoing title and transcript together until the first update.
+    package func navigate(to id: ConversationID) {
+        guard !suspended, let item = catalog?[id], (pending?.chapter.owner ?? selection) != id else { return }
+        if let chapter = chapters[id] ?? item.chapter, page?.view != nil {
+            pending = makePage(chapter)
+        } else {
+            select(id)
         }
-        selection = id
-        notice = nil
-        page = nil
-        if let chapter = chapters[id] ?? latest {
+    }
+
+    package func present(_ candidate: Page) {
+        guard pending === candidate, !suspended, catalog?.host.owner == candidate.target.domain,
+              catalog?[candidate.chapter.owner] != nil else { return }
+        install(candidate)
+    }
+
+    package func select(_ id: ConversationID) {
+        guard !suspended, let item = catalog?[id], selection != id || pending != nil else { return }
+        if let chapter = chapters[id] ?? item.chapter {
             show(chapter)
+        } else {
+            pending = nil
+            selection = id
+            lastAssistant = id
+            notice = nil
+            page = nil
         }
     }
 
@@ -293,18 +347,32 @@ package final class Notebook {
         }
     }
 
-    private func show(_ chapter: Chapter, using saved: Draft? = nil) {
-        guard !suspended, chapter.owner == selection, let domain = catalog?.host.owner else { return }
+    private func makePage(_ chapter: Chapter, using saved: Draft? = nil) -> Page? {
+        guard !suspended, let domain = catalog?.host.owner else { return nil }
         let target = Target(domain: domain, chapter: chapter)
         let draft = saved ?? drafts.first { $0.target == target } ?? Draft(target: target, outbox: outbox)
-        guard draft.target == target else { return }
-        // A late send or upload still owns its original draft.
-        drafts.removeAll {
-            $0 === draft || (!$0.busy && !$0.uploading && $0.pending == nil && !$0.hasContent && $0.text.isEmpty)
+        guard draft.target == target else { return nil }
+        return Page(chapter: chapter, draft: draft)
+    }
+
+    private func show(_ chapter: Chapter, using saved: Draft? = nil) {
+        if let next = makePage(chapter, using: saved) {
+            install(next)
         }
+    }
+
+    private func install(_ next: Page) {
+        pending = nil
+        selection = next.chapter.owner
+        let draft = next.draft
+        // A late send or upload still owns its original draft.
+        drafts.removeAll { $0 === draft || $0.canDiscard }
         drafts.insert(draft, at: 0)
-        chapters[selection] = chapter
-        page = Page(chapter: chapter, draft: draft)
+        if !selection.isSession {
+            lastAssistant = selection
+            chapters[selection] = next.chapter
+        }
+        page = next
         notice = nil
     }
 
@@ -315,24 +383,24 @@ package final class Notebook {
         }
         opening = true
         defer { opening = false }
+        let original = page
         let chapter = try await daemon.chapter(for: draft.target)
-        guard !Task.isCancelled, savedDrafts.contains(where: { $0 === draft }) else {
+        guard !Task.isCancelled, original === page, pending == nil, savedDrafts.contains(where: { $0 === draft }) else {
             throw DaemonError.invalid("This draft is no longer available.")
         }
-        selection = chapter.owner
         show(chapter, using: draft)
     }
 
     package func open() async {
-        guard let domain = catalog?.host.owner, !opening, !suspended, !unavailable else { return }
+        guard let domain = catalog?.host.owner, !opening, !suspended, !unavailable, !selection.isSession else { return }
         let selected = selection
         let original = page?.id
         opening = true
         defer { opening = false }
         do {
             let chapter = try await daemon.open(selected, on: domain)
-            await refresh()
-            guard selection == selected, domain == catalog?.host.owner, original == page?.id,
+            await refresh(afterWrite: true)
+            guard pending == nil, selection == selected, domain == catalog?.host.owner, original == page?.id,
                   latest?.id == chapter.id, latest?.incarnation == chapter.incarnation else { return }
             show(chapter)
         } catch {
@@ -349,10 +417,11 @@ package final class Notebook {
         do {
             try await daemon.verify(page.target.domain)
             let chapter: Chapter = try await daemon.read("/v1/sessions/\(id)")
-            guard chapter.id == id, chapter.owner == page.target.assistant,
-                  chapter.number < page.chapter.number, chapter.status == "closed"
+            guard chapter.id == id, chapter.owner == page.target.conversation,
+                  let earlier = chapter.number, let current = page.chapter.number,
+                  earlier < current, chapter.status == "closed"
             else { throw DaemonError.invalid("The earlier chapter could not be verified.") }
-            if page === self.page {
+            if page === self.page, pending == nil {
                 show(chapter)
             }
         } catch {

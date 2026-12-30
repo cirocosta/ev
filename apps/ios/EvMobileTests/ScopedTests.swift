@@ -3,8 +3,8 @@ import EvKit
 import Foundation
 import Testing
 
-private let app = SessionLabel(named: "App")
-private let docs = SessionLabel(named: "Docs")
+private let app = SessionLabel(key: "area", value: "App")
+private let docs = SessionLabel(key: "area", value: "Docs")
 
 private func row(_ id: String, title: String, label: SessionLabel? = nil) throws -> SessionInfo {
     let line = #"{"id":"\#(id)","title":"\#(title)","status":"idle""#
@@ -43,6 +43,9 @@ private func placeholder(_ model: SessionsModel, _ scope: Scope, _ query: String
     #expect(shown.needs.map(\.id) == ["a", "d"])
     #expect(shown.running.map(\.id) == ["b"])
     #expect(shown.rest.map(\.id) == ["c"])
+    #expect(rows.sections(in: .all, query: "area=Docs").rest.map(\.id) == ["f"])
+    #expect(rows.sections(in: .label(app), query: "area=Docs").isEmpty)
+    #expect(rows.sections(in: .all, query: "area=docs").isEmpty)
 }
 
 /// Two machines, a and b, and a refresh that answers each with `answer`'s

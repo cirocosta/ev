@@ -48,6 +48,7 @@ impl Server {
                 name: name.to_owned(),
                 project: None,
                 instructions: String::new(),
+                labels: Vec::new(),
                 revision: "initial".into(),
             },
             current: None,
@@ -126,6 +127,7 @@ impl Source for Named {
             name: request.name,
             project: request.project,
             instructions: request.instructions,
+            labels: request.labels,
             revision: "created".into(),
         };
         let mut server = self.0.lock().unwrap();

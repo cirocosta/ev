@@ -40,6 +40,15 @@ Opening the page creates nothing. Send the first message or use the
 directory page (Cmd-Shift-N) to start. After a lost reply, check the
 opened draft before sending it.
 
+### Organize sessions
+
+Enter labels as comma-separated pairs, for example
+`project=ev, area=macOS`. Use a different key for each pair.
+Edit **Labels** in session details to change them. In the sidebar,
+filter by an exact pair or choose **Unlabeled** for sessions with no
+labels. The [Mac app](macos.md#organize-sessions-and-assistants) uses
+the same labels to group sessions with assistants.
+
 ## Application shortcuts
 
 | Keys | Action |

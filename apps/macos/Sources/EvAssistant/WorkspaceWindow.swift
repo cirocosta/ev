@@ -10,7 +10,7 @@ final class Workspace {
         let key: WorkspaceKey
 
         @MainActor init?(_ book: Notebook) {
-            guard let page = book.page, let view = page.view, !book.suspended,
+            guard let page = book.page, let view = page.view, !book.suspended, book.item?.archived == false,
                   book.catalog?.host.owner == view.target.domain, !view.cwd.isEmpty else { return nil }
             id = page.id
             key = WorkspaceKey(view)
@@ -135,7 +135,9 @@ struct WorkspaceToolbar: ToolbarContent {
                 Mark(size: 26)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(browser.book.title).fontWeight(.semibold).lineLimit(1)
-                    Text("Chapter \(browser.page.chapter.number)").font(.caption).foregroundStyle(.secondary)
+                    if let number = browser.page.chapter.number {
+                        Text("Chapter \(number)").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -167,6 +169,8 @@ struct WorkspaceToolbar: ToolbarContent {
 
 struct WorkspaceCommands: Commands {
     let workspace: Workspace
+    let book: Notebook
+    let navigation: SidebarNavigation
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -194,16 +198,21 @@ struct WorkspaceCommands: Commands {
                         show(.files)
                     }
                 }.keyboardShortcut("0")
-                Divider()
-                Button("Back to Chat") {
-                    if workspace.browser?.mode == .detached {
-                        openWindow(id: "assistant")
-                    } else {
-                        workspace.browser?.showChat()
-                    }
-                }.keyboardShortcut("[", modifiers: .command)
             }
             .disabled(workspace.browser == nil || workspace.browser?.searching == true)
+            Divider()
+            let inChat = workspace.browser == nil || workspace.browser?.mode == .chat
+            Button(inChat ? "Back to Assistant" : "Back to Chat") {
+                if inChat {
+                    navigation.back(in: book)
+                } else if workspace.browser?.mode == .detached {
+                    openWindow(id: "assistant")
+                } else {
+                    workspace.browser?.showChat()
+                }
+            }.keyboardShortcut("[", modifiers: .command)
+                .disabled(book.suspended || workspace.browser?
+                    .searching == true || (inChat && !book.selection.isSession))
         }
     }
 

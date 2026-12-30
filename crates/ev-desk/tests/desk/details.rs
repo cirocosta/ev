@@ -1758,13 +1758,16 @@ fn relabel(
 ) -> ev_protocol::session_labels::SetLabels {
     let open = node_from(rig, caption, 272.0).expect("the labels");
     click_at(rig, open);
-    assert!(labelled(rig, "Labels separated by commas"), "the editor");
+    assert!(labelled(rig, "Labels (key=value, ...)"), "the editor");
     rig.cmd('a', ev_host::code::A);
     rig.type_text(text);
     rig.enter(false);
     rig.settle("the labels reached the source", |_| !bus.sent().is_empty());
     match bus.sent().pop() {
-        Some(Command::SetLabels(edit)) => edit,
+        Some(Command::SetLabels(edit)) => {
+            assert!(ev_protocol::peer::valid_session(&edit.request_id));
+            edit
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -1774,64 +1777,107 @@ fn a_session_without_an_incarnation_can_be_labelled() {
     let journal = session_with_title().replace(r#""incarnation":"fixture-life","#, "");
     assert!(!journal.contains("incarnation"));
     let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
-    let edit = relabel(&mut rig, &bus, "Add labels", "release");
+    let edit = relabel(&mut rig, &bus, "Add labels", "phase=release");
     assert_eq!(edit.expected_incarnation, "");
-    assert_eq!(edit.labels[0].name, "release");
+    assert_eq!(edit.labels[0].to_string(), "phase=release");
 }
 
 #[test]
-fn a_closed_session_can_be_labelled() {
-    let journal = format!(
-        "{}\n{}",
-        session_with_title(),
-        r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"close"}"#
+fn duplicate_label_keys_keep_the_editor_open_until_corrected() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+    press(&mut rig, "Add labels");
+    rig.type_text("team=core, team=ops");
+    rig.enter(false);
+    assert!(labelled(&rig, "Use each label key only once."));
+    assert!(
+        bus.sent().is_empty(),
+        "duplicate keys must keep the draft local"
     );
-    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
-    let edit = relabel(&mut rig, &bus, "Add labels", "release");
-    assert_eq!(edit.expected_incarnation, "fixture-life");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("team=ops");
+    rig.enter(false);
+    rig.settle("the corrected edit reaches the source", |_| {
+        !bus.sent().is_empty()
+    });
+    assert!(matches!(bus.sent().as_slice(), [Command::SetLabels(edit)]
+        if edit.labels.len() == 1 && edit.labels[0].to_string() == "team=ops"));
 }
 
 #[test]
-fn a_migrated_label_shows_and_saves_the_project_name() {
-    use std::sync::Arc;
-
-    let project = "a".repeat(32);
+fn session_labels_are_read_only_after_close() {
     let journal = session_with_title().replace(
         r#""incarnation":"fixture-life","#,
-        &format!(r#""incarnation":"fixture-life","project_id":"{project}","#),
+        r#""incarnation":"fixture-life","labels":[{"key":"team","value":"Research"}],"#,
     );
-    // the journal knows the id alone: the server's listing has the name
-    let mut listed = common::listed::summary("fixture", None, 0);
-    listed.extra = Some(Arc::new(ev_live::Extra {
-        organization_labels: Some(Arc::from([ev_protocol::session_labels::Label {
-            id: format!("project:{project}"),
-            name: "Research".into(),
-        }])),
-        ..ev_live::Extra::default()
-    }));
-    let key = listed.key.clone();
-    let source = common::listed::Listed::new(vec![listed], &journal);
-    let bus = source.bus();
-    let mut setup = ev_desk::app::Setup::new(Arc::new(source));
-    setup.open = vec![key];
-    let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
-    firehose.pause_live();
-    let (mut rig, bus) = details_bus((Rig::with_setup(setup, firehose), bus));
-    rig.settle("the listed name and the journal", |desk| {
-        !desk.sidebar().snapshot().label_choices.is_empty()
-            && desk
-                .feed()
-                .is_some_and(|f| matches!(f.snapshot().status, ev_live::Status::Live))
+    let journal = format!(
+        "{}\n{}",
+        journal, r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"close"}"#
+    );
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    press(&mut rig, "team=Research");
+    assert!(!labelled(&rig, "Labels (key=value, ...)"));
+    assert!(bus.sent().is_empty(), "closed sessions are read-only");
+}
+
+#[test]
+fn closing_during_a_label_edit_keeps_the_draft_without_sending_it() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+    press(&mut rig, "Add labels");
+    rig.type_text("team=ops");
+    bus.append(r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"close"}"#);
+    rig.settle("the journal closed", |desk| {
+        desk.feed().is_some_and(|feed| feed.snapshot().closed)
     });
     rig.nudge();
-    assert!(labelled(&rig, "Research"));
-    assert!(!labelled(&rig, &project), "the id is not shown");
-    let edit = relabel(&mut rig, &bus, "Research", "Research, backend");
-    let mut names: Vec<_> = edit.labels.iter().map(|l| l.name.as_str()).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["Research", "backend"]);
-    let migrated = format!("project:{project}");
-    assert!(edit.labels.iter().any(|l| l.id == migrated));
+    assert!(labelled(&rig, "Labels are read-only."));
+    rig.enter(false);
+    assert!(labelled(&rig, "Labels are read-only."));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("team=ops")
+    );
+    assert!(bus.sent().is_empty(), "closing must not submit the draft");
+}
+
+#[test]
+fn assistant_chapters_do_not_offer_session_label_edits() {
+    let journal = session_with_title().replace(
+        r#""incarnation":"fixture-life","#,
+        r#""incarnation":"fixture-life","assistant":{"chapter":1},"#,
+    );
+    let mut rig = details(Rig::with_journal(&journal));
+    assert!(
+        rig.desk()
+            .feed()
+            .unwrap()
+            .snapshot()
+            .facts
+            .assistant
+            .is_some()
+    );
+    assert!(!labelled(&rig, "Add labels"));
+}
+
+#[test]
+fn label_edits_replace_the_displayed_pairs_and_preserve_the_guard() {
+    let journal = session_with_title().replace(
+        r#""incarnation":"fixture-life","#,
+        r#""incarnation":"fixture-life","labels":[{"key":"team","value":"Research"}],"#,
+    );
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    let edit = relabel(&mut rig, &bus, "team=Research", "team=Core, area=backend");
+    assert_eq!(edit.expected_incarnation, "fixture-life");
+    assert_eq!(edit.expected_revision, 0);
+    assert_eq!(
+        edit.labels
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["area=backend", "team=Core"]
+    );
 }
 
 #[test]
@@ -1937,7 +1983,7 @@ fn quit_details_hidden_labels() {
     hidden_details_quit(
         &session_with_title(),
         "Add labels",
-        "Labels separated by commas",
+        "Labels (key=value, ...)",
         false,
         false,
     );

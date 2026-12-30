@@ -27,8 +27,8 @@ async fn create_replace_filter_and_replay_without_loading() {
     let id = "1".repeat(32);
     let path = format!("/v1/sessions/{id}");
     let labels_path = format!("{path}/labels");
-    let release = json!({"id":"a".repeat(32),"name":"release"});
-    let backend = json!({"id":"b".repeat(32),"name":"backend"});
+    let release = json!({"key":"stage","value":"release"});
+    let backend = json!({"key":"team","value":"backend"});
     let mut create = json!({"id":id,"general":true,"labels":[backend,release]});
     let row = write(&app, "POST", "/v1/sessions", &create, StatusCode::OK).await;
     assert_eq!(row["labels"], json!([release, backend]));
@@ -55,12 +55,15 @@ async fn create_replace_filter_and_replay_without_loading() {
     for field in ["provider", "model", "effort", "permissions", "controller"] {
         assert_eq!(changed[field], row[field], "{field}");
     }
-    for (label, len) in [(&release, 1), (&backend, 0)] {
-        let page = get(
-            &app,
-            &format!("/v1/session-page?label={}", label["id"].as_str().unwrap()),
-        )
-        .await;
+    for (label, len) in [
+        ("stage=release", 1),
+        ("team=backend", 0),
+        ("stage=Release", 0),
+        ("Stage=release", 0),
+        ("team=release", 0),
+        ("unlabeled", 0),
+    ] {
+        let page = get(&app, &format!("/v1/session-page?label={label}")).await;
         assert_eq!(page["sessions"].as_array().unwrap().len(), len);
     }
 
@@ -86,85 +89,162 @@ async fn create_replace_filter_and_replay_without_loading() {
     app.sessions.shutdown().unwrap();
 }
 
-/// What a server from before labels left: the catalog of work projects,
-/// by id and name.
-fn catalog(app: &App, projects: &[(&str, &str)]) {
-    let directory = app.config.state_dir.join("project-catalog");
-    ev_store::fs::private_dir(&directory).unwrap();
-    let projects: serde_json::Map<_, _> = projects
-        .iter()
-        .map(|(id, name)| ((*id).to_owned(), json!({"id":id,"name":name})))
-        .collect();
-    let bytes = json!({ "projects": projects }).to_string();
-    ev_store::fs::replace(&directory.join("catalog.json"), bytes.as_bytes()).unwrap();
-}
-
-/// A session such a server created in a directory, in `project`.
-fn recorded_in_project(app: &App, id: &str, project: &str) {
-    let description = json!({"id":id,"cwd":app.config.cwd,"project_id":project,
-        "settings":{"provider":"codex","model":"m"}});
-    app.sessions.create_raw(description, Vec::new()).unwrap();
+#[tokio::test]
+async fn invalid_labels_are_rejected_before_creation_or_edit() {
+    let (_root, app) = fixture(true);
+    let id = "1".repeat(32);
+    let path = format!("/v1/sessions/{id}/labels");
+    let row = write(
+        &app,
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"general":true}),
+        StatusCode::OK,
+    )
+    .await;
+    for labels in [
+        json!([{"id":"a".repeat(32),"name":"release"}]),
+        json!([{"key":"project","value":"old"},{"key":"project","value":"new"}]),
+        json!([{"key":"stage","value":"two,values"}]),
+        json!([{"key":"bad key","value":"good"}]),
+        json!([{"key":"stage","value":" trailing "}]),
+        json!([{"key":"stage","value":"ok","extra":true}]),
+    ] {
+        let create = json!({"id":"2".repeat(32),"general":true,"labels":labels});
+        write(
+            &app,
+            "POST",
+            "/v1/sessions",
+            &create,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        write(
+            &app,
+            "PUT",
+            &path,
+            &edit('a', &row, &labels),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    assert_eq!(app.sessions.list().unwrap().len(), 1);
+    assert_eq!(journal_events(&app, &id).len(), 1);
+    for filter in [
+        "",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "a=",
+        "empty",
+        "a=x,y",
+        "k=%20v",
+    ] {
+        let response = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/session-page?label={filter}"),
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{filter}");
+    }
+    app.sessions.shutdown().unwrap();
 }
 
 #[tokio::test]
-async fn legacy_moves_and_missing_catalog_survive_archive_and_replay() {
+async fn filtered_cursors_bind_the_entire_pair_and_fit_the_json_envelope() {
     let (_root, app) = fixture(true);
-    let (first, moved) = ("a".repeat(32), "b".repeat(32));
-    catalog(&app, &[(&first, "Same name"), (&moved, "Same name")]);
-    let cwd = app.config.cwd.clone();
-    // one for each choice about the workspace at archive.
-    for (digit, keep) in [("1", true), ("2", false)] {
-        let id = digit.repeat(32);
-        let path = format!("/v1/sessions/{id}");
-        catalog(&app, &[(&first, "Same name"), (&moved, "Same name")]);
-        recorded_in_project(&app, &id, &first);
-        let old = get(&app, &path).await;
-        assert_eq!(old["labels"][0]["name"], "Same name");
-        assert_eq!(app.sessions.unload_idle(Duration::ZERO), [id.as_str()]);
-        let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
-        let change = json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"project.association",
-            "project_association":{"request_id":"c".repeat(32),"expected_revision":0,
-                "project_id":moved}});
-        let mut recorded = std::fs::read_to_string(&journal).unwrap();
-        recorded = format!("{recorded}{change}\n");
-        std::fs::write(&journal, &recorded).unwrap();
-
-        let row = get(&app, &path).await;
-        assert_eq!(
-            row["labels"],
-            json!([{"id":format!("project:{moved}"),"name":"Same name"}])
-        );
-        assert_ne!(old["labels"][0]["id"], row["labels"][0]["id"]);
-        let labels_path = format!("{path}/labels");
-        let stale = edit('d', &old, &json!([]));
-        write(&app, "PUT", &labels_path, &stale, StatusCode::CONFLICT).await;
-        catalog(&app, &[(&first, "Same name")]);
-        app.sessions.archive(&id, "test", keep).unwrap();
-        app.sessions.unload_idle(Duration::ZERO);
-        let archived = get(&app, &path).await;
-        assert_eq!(archived["labels"][0]["name"], moved);
-        assert_eq!(archived["status"], "closed");
-        let clear = edit('d', &archived, &json!([]));
-        for _ in 0..2 {
-            write(&app, "PUT", &labels_path, &clear, StatusCode::OK).await;
-            let row = get(&app, &path).await;
-            assert_eq!(row["labels"], json!([]));
-            assert_eq!(row["cwd"], json!(cwd));
-        }
-        let now = std::fs::read_to_string(&journal).unwrap();
-        assert!(now.starts_with(&recorded), "a journal is never rewritten");
-        assert_eq!(
-            journal_events(&app, &id)
-                .iter()
-                .filter(|e| e["type"] == "labels.set")
-                .count(),
-            1
-        );
-        let deleted = request(app.clone(), "DELETE", &path, "").await;
-        assert_eq!(deleted.status(), StatusCode::OK);
-        assert!(!journal.exists());
+    let key = "k".repeat(128);
+    let prefix = r#"révision="a\b" / #?+&% "#;
+    let value = format!("{prefix}{}", "v".repeat(256 - prefix.len()));
+    let labels = json!([{"key":key,"value":value}]);
+    for n in 1..=2 {
+        let create = json!({"id":n.to_string().repeat(32),"general":true,"labels":labels});
+        write(&app, "POST", "/v1/sessions", &create, StatusCode::OK).await;
     }
-    assert!(cwd.is_dir());
+    let path = |value: &str| {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("label", &format!("{key}={value}"))
+            .finish();
+        format!("/v1/session-page?limit=1&{query}")
+    };
+    let first = get(&app, &path(&value)).await;
+    let cursor = first["next_cursor"].as_str().unwrap();
+    assert!(cursor.len() < 100);
+    assert!(cursor.bytes().all(|b| b.is_ascii_hexdigit() || b == b'.'));
+    let second = get(&app, &format!("{}&cursor={cursor}", path(&value))).await;
+    for page in [&first, &second] {
+        assert_eq!(page["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(page["sessions"][0]["labels"], labels);
+    }
+    assert_ne!(first["sessions"][0]["id"], second["sessions"][0]["id"]);
+    assert!(second.get("next_cursor").is_none());
+    let mut changed = value;
+    changed.pop();
+    changed.push('x');
+    for base in [
+        path(&changed),
+        "/v1/session-page?limit=1&label=unlabeled".into(),
+        "/v1/session-page?limit=1".into(),
+    ] {
+        let wrong = request(app.clone(), "GET", &format!("{base}&cursor={cursor}"), "").await;
+        assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn archive_rejects_new_edits_but_preserves_committed_receipts() {
+    let (_root, app) = fixture(true);
+    let id = "1".repeat(32);
+    let path = format!("/v1/sessions/{id}");
+    let labels_path = format!("{path}/labels");
+    let create = json!({"id":id,"cwd":app.config.cwd});
+    let row = write(&app, "POST", "/v1/sessions", &create, StatusCode::OK).await;
+    let labels = json!([{"key":"project","value":"release"}]);
+    let original = edit('a', &row, &labels);
+    let receipt = write(&app, "PUT", &labels_path, &original, StatusCode::OK).await;
+    app.sessions.archive(&id, "test", true).unwrap();
+    for unload in [false, true] {
+        if unload {
+            app.sessions.unload_idle(Duration::ZERO);
+        }
+        let archived = get(&app, &path).await;
+        assert_eq!(archived["status"], "closed");
+        assert_eq!(archived["labels"], labels);
+        assert_eq!(archived["cwd"], row["cwd"]);
+        let clear = edit('b', &archived, &json!([]));
+        write(&app, "PUT", &labels_path, &clear, StatusCode::GONE).await;
+        assert_eq!(
+            write(&app, "PUT", &labels_path, &original, StatusCode::OK).await,
+            receipt
+        );
+    }
+    assert_eq!(
+        journal_events(&app, &id)
+            .iter()
+            .filter(|e| e["type"] == "labels.set")
+            .count(),
+        1
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_chapter_cannot_acquire_session_labels() {
+    let (_root, app) = fixture(true);
+    let row = write(&app, "PUT", "/v1/assistant", &json!({}), StatusCode::OK).await;
+    let id = row["id"].as_str().unwrap();
+    let path = format!("/v1/sessions/{id}/labels");
+    let before = journal_events(&app, id);
+    let change = edit('b', &row, &json!([{"key":"project","value":"release"}]));
+    let error = write(&app, "PUT", &path, &change, StatusCode::CONFLICT).await;
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("assistant profile")
+    );
+    assert_eq!(journal_events(&app, id), before);
     app.sessions.shutdown().unwrap();
 }
 
@@ -175,7 +255,7 @@ async fn volume_retry_uses_original_labels_and_preserves_workspace() {
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("file"), "source").unwrap();
     let id = "1".repeat(32);
-    let label = json!({"id":"a".repeat(32),"name":"release"});
+    let label = json!({"key":"stage","value":"release"});
     let mut create =
         json!({"id":id,"labels":[label],"inputs":[{"name":"notes","directory":source}]});
     let terminal = async |create: &Value| {
@@ -227,7 +307,7 @@ async fn children_and_forks_keep_their_snapshot_and_explicit_overrides() {
     let seq = super::fork_source(&app, root.path(), &parent).await;
     let path = format!("/v1/sessions/{parent}");
     let row = get(&app, &path).await;
-    let snapshot = json!([{"id":"a".repeat(32),"name":"snapshot"}]);
+    let snapshot = json!([{"key":"stage","value":"snapshot"}]);
     let labels_path = format!("{path}/labels");
     write(
         &app,
@@ -270,7 +350,7 @@ async fn children_and_forks_keep_their_snapshot_and_explicit_overrides() {
 }
 
 #[tokio::test]
-async fn legacy_child_fork_uses_its_own_project_even_without_ancestor() {
+async fn a_project_on_an_old_child_does_not_become_a_label_on_its_fork() {
     let (root, app) = fixture(true);
     let source = "1".repeat(32);
     let project = "a".repeat(32);
@@ -315,12 +395,12 @@ async fn legacy_child_fork_uses_its_own_project_even_without_ancestor() {
     )
     .await;
     assert_eq!(fork["labels"], child.info()["labels"]);
-    assert_eq!(fork["labels"][0]["id"], format!("project:{project}"));
+    assert_eq!(fork["labels"], json!([]));
     app.sessions.shutdown().unwrap();
 }
 
 #[tokio::test]
-async fn private_socket_restart_does_not_restore_removed_legacy_label() {
+async fn private_socket_restart_replays_the_original_receipt() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let mut config = crate::Config::new(
         root.path().join("state"),
@@ -332,20 +412,7 @@ async fn private_socket_restart_does_not_restore_removed_legacy_label() {
     config.mdns = Some(false);
     let socket = config.state_dir.join("ev.sock");
     let id = "a".repeat(32);
-    let project = "b".repeat(32);
     let path = format!("/v1/sessions/{id}");
-    let (shutdown, _) = tokio::sync::watch::channel(false);
-    let app = crate::make_app(
-        config.clone(),
-        "secret".into(),
-        shutdown,
-        crate::identity::synthetic(),
-    )
-    .unwrap();
-    catalog(&app, &[(&project, "release")]);
-    recorded_in_project(&app, &id, &project);
-    app.sessions.shutdown().unwrap();
-    drop(app);
     let mut retry = None;
     for _ in 0..2 {
         let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -361,8 +428,10 @@ async fn private_socket_restart_does_not_restore_removed_legacy_label() {
         .await
         .unwrap();
         if retry.is_none() {
-            let row = socket_json(&socket, "GET", &path, &Value::Null).await;
-            assert_eq!(row["labels"][0]["name"], "release");
+            let labels = json!([{"key":"team","value":"release"}]);
+            let create = json!({"id":id,"general":true,"labels":labels});
+            let row = socket_json(&socket, "POST", "/v1/sessions", &create).await;
+            assert_eq!(row["labels"], labels);
             retry = Some(edit('c', &row, &json!([])));
         } else {
             let row = socket_json(&socket, "GET", &path, &Value::Null).await;
@@ -413,56 +482,6 @@ async fn socket_json(socket: &std::path::Path, method: &str, path: &str, body: &
 }
 
 #[tokio::test]
-async fn a_migrated_label_is_committed_under_its_project_name() {
-    let (_root, app) = fixture(true);
-    let project = "a".repeat(32);
-    catalog(&app, &[(&project, "release")]);
-    let cwd = app.config.cwd.clone();
-    let parent = "1".repeat(32);
-    let dormant = "2".repeat(32);
-    let child = "3".repeat(32);
-    for id in [&parent, &dormant] {
-        recorded_in_project(&app, id, &project);
-    }
-    let committed = json!([{"id":format!("project:{project}"),"name":"release"}]);
-    let create = json!({"id":child,"cwd":cwd,"parent":{"session":parent,"call":"child"}});
-    write(&app, "POST", "/v1/sessions", &create, StatusCode::OK).await;
-    assert_eq!(
-        journal_events(&app, &child)[0]["session"]["labels"],
-        committed
-    );
-
-    // what a client that folds the journal alone sends back.
-    let raw = json!([{"id":format!("project:{project}"),"name":project}]);
-    let mut edits = Vec::new();
-    for id in [&parent, &dormant] {
-        let row = get(&app, &format!("/v1/sessions/{id}")).await;
-        if *id == dormant {
-            app.sessions.unload_idle(Duration::ZERO);
-        }
-        let path = format!("/v1/sessions/{id}/labels");
-        let edit = edit('c', &row, &raw.clone());
-        let receipt = write(&app, "PUT", &path, &edit, StatusCode::OK).await;
-        assert_eq!(receipt["labels"], committed);
-        edits.push((id, path, edit));
-    }
-    // a retry is the same request whatever the catalog says by then.
-    catalog(&app, &[(&project, "shipped")]);
-    for (id, path, edit) in edits {
-        let retry = write(&app, "PUT", &path, &edit, StatusCode::OK).await;
-        assert_eq!(retry["labels"], committed);
-        let events = journal_events(&app, id);
-        let set = events
-            .iter()
-            .filter(|e| e["type"] == "labels.set")
-            .collect::<Vec<_>>();
-        assert_eq!(set.len(), 1);
-        assert_eq!(set[0]["labels_set"]["labels"], committed);
-    }
-    app.sessions.shutdown().unwrap();
-}
-
-#[tokio::test]
 async fn a_session_without_an_incarnation_can_be_labelled() {
     let (_root, app) = fixture(true);
     let id = "1".repeat(32);
@@ -482,7 +501,7 @@ async fn a_session_without_an_incarnation_can_be_labelled() {
     let lines = events.iter().map(|event| format!("{event}\n"));
     std::fs::write(&journal, lines.collect::<String>()).unwrap();
 
-    let release = json!([{"id":"a".repeat(32),"name":"release"}]);
+    let release = json!([{"key":"stage","value":"release"}]);
     let path = format!("/v1/sessions/{id}");
     let labels_path = format!("{path}/labels");
     let mut edit = json!({"request_id":"c".repeat(32),"expected_incarnation":"d".repeat(32),

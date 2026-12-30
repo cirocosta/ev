@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use super::*;
+use ev_protocol::session_labels::Label;
 
 fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i64) -> Summary {
     Summary {
@@ -88,10 +89,7 @@ fn pending_filter_hiding_matches_published_hiding() {
     let mut directory = Directory::new();
     let mut parent = summary("parent", None, Running, 10);
     parent.extra = Some(Arc::new(Extra {
-        organization_labels: Some(Arc::from([ev_protocol::session_labels::Label {
-            id: "tag".into(),
-            name: "Tag".into(),
-        }])),
+        organization_labels: Some(Arc::from([Label::parse("tag=Tag").unwrap()])),
         ..Extra::default()
     }));
     directory.relist(
@@ -110,7 +108,7 @@ fn pending_filter_hiding_matches_published_hiding() {
                 for label in [
                     LabelFilter::Any,
                     LabelFilter::Unlabeled,
-                    LabelFilter::Id("tag".into()),
+                    LabelFilter::Pair(Label::parse("tag=Tag").unwrap()),
                 ] {
                     let filter = Filter {
                         query: query.into(),
@@ -160,15 +158,13 @@ fn pending_search_checks_the_right_tree_after_depth_saturates() {
 
 #[test]
 fn label_choices_follow_unfiltered_sessions() {
-    use ev_protocol::session_labels::Label;
-
-    let label = |id: &str, name: &str| Label {
-        id: id.into(),
-        name: name.into(),
+    let label = |key: &str, value: &str| Label {
+        key: key.into(),
+        value: value.into(),
     };
     let mut a = summary("a", None, Idle, 1);
     a.extra = Some(Arc::new(Extra {
-        organization_labels: Some(Arc::from([label("b", "Beta"), label("a", "Alpha")])),
+        organization_labels: Some(Arc::from([label("a", "Alpha"), label("b", "Beta")])),
         ..Extra::default()
     }));
     let mut b = summary("b", None, SessionStatus::Closed, 2);
@@ -209,50 +205,42 @@ fn label_choices_follow_unfiltered_sessions() {
 }
 
 #[test]
-fn a_label_choice_takes_a_name_over_a_project_id() {
-    use ev_protocol::session_labels::Label;
-
-    let project = "0".repeat(32);
-    let listed = |id: &str, name: &str| {
+fn label_choices_keep_distinct_values_for_the_same_key() {
+    let listed = |id: &str, pair: &str| {
         let mut session = summary(id, None, Idle, 1);
         session.extra = Some(Arc::new(Extra {
-            organization_labels: Some(Arc::from([Label {
-                id: format!("project:{project}"),
-                name: name.into(),
-            }])),
+            organization_labels: Some(Arc::from([Label::parse(pair).unwrap()])),
             ..Extra::default()
         }));
         session
     };
     let mut directory = Directory::new();
-    directory.relist(&m(), &[listed("a", &project), listed("b", "Research")]);
-    let named = directory.snapshot();
-    assert_eq!(&*named.label_choices[0].name, "Research");
-    // A name that sorts before the project ID also wins.
-    directory.relist(&m(), &[listed("a", &project), listed("b", "0")]);
-    assert_eq!(&*directory.snapshot().label_choices[0].name, "0");
-    directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "b"))]);
-    assert_eq!(&*directory.snapshot().label_choices[0].name, &project);
     directory.relist(
         &m(),
         &[
-            listed("a", &project),
-            listed("c", "Zebra"),
-            listed("d", "Alpha"),
+            listed("a", "team=core"),
+            listed("b", "team=Core"),
+            listed("c", "team=core"),
+            listed("d", "area=core"),
         ],
     );
-    assert_eq!(&*directory.snapshot().label_choices[0].name, "Alpha");
-    assert_eq!(&*named.label_choices[0].name, "Research");
+    let all = directory.snapshot();
+    let expected = ["area=core", "team=Core", "team=core"].map(|pair| Label::parse(pair).unwrap());
+    assert_eq!(&*all.label_choices, &expected);
+    directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "b"))]);
+    assert_eq!(
+        &*directory.snapshot().label_choices,
+        &[
+            Label::parse("area=core").unwrap(),
+            Label::parse("team=core").unwrap()
+        ]
+    );
+    assert_eq!(&*all.label_choices, &expected);
 }
 
 #[test]
 fn label_choices_share_across_activity_and_unlabeled_membership_changes() {
-    use ev_protocol::session_labels::Label;
-
-    let label = Label {
-        id: "a".repeat(32),
-        name: "Alpha".into(),
-    };
+    let label = Label::parse("team=Alpha").unwrap();
     let mut labeled = summary("a", None, Idle, 1);
     let extra = || {
         Arc::new(Extra {
@@ -305,7 +293,7 @@ fn label_choices_share_across_activity_and_unlabeled_membership_changes() {
 
     // An actual rename invalidates the choices; the previous snapshot is immutable.
     let renamed = Label {
-        name: "Renamed".into(),
+        value: "Renamed".into(),
         ..label.clone()
     };
     labeled.extra = Some(Arc::new(Extra {
@@ -402,16 +390,14 @@ fn apply_matches_a_fresh_build_under_random_changes() {
                 i64::try_from(next(40)).expect("small"),
             );
             if step % 3 != 0 {
-                use ev_protocol::session_labels::Label;
-
                 let mut labels = vec![Label {
-                    id: format!("{:032x}", step % 11),
-                    name: format!("Label {}", step % 7),
+                    key: format!("area{}", step % 11),
+                    value: format!("Label {}", step % 7),
                 }];
                 if step % 2 == 0 {
                     labels.push(Label {
-                        id: "project:p".into(),
-                        name: if step % 4 == 0 { "p" } else { "Team" }.into(),
+                        key: "team".into(),
+                        value: if step % 4 == 0 { "Core" } else { "Product" }.into(),
                     });
                 }
                 s.extra = Some(Arc::new(Extra {
@@ -439,10 +425,8 @@ fn apply_matches_a_fresh_build_under_random_changes() {
                 .flatten()
                 .cloned()
                 .collect();
-            expected.sort_unstable_by_key(|l| {
-                (l.id.clone(), l.unnamed_project().is_some(), l.name.clone())
-            });
-            expected.dedup_by(|a, b| a.id == b.id);
+            expected.sort_unstable();
+            expected.dedup();
             for snap in [directory.snapshot(), fresh.snapshot()] {
                 assert_eq!(&*snap.label_choices, expected, "step {step}");
             }

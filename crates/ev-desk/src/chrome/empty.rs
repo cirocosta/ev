@@ -167,7 +167,7 @@ pub(crate) struct HomeOut {
 
 /// The placeholder of Home's box.
 pub const PLACEHOLDER: &str = "Describe a task or ask a question";
-pub const LABELS_PLACEHOLDER: &str = "Labels (comma separated)";
+pub const LABELS_PLACEHOLDER: &str = "Labels (key=value, ...)";
 
 /// The message field is the last row of Home. The session context, controls
 /// and feedback share the space above it, scrolling if they exceed its height.

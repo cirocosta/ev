@@ -1,52 +1,82 @@
-import CryptoKit
 import Foundation
 
-/// A name that groups sessions. A label is told by its id: two labels can
-/// share a name, and a project made before labels keeps its own id.
-public struct SessionLabel: Codable, Hashable, Sendable, Identifiable {
-    public var id: String
-    public var name: String
+/// A session has at most one value for a key. The same pair can be
+/// selected across machines, independently of any project or directory.
+public struct SessionLabel: Codable, Hashable, Comparable, Sendable, CustomStringConvertible {
+    public let key: String
+    public let value: String
 
-    /// The bytes the server takes in a name, and the labels in a session.
-    public static let nameLimit = 256
+    public static let keyLimit = 128
+    public static let valueLimit = 256
     public static let sessionLimit = 32
 
-    public init(id: String, name: String) {
-        self.id = id
-        self.name = name
+    public init(key: String, value: String) {
+        self.key = key
+        self.value = value
     }
 
-    /// A new label. Its id is made from its name as Desk makes it, so the
-    /// same name given in two places is one label.
-    public init(named name: String) {
-        let digest = SHA256.hash(data: Data("ev session label name\0\(name)".utf8))
-        self.init(id: digest.prefix(16).map { String(format: "%02x", $0) }.joined(), name: name)
+    public var description: String {
+        "\(key)=\(value)"
     }
 
-    /// What keeps `name`, trimmed, from being a new label's; nil for one
-    /// that can be. Desk edits labels as a list with commas, so a name
-    /// with one could not be edited there.
-    public static func problem(with name: String) -> String? {
-        if name.utf8.count > nameLimit {
-            return "The name is too long."
+    /// Swift String equality normalizes Unicode. The server compares the
+    /// original UTF-8 bytes, including those of canonically equivalent values.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key.utf8.elementsEqual(rhs.key.utf8) && lhs.value.utf8.elementsEqual(rhs.value.utf8)
+    }
+
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.key.utf8.elementsEqual(rhs.key.utf8) {
+            return lhs.value.utf8.lexicographicallyPrecedes(rhs.value.utf8)
         }
-        if name.contains(",") || name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
-            return "A label name cannot have a comma or a line break."
+        return lhs.key.utf8.lexicographicallyPrecedes(rhs.key.utf8)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        for byte in value.utf8 {
+            hasher.combine(byte)
+        }
+    }
+
+    public static func problem(key: String, value: String) -> String? {
+        guard let first = key.first, first.isASCII, first.isLetter || first.isNumber else {
+            return "Start the key with an ASCII letter or digit."
+        }
+        guard key.utf8.count <= keyLimit else {
+            return "A key can have at most \(keyLimit) characters."
+        }
+        guard key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-/".contains($0)) }) else {
+            return "Use ASCII letters, digits, dots, underscores, hyphens or slashes in the key."
+        }
+        guard !value.isEmpty else { return "Enter a value." }
+        guard value.utf8.count <= valueLimit else {
+            return "A value can have at most \(valueLimit) UTF-8 bytes."
+        }
+        let scalars = value.unicodeScalars
+        if scalars.first?.properties.isWhitespace == true || scalars.last?.properties.isWhitespace == true {
+            return "Remove spaces at the start or end of the value."
+        }
+        if scalars.contains(where: { $0 == "," || $0.properties.generalCategory == .control }) {
+            return "A value cannot contain a comma or a control character."
         }
         return nil
     }
 }
 
-public extension Sequence<SessionLabel> {
-    /// Each label once, by name as a person reads names.
-    var byName: [SessionLabel] {
-        let one = Dictionary(map { ($0.id, $0) }, uniquingKeysWith: { $0.name <= $1.name ? $0 : $1 })
-        return one.values.sorted { a, b in
-            switch a.name.localizedStandardCompare(b.name) {
-            case .orderedAscending: true
-            case .orderedDescending: false
-            case .orderedSame: a.id < b.id
+public extension [SessionLabel] {
+    /// Tapping a different value for a selected key replaces it, even
+    /// when every slot is in use. Tapping the selected value clears it.
+    mutating func toggleLabel(_ label: SessionLabel) {
+        if let index = firstIndex(where: { $0.key == label.key }) {
+            if self[index] == label {
+                remove(at: index)
+            } else {
+                self[index] = label
             }
+        } else if count < SessionLabel.sessionLimit {
+            append(label)
+            sort()
         }
     }
 }
@@ -58,6 +88,13 @@ public struct LabelEdit: Encodable, Equatable, Sendable {
     public let incarnation: String
     public let revision: UInt64
     public let labels: [SessionLabel]
+
+    public init(id: String, incarnation: String, revision: UInt64, labels: [SessionLabel]) {
+        self.id = id
+        self.incarnation = incarnation
+        self.revision = revision
+        self.labels = labels.sorted()
+    }
 
     enum CodingKeys: String, CodingKey {
         case id = "request_id"
@@ -84,34 +121,25 @@ public struct LabelForm: Equatable, Sendable {
     public private(set) var unconfirmed: LabelEdit?
 
     public init(info: SessionInfo?) {
-        saved = info?.labels ?? []
+        saved = info?.labels.sorted() ?? []
         chosen = saved
         incarnation = info?.incarnation ?? ""
         revision = info?.labelRevision ?? 0
-    }
-
-    public func has(_ label: SessionLabel) -> Bool {
-        chosen.contains { $0.id == label.id }
     }
 
     public var isFull: Bool {
         chosen.count >= SessionLabel.sessionLimit
     }
 
-    /// Adds the label, or takes it off.
     public mutating func toggle(_ label: SessionLabel) {
-        if has(label) {
-            chosen.removeAll { $0.id == label.id }
-        } else if !isFull {
-            chosen = (chosen + [label]).byName
-        }
+        chosen.toggleLabel(label)
     }
 
     /// Another set of labels than the session has, or a save that could
     /// not be confirmed, which can go again as it is.
     public var canSave: Bool {
         guard chosen.count <= SessionLabel.sessionLimit else { return false }
-        return unconfirmed?.labels == chosen || Set(chosen.map(\.id)) != Set(saved.map(\.id))
+        return unconfirmed?.labels == chosen || chosen != saved
     }
 
     /// The request that saves what is chosen.
@@ -133,16 +161,26 @@ public struct LabelForm: Equatable, Sendable {
         return refusal?.status == 409
     }
 
-    /// The session as it is after a conflict. When its labels changed
-    /// since, what the person added and removed is kept over what it has
-    /// now, to look at and save against that. False when nothing changed:
-    /// the conflict was about something else.
+    /// Reapply only edits whose original value is still current. A key
+    /// changed elsewhere needs an explicit choice, and a new incarnation
+    /// never inherits a pending edit.
     public mutating func moved(to info: SessionInfo) -> Bool {
         guard info.labelRevision != revision || info.incarnation != incarnation else { return false }
-        let added = chosen.filter { label in !saved.contains { $0.id == label.id } }
-        let removed = Set(saved.map(\.id)).subtracting(chosen.map(\.id))
-        self = LabelForm(info: info)
-        chosen = (saved.filter { !removed.contains($0.id) } + added).byName
+        var next = LabelForm(info: info)
+        if info.incarnation == incarnation {
+            let keys = Set((saved + chosen).map(\.key))
+            for key in keys {
+                let old = saved.first { $0.key == key }
+                let edit = chosen.first { $0.key == key }
+                guard edit != old, next.saved.first(where: { $0.key == key }) == old else { continue }
+                next.chosen.removeAll { $0.key == key }
+                if let edit {
+                    next.chosen.append(edit)
+                }
+            }
+            next.chosen.sort()
+        }
+        self = next
         return true
     }
 }
@@ -162,10 +200,10 @@ public extension EvClient {
             request("/v1/sessions/\(session)/labels", method: "PUT", body: body), as: Receipt.self
         )
         guard receipt.request_id == edit.id, receipt.revision > edit.revision,
-              Set(receipt.labels.map(\.id)) == Set(edit.labels.map(\.id))
+              receipt.labels.sorted() == edit.labels
         else {
             throw EvError(status: 502, code: "invalid_result", message: "The server answered another label edit")
         }
-        return (receipt.labels.byName, receipt.revision)
+        return (edit.labels, receipt.revision)
     }
 }

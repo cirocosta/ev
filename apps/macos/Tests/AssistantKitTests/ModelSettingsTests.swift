@@ -125,10 +125,10 @@ import Testing
         switch (method, path) {
         case ("GET", "/v1/info"):
             return try await ScriptedHTTP(on: s.domain).request(path, method: method, body: body, consume: nil)
-        case ("GET", "/v1/sessions"):
+        case ("GET", "/v1/sessions?top_level=true"):
             return Data(#"[{\#(s.identity),"status":"idle"}]"#.utf8)
         case ("GET", "/v1/assistants"):
-            return Data("[]".utf8)
+            return profileCatalog()
         case ("POST", "/v1/sessions/\(s.id)/commands"):
             posts += 1
             return try reply.get()

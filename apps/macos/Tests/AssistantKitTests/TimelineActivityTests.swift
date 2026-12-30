@@ -17,6 +17,56 @@ import Testing
         ChatRow.Key(message: "call-\(seq)-1", part: 0)
     }
 
+    @Test func `reopening a chat restores the same line inside a disclosure before the first real layout`() throws {
+        let sample = SampleChapter()
+        let data = sample.line([sample.start, group(2, count: 80), sample.live].joined(separator: "\n"))
+        var first = try sample.journal()
+        let view = try #require(try first.receive(lineage: sample.log, bytes: data))
+        let temp = TemporaryOutbox()
+        let book = Notebook(daemon: Daemon(socket: temp.directory.appending(path: "ev.sock").path))
+        let page = try Page(chapter: sample.chapter(), draft: Draft(target: view.target, outbox: temp.store))
+        let places = ReadingPositions()
+        let rect = NSRect(x: 0, y: 0, width: 520, height: 400)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        func reopen() throws -> (MessageScroll, NSTableView) {
+            let scroll = MessageScroll(frame: .zero)
+            scroll.configure()
+            scroll.apply(Timeline(
+                view: view,
+                book: book,
+                page: page,
+                selection: .constant(nil),
+                following: .constant(places[view]?.anchor == nil),
+                readings: places,
+            ))
+            window.contentView = scroll
+            scroll.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return try (scroll, #require(scroll.documentView as? NSTableView))
+        }
+        let (before, table) = try reopen()
+        before.toggle(key(2))
+        table.scrollRowToVisible(45)
+        before.contentView.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: 40).minY + 6))
+        window.displayIfNeeded()
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: before)
+        let delta = before.contentView.bounds.minY - table.rect(ofRow: 40).minY
+        window.contentView = nil
+        try #require(places[view]?.anchor?.line != nil)
+        let (after, restored) = try reopen()
+        #expect(restored.numberOfRows == table.numberOfRows)
+        #expect(abs(after.contentView.bounds.minY - restored.rect(ofRow: 40).minY - delta) <= 0.5)
+        var replaced = try sample.journal()
+        let log = newID()
+        let text = try #require(String(data: data, encoding: .utf8))
+        let replay = Data(text.replacingOccurrences(of: sample.log, with: log).utf8)
+        let other = try #require(try replaced.receive(lineage: log, bytes: replay))
+        #expect(places[other] == nil)
+    }
+}
+
+extension TimelineActivityTests {
     @Test func `opening at the end keeps the disclosure fixed and closing restores following`() throws {
         let reader = try Reader()
         let scroll = reader.scroll

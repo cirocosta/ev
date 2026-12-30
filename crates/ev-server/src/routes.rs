@@ -261,10 +261,12 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions", CLIENT, Empty, Handler::SessionList),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
         route(M::PUT, "/v1/assistant", CLIENT, JSON, Blocking(sessions::assistant)),
+        route(M::PUT, "/v1/assistant/labels", CLIENT, JSON, Blocking(crate::assistants::set_primary_labels)),
         route(M::GET, "/v1/assistants", CLIENT, Empty, Blocking(crate::assistants::catalog)),
         route(M::POST, "/v1/assistants", CLIENT, Read(512 << 10), Blocking(crate::assistants::create)),
         route(M::PUT, "/v1/assistants/{}/open", CLIENT, Empty, Blocking(crate::assistants::open)),
         route(M::PUT, "/v1/assistants/{}/name", CLIENT, JSON, Blocking(crate::assistants::rename)),
+        route(M::PUT, "/v1/assistants/{}/labels", CLIENT, JSON, Blocking(crate::assistants::set_labels)),
         route(M::PUT, "/v1/assistants/{}/instructions", CLIENT, Read(512 << 10), Blocking(crate::assistants::save_instructions)),
         route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
         // every command a client sends a session; each takes any client.

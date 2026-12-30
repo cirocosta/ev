@@ -161,8 +161,11 @@ struct SavedMessages: View {
     }
 
     private func name(_ target: Target) -> String {
-        guard case let .named(id) = target.assistant else { return "ev" }
-        return book.catalog?.named.first { $0.config.id == id }?.config.name ?? "Assistant \(id.prefix(8))"
+        switch target.conversation {
+        case .primary: "ev"
+        case let .named(id): book.catalog?[target.conversation]?.name ?? "Assistant \(id.prefix(8))"
+        case let .session(id, _): book.catalog?[target.conversation]?.name ?? "Session \(id.prefix(8))"
+        }
     }
 }
 

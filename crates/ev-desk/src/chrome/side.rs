@@ -19,7 +19,10 @@
 //! named where "Sessions" stood. Menus are floating layers under their
 //! trigger (232 wide at most).
 
+use std::fmt::Write as _;
+
 use ev_draw::color::Paint;
+use ev_protocol::session_labels::Label;
 use ev_ui::{
     Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui,
 };
@@ -61,6 +64,8 @@ pub struct Filters {
     pub machine: Option<String>,
     /// The selected session label.
     pub label: ev_live::LabelFilter,
+    /// Reuse the caption buffer for the selected pair and every menu item.
+    label_text: String,
     /// The menu open.
     pub menu: Option<Menu>,
     /// Open the search and focus its field in the next frame.
@@ -153,7 +158,7 @@ pub struct Choices<'a> {
     /// `(name, label)` of each machine.
     pub machines: &'a [Choice],
     /// Labels from the unfiltered directory.
-    pub labels: &'a [ev_protocol::session_labels::Label],
+    pub labels: &'a [Label],
 }
 
 /// An assistant's row.
@@ -430,13 +435,9 @@ fn list_line(
             let label = match &filters.label {
                 ev_live::LabelFilter::Any => None,
                 ev_live::LabelFilter::Unlabeled => Some("Unlabeled"),
-                ev_live::LabelFilter::Id(id) => Some(
-                    choices
-                        .labels
-                        .iter()
-                        .find(|label| label.id == **id)
-                        .map_or(id.as_ref(), |label| label.name.as_str()),
-                ),
+                ev_live::LabelFilter::Pair(pair) => {
+                    Some(label_caption(&mut filters.label_text, pair))
+                }
             };
             if let Some(label) = label {
                 ui.label_truncated(Id::new("label"), label, &styles.label);
@@ -570,16 +571,23 @@ fn search(
     });
 }
 
+fn label_caption<'a>(buffer: &'a mut String, label: &Label) -> &'a str {
+    buffer.clear();
+    write!(buffer, "{label}").expect("writing to a string");
+    buffer
+}
+
 /// The filter menu's labels, numbered from `first`; the one chosen.
 fn label_items(
     ui: &mut Ui,
     styles: &Styles,
-    on: &ev_live::LabelFilter,
-    labels: &[ev_protocol::session_labels::Label],
+    filters: &mut Filters,
+    labels: &[Label],
     first: u64,
 ) -> Option<ev_live::LabelFilter> {
     use ev_live::LabelFilter;
 
+    let on = &filters.label;
     let mut chosen = None;
     Popup::MENU.rule(ui, Id::new("label-rule"));
     Popup::MENU.section(ui, styles, Id::new("labels"), "Label");
@@ -591,10 +599,10 @@ fn label_items(
         chosen = Some(LabelFilter::Unlabeled);
     }
     for (at, label) in labels.iter().enumerate() {
-        // the filter's own id type would copy it each frame.
-        let is_on = matches!(on, LabelFilter::Id(id) if **id == *label.id);
-        if item(ui, styles, first + 2 + at as u64, &label.name, is_on) {
-            chosen = Some(LabelFilter::Id(label.id.as_str().into()));
+        let is_on = matches!(on, LabelFilter::Pair(pair) if pair == label);
+        let caption = label_caption(&mut filters.label_text, label);
+        if item(ui, styles, first + 2 + at as u64, caption, is_on) {
+            chosen = Some(LabelFilter::Pair(label.clone()));
         }
     }
     chosen
@@ -654,8 +662,9 @@ fn menu(
                     }
                     // after every machine's place
                     let labels_first = choices.machines.len() as u64 + 1;
-                    let on = &filters.label;
-                    if let Some(label) = label_items(ui, styles, on, choices.labels, labels_first) {
+                    if let Some(label) =
+                        label_items(ui, styles, filters, choices.labels, labels_first)
+                    {
                         chosen = Some(Pick::Label(label));
                     }
                     // the page of the machine the list is filtered to: an
@@ -703,7 +712,7 @@ fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, chosen: bool) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::Filters;
+    use super::{Filters, Label, label_caption};
 
     #[test]
     fn revealing_a_session_uses_the_pending_search_not_the_published_search() {
@@ -751,13 +760,26 @@ mod tests {
     }
 
     #[test]
+    fn label_captions_keep_the_entire_key_and_value() {
+        let mut buffer = String::new();
+        let text = format!("{}={}", "k".repeat(128), "é".repeat(128));
+        let pair = Label::parse(&text).unwrap();
+        assert_eq!(label_caption(&mut buffer, &pair), text);
+        assert_eq!(
+            label_caption(&mut buffer, &Label::parse("k=x").unwrap()),
+            "k=x"
+        );
+    }
+
+    #[test]
     fn the_sent_filter_is_compared_as_the_built_one_is() {
         use ev_live::LabelFilter;
         let labels = [
             LabelFilter::Any,
             LabelFilter::Unlabeled,
-            LabelFilter::Id("a".into()),
-            LabelFilter::Id("b".into()),
+            LabelFilter::Pair(Label::parse("team=a").unwrap()),
+            LabelFilter::Pair(Label::parse("team=b").unwrap()),
+            LabelFilter::Pair(Label::parse("area=b").unwrap()),
         ];
         let mut cases = Vec::new();
         for query in ["", "fix"] {

@@ -419,7 +419,7 @@ fn durable_source_only_restores_typed_input_and_does_not_resurrect_after_start()
     rig.nudge();
     let words = rig.desk().start_message().unwrap().to_owned();
     rig.click_label(LABELS);
-    rig.type_text("release");
+    rig.type_text("phase=release");
     quit_host(rig);
     let (mut rig, ledger) = rig_over(ledger, Some(records.clone()));
     rig.desk().open_home();
@@ -436,7 +436,7 @@ fn durable_source_only_restores_typed_input_and_does_not_resurrect_after_start()
             panic!("expected one create")
         };
         assert_eq!(machine, "beta");
-        assert_eq!(label_names(request.labels.as_ref()), ["release"]);
+        assert_eq!(label_pairs(request.labels.as_ref()), ["phase=release"]);
         let input = &request.inputs[0];
         assert_eq!(
             (
@@ -543,7 +543,7 @@ fn durable_label_only_survives_relaunch() {
     let records = ev_desk::record::Records::new(scratch.path());
     let (mut rig, ledger) = rig_with_records(Some(records.clone()));
     rig.click_label(LABELS);
-    rig.type_text("release");
+    rig.type_text("phase=release");
     quit_host(rig);
     let (mut rig, ledger) = rig_over(ledger, Some(records));
     rig.desk().open_home();
@@ -553,8 +553,8 @@ fn durable_label_only_survives_relaunch() {
     rig.click_label("Start");
     rig.settle("user started", |_| !created(&ledger).is_empty());
     assert_eq!(
-        label_names(created(&ledger)[0].1.labels.as_ref()),
-        ["release"]
+        label_pairs(created(&ledger)[0].1.labels.as_ref()),
+        ["phase=release"]
     );
 }
 
@@ -827,7 +827,7 @@ fn held_plain_home_checks_original_route_at_finish_and_retry() {
     );
 }
 
-const LABELS: &str = "Labels (comma separated)";
+const LABELS: &str = "Labels (key=value, ...)";
 
 #[test]
 fn home_composer_sends_labels_separately_from_the_first_message() {
@@ -835,7 +835,7 @@ fn home_composer_sends_labels_separately_from_the_first_message() {
     ledger.live.store(true, Ordering::SeqCst);
     rig.type_text("fix the build");
     rig.click_label(LABELS);
-    rig.type_text("release, backend");
+    rig.type_text("phase=release, area=backend");
     assert_eq!(rig.desk().start_message(), Some("fix the build"));
     rig.click_label("Start");
     rig.settle("the labeled session opens", |desk| {
@@ -844,11 +844,10 @@ fn home_composer_sends_labels_separately_from_the_first_message() {
     let made = created(&ledger);
     assert_eq!(made.len(), 1);
     assert!(made[0].1.general);
-    let labels = made[0].1.labels.as_ref().unwrap();
-    assert_eq!(labels.len(), 2);
-    assert!(labels.iter().any(|label| label.name == "release"));
-    assert!(labels.iter().any(|label| label.name == "backend"));
-    assert!(labels[0].id < labels[1].id);
+    assert_eq!(
+        label_pairs(made[0].1.labels.as_ref()),
+        ["area=backend", "phase=release"]
+    );
     rig.settle("the original prompt is sent", |_| {
         !ledger.sent.lock().unwrap().is_empty()
     });
@@ -877,27 +876,23 @@ fn labelled_summary(label: ev_protocol::session_labels::Label) -> ev_live::Summa
 }
 
 #[test]
-fn home_reuses_the_label_another_session_has_by_that_name() {
-    let migrated = ev_protocol::session_labels::Label {
-        id: format!("project:{}", "a".repeat(32)),
-        name: "release".into(),
-    };
+fn home_preserves_the_typed_key_when_another_session_has_the_same_value() {
+    let listed = ev_protocol::session_labels::Label::parse("team=release").unwrap();
     let ledger = Arc::new(Ledger::default());
-    ledger
-        .listed
-        .lock()
-        .unwrap()
-        .push(labelled_summary(migrated.clone()));
+    ledger.listed.lock().unwrap().push(labelled_summary(listed));
     let (mut rig, ledger) = rig_over(ledger, None);
     rig.settle("the listed label", |desk| {
         !desk.sidebar().snapshot().label_choices.is_empty()
     });
     rig.type_text("fix the build");
     rig.click_label(LABELS);
-    rig.type_text("release");
+    rig.type_text("phase=release");
     rig.click_label("Start");
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
-    assert_eq!(created(&ledger)[0].1.labels, Some(vec![migrated]));
+    assert_eq!(
+        label_pairs(created(&ledger)[0].1.labels.as_ref()),
+        ["phase=release"]
+    );
 }
 
 #[test]
@@ -905,13 +900,10 @@ fn malformed_labels_leave_the_home_prompt_unsent() {
     let (mut rig, ledger) = rig();
     rig.type_text("keep this prompt");
     rig.click_label(LABELS);
-    rig.type_text("release,,backend");
+    rig.type_text("phase=release, phase=review");
     rig.click_label("Start");
     assert_eq!(rig.desk().start_message(), Some("keep this prompt"));
-    assert!(
-        rig.center_of("Use nonblank label names of at most 256 bytes, separated by commas.")
-            .is_some()
-    );
+    assert!(rig.center_of("Use each label key only once.").is_some());
     nothing_created(&ledger);
 }
 
@@ -924,15 +916,13 @@ fn nothing_created(ledger: &Ledger) {
     assert_eq!(ledger.volumes.lock().unwrap().as_slice(), []);
 }
 
-/// The names of a request's labels, sorted.
-fn label_names(labels: Option<&Vec<ev_protocol::session_labels::Label>>) -> Vec<&str> {
-    let mut names: Vec<_> = labels
+/// The pairs in the order sent to the server.
+fn label_pairs(labels: Option<&Vec<ev_protocol::session_labels::Label>>) -> Vec<String> {
+    labels
         .expect("labels")
         .iter()
-        .map(|label| label.name.as_str())
-        .collect();
-    names.sort_unstable();
-    names
+        .map(ToString::to_string)
+        .collect()
 }
 
 #[test]
@@ -940,7 +930,7 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     let (mut rig, ledger) = rig();
     rig.type_text("@code=git:https://github.com/acme/app.git#main ");
     rig.click_label(LABELS);
-    rig.type_text("release, backend");
+    rig.type_text("phase=release, area=backend");
     ledger
         .failures
         .lock()
@@ -968,8 +958,8 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     assert_eq!(volumes[0], volumes[1]);
     assert_eq!(volumes[0].0, "alpha");
     assert_eq!(
-        label_names(volumes[0].1.labels.as_ref()),
-        ["backend", "release"]
+        label_pairs(volumes[0].1.labels.as_ref()),
+        ["area=backend", "phase=release"]
     );
     assert_eq!(
         volumes[0].1.inputs,
@@ -1785,7 +1775,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     );
     assert_eq!(rig.desk().start_message(), Some("app app#42 APP-42 "));
     rig.click_label(LABELS);
-    rig.type_text("release, backend");
+    rig.type_text("phase=release, area=backend");
     nothing_created(&ledger);
     rig.settle("beta settings are loaded", |desk| desk.start_lists_in());
     rig.click_label("base-model");
@@ -1837,7 +1827,10 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
         }
     );
     assert!(serde_json::to_value(request).unwrap().get("pod").is_none());
-    assert_eq!(label_names(request.labels.as_ref()), ["backend", "release"]);
+    assert_eq!(
+        label_pairs(request.labels.as_ref()),
+        ["area=backend", "phase=release"]
+    );
     assert_eq!(
         request.inputs,
         [
@@ -3649,7 +3642,7 @@ fn edit_sources_does_not_replace_a_draft_that_is_put_away() {
 fn edit_sources_keeps_a_put_away_label_only_draft() {
     let (mut rig, ledger) = edit_sources_with_other_draft(|rig| {
         rig.click_label(LABELS);
-        rig.type_text("release");
+        rig.type_text("phase=release");
         assert_eq!(rig.desk().start_message(), Some(""));
     });
     rig.type_text("second prompt");
@@ -3658,7 +3651,7 @@ fn edit_sources_keeps_a_put_away_label_only_draft() {
         !created(&ledger).is_empty()
     });
     let created = created(&ledger);
-    assert_eq!(label_names(created[0].1.labels.as_ref()), ["release"]);
+    assert_eq!(label_pairs(created[0].1.labels.as_ref()), ["phase=release"]);
 }
 
 #[test]
@@ -3684,7 +3677,7 @@ fn a_label_only_home_stays_when_another_tab_is_shown() {
     rig.desk().open_session(&first);
     rig.cmd('n', code::N);
     rig.click_label(LABELS);
-    rig.type_text("release");
+    rig.type_text("phase=release");
     assert_eq!(rig.desk().start_message(), Some(""));
     let at = rig.desk().tabs().find(&first).expect("the first tab");
     rig.desk().activate_tab(at);
@@ -3695,7 +3688,7 @@ fn a_label_only_home_stays_when_another_tab_is_shown() {
     rig.click_label("Start");
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
     let created = created(&ledger);
-    assert_eq!(label_names(created[0].1.labels.as_ref()), ["release"]);
+    assert_eq!(label_pairs(created[0].1.labels.as_ref()), ["phase=release"]);
 }
 
 #[test]

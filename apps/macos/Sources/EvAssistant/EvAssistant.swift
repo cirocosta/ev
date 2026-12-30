@@ -65,12 +65,20 @@ struct EvAssistant: App {
     @State private var tasks = false
     @State private var sidebar = false
     @State private var workspace = Workspace()
+    @State private var navigation = SidebarNavigation()
 
     var body: some Scene {
         Window("ev Assistant", id: "assistant") {
-            Home(book: book, editor: $editor, sidebar: $sidebar, tasks: $tasks, workspace: workspace)
-                .environment(delegate.voice)
-                .frame(minWidth: 510, minHeight: 480)
+            Home(
+                book: book,
+                editor: $editor,
+                sidebar: $sidebar,
+                tasks: $tasks,
+                workspace: workspace,
+                navigation: navigation,
+            )
+            .environment(delegate.voice)
+            .frame(minWidth: 510, minHeight: 480)
         }
         .defaultSize(width: 780, height: 820)
         .windowResizability(.contentMinSize)
@@ -83,19 +91,25 @@ struct EvAssistant: App {
                 }.keyboardShortcut("b")
             }
             CommandGroup(replacing: .newItem) {
-                Button("New Assistant…") { editor = .create }
+                Button("New Assistant…") { editor = .create(nil) }
                     .keyboardShortcut("n")
+                    .disabled(book.catalog == nil || book.suspended)
+                Button("New Session…") { navigation.sheet = .session(nil) }
+                    .keyboardShortcut("n", modifiers: [.shift, .command])
                     .disabled(book.catalog == nil || book.suspended)
             }
             TurnCommands(voice: delegate.voice)
             VoiceCommands(voice: delegate.voice)
-            WorkspaceCommands(workspace: workspace)
+            WorkspaceCommands(workspace: workspace, book: book, navigation: navigation)
             CommandGroup(after: .sidebar) {
+                Button("Quick Switch…") { navigation.sheet = .quickSwitch }
+                    .keyboardShortcut("k")
+                    .disabled(book.catalog == nil || book.suspended || editor != nil || navigation.sheet != nil)
                 Button(tasks ? "Hide Tasks" : "Show Tasks") {
                     workspace.returnToChat()
                     tasks.toggle()
                 }.keyboardShortcut("r")
-                Button("Refresh Assistants") {
+                Button("Refresh Conversations") {
                     Task { await book.refresh() }
                 }
                 .keyboardShortcut("r", modifiers: [.shift, .command])
@@ -149,9 +163,9 @@ struct Home: View {
     @Binding var sidebar: Bool
     @Binding var tasks: Bool
     var workspace = Workspace()
+    var navigation = SidebarNavigation()
     @State private var width: CGFloat = 780
     @State private var openedSidebar = false
-    @State private var filter = ""
     @State private var details = false
     @State private var drafts = false
     @Environment(\.scenePhase) private var scene
@@ -176,14 +190,15 @@ struct Home: View {
             if sidebar || openedSidebar {
                 AssistantSidebar(
                     list: AssistantList(
-                        book: book, editor: $editor, filter: $filter,
-                        named: sidebar && !book.suspended ? book.catalog?.named : nil,
-                        selected: book.selection, loading: sidebar && book.loading,
+                        book: book, editor: $editor, navigation: navigation,
+                        catalog: sidebar && !book.suspended ? book.catalog : nil,
+                        selected: book.pending?.chapter.owner ?? book.selection,
+                        drafts: sidebar ? Set(book.savedDrafts.map(\.target.conversation)) : [],
                         suspended: book.suspended,
                     ),
                     visible: sidebar,
                 )
-                .frame(width: min(228, width * 0.38))
+                .frame(width: min(236, width * 0.38))
                 .glassEffect(.regular, in: .rect(cornerRadius: 22))
                 .padding(.leading, 8)
                 .padding(.bottom, 8)
@@ -193,6 +208,12 @@ struct Home: View {
                 .allowsHitTesting(sidebar)
             }
             content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .disabled(book.pending != nil)
+                .overlay(alignment: .top) {
+                    if let message = navigation.notice {
+                        LabelNotice(message: message, navigation: navigation, book: book)
+                    }
+                }
             if tasks, !narrow {
                 Divider()
                 TaskPanel(book: book, presented: $tasks)
@@ -201,6 +222,11 @@ struct Home: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+        .overlay {
+            if let preview = navigation.drag {
+                MoveOverlay(preview: preview).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .allowsHitTesting(!workspace.browsing)
         .accessibilityHidden(workspace.browsing)
         // A finishing dictation inserts through the mounted text view.
@@ -242,27 +268,42 @@ struct Home: View {
     }
 
     @ToolbarContentBuilder private var conversationToolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
+        ToolbarItemGroup(placement: .navigation) {
             Button(sidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
                 sidebar.toggle()
             }
             .keyboardShortcut("s", modifiers: [.control, .command])
             .help(sidebar ? "Hide Sidebar (⌘B)" : "Show Sidebar (⌘B)")
+            if book.selection.isSession {
+                Button("Back to Assistant", systemImage: "chevron.backward") {
+                    navigation.back(in: book)
+                }
+                .help("Back to \(book.catalog?[book.lastAssistant]?.name ?? "Assistant")")
+            } else if !sidebar {
+                Button("Quick Switch", systemImage: "magnifyingglass") { navigation.sheet = .quickSwitch }
+                    .help("Quick Switch (⌘K)").disabled(book.catalog == nil || book.suspended)
+            }
         }
         ToolbarItem(placement: .principal) {
             Button { details.toggle() } label: {
                 HStack(spacing: 6) {
                     Mark(size: 26)
-                    if case .named = book.selection {
-                        Text(book.title).fontWeight(.medium).lineLimit(1).frame(maxWidth: 150)
+                    if book.selection != .primary {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(book.title).fontWeight(.medium)
+                            if book.selection.isSession, let item = book.item {
+                                Text(item.archived ? "Archived · \(item.detail)" : item.detail)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.lineLimit(1).frame(maxWidth: width < 620 ? 100 : 185)
                     }
                 }
                 .contentShape(Rectangle())
             }
-            .help("Assistant details")
-            .accessibilityLabel("Assistant details")
+            .help(book.selection.isSession ? "Session details" : "Assistant details")
+            .accessibilityLabel(book.selection.isSession ? "Session details" : "Assistant details")
             .popover(isPresented: $details) {
-                AssistantDetails(book: book, editor: $editor)
+                AssistantDetails(book: book, navigation: navigation, editor: $editor)
             }
         }
         if !book.suspended,
@@ -294,6 +335,9 @@ struct Home: View {
     }
 
     var body: some View {
+        @Bindable var navigation = navigation
+        let requested = book.requestedPage
+        let pending = book.pending
         conversation
             .sheet(isPresented: $drafts) {
                 if !book.suspended {
@@ -302,7 +346,12 @@ struct Home: View {
             }
             .sheet(item: $editor) { change in
                 if let owner = book.catalog?.host.owner, !book.suspended {
-                    ProfileForm(change: change, owner: owner, book: book)
+                    ProfileForm(change: change, owner: owner, book: book, navigation: navigation)
+                }
+            }
+            .sheet(item: $navigation.sheet) { sheet in
+                if let catalog = book.catalog, !book.suspended {
+                    OrganizerSheet(sheet: sheet, book: book, navigation: navigation, catalog: catalog)
                 }
             }
             .task(id: scene == .active || voice.live) {
@@ -312,12 +361,19 @@ struct Home: View {
                     do { try await Task.sleep(for: .seconds(20)) } catch { return }
                 }
             }
-            .task(id: book.page?.id) {
-                guard let page = book.page else { return }
-                await page.read(from: book.daemon)
-                if page === book.page, page.view?.closed == true, !Task.isCancelled {
-                    await book.refresh()
+            .task(id: requested?.id) {
+                guard let requested, !Task.isCancelled else { return }
+                await requested.read(from: book.daemon) { book.present(requested) }
+                if requested === book.page, requested.view?.closed == true, !Task.isCancelled {
+                    await book.refresh(afterWrite: true)
                 }
+            }
+            .task(id: pending?.id) {
+                // Long replays should still show the destination's progress.
+                // Presenting the same page keeps the original follow alive.
+                guard let pending else { return }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                book.present(pending)
             }
             .task(id: book.page?.connected == true ? book.page?.id : nil) {
                 await book.checkSavedQuestions()
@@ -330,7 +386,7 @@ struct Home: View {
             }
             .onChange(of: sidebar) { _, showing in
                 guard showing else {
-                    filter = ""
+                    navigation.filter.text = ""
                     return
                 }
                 openedSidebar = true
@@ -348,6 +404,7 @@ struct Home: View {
                     drafts = false
                     editor = nil
                     details = false
+                    navigation.reset()
                 }
             }
             .onChange(of: editor) { _, value in
@@ -355,8 +412,11 @@ struct Home: View {
                     details = false
                 }
             }
-            .onChange(of: book.selection) { details = false }
-            .onChange(of: book.page?.id) { _, current in
+            .onChange(of: book.selection, initial: true) {
+                details = false
+                navigation.visited(book.selection)
+            }
+            .onChange(of: requested?.id) { _, current in
                 if voice.owner != current {
                     voice.leave()
                 }
@@ -374,7 +434,9 @@ struct Home: View {
             }
             .onDisappear { voice.leave() }
     }
+}
 
+extension Home {
     @ViewBuilder private var content: some View {
         if book.suspended || book.catalog == nil {
             if book.loading || book.notice == nil {
@@ -400,11 +462,11 @@ struct Home: View {
                     Banner(message: message) { Task { await book.refresh() } }
                 }
                 if let page = book.page {
-                    ThreadView(book: book, page: page, workspace: workspace)
+                    ThreadView(book: book, page: page, workspace: workspace, navigation: navigation)
                         .id(page.id)
                 } else if book.unavailable {
                     ContentUnavailableView(
-                        "Assistant unavailable",
+                        book.selection.isSession ? "Session unavailable" : "Assistant unavailable",
                         systemImage: "person.crop.circle.badge.questionmark",
                     )
                 } else {
@@ -416,7 +478,7 @@ struct Home: View {
                         Text("Start a conversation on this Mac. You can return to it from any ev client.")
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center).frame(maxWidth: 290)
-                        Button("Start Conversation") { Task { await book.open() } }
+                        Button("Start Conversation") { Task { await navigation.start(in: book) } }
                             .buttonStyle(.borderedProminent).controlSize(.large)
                             .disabled(book.opening)
                     }

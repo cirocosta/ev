@@ -1,4 +1,5 @@
 import AssistantKit
+import EvKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -33,93 +34,9 @@ struct AssistantSidebar: NSViewRepresentable {
     }
 }
 
-struct AssistantList: View {
-    let book: Notebook
-    @Binding var editor: ProfileEdit?
-    @Binding var filter: String
-    // The detached list must not observe the notebook. The parent
-    // supplies a fresh snapshot before attaching it again.
-    let named: [CatalogEntry]?
-    let selected: AssistantID
-    let loading: Bool
-    let suspended: Bool
-
-    var body: some View {
-        VStack(spacing: 0) {
-            AssistantSearch(text: $filter)
-                .padding(.horizontal, 13)
-                .padding(.top, 9)
-                .padding(.bottom, 6)
-            AssistantTable(
-                entries: named ?? [], selected: selected, suspended: suspended, filter: filter,
-                select: book.select, edit: { editor = $0 },
-            )
-            HStack {
-                Button("New Assistant", systemImage: "plus") { editor = .create }
-                    .disabled(named == nil || suspended)
-                Spacer()
-                Button("Refresh", systemImage: "arrow.clockwise") {
-                    Task { await book.refresh() }
-                }
-                .labelStyle(.iconOnly)
-                .help("Refresh Assistants (⇧⌘R)")
-                .disabled(loading || suspended)
-            }.buttonStyle(.plain).padding(16)
-        }
-    }
-
-    /// Filtering the list must not hide a name collision.
-    static func duplicateNames(_ entries: [CatalogEntry]) -> Set<String> {
-        var seen = Set<String>()
-        var duplicates: Set = ["Default", "ev"]
-        for entry in entries {
-            let name = entry.config.name
-            if !seen.insert(name).inserted {
-                duplicates.insert(name)
-            }
-        }
-        return duplicates
-    }
-}
-
-private struct AssistantSearch: NSViewRepresentable {
-    @Binding var text: String
-
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
-        field.placeholderString = "Find an assistant"
-        field.setAccessibilityLabel("Find an assistant")
-        field.sendsSearchStringImmediately = true
-        field.target = context.coordinator
-        field.action = #selector(Coordinator.search)
-        return field
-    }
-
-    func updateNSView(_ field: NSSearchField, context _: Context) {
-        if field.stringValue != text {
-            field.stringValue = text
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator($text)
-    }
-
-    @MainActor final class Coordinator: NSObject {
-        private let text: Binding<String>
-
-        init(_ text: Binding<String>) {
-            self.text = text
-        }
-
-        @objc func search(_ field: NSSearchField) {
-            text.wrappedValue = field.stringValue
-        }
-    }
-}
-
 struct AssistantDetails: View {
     let book: Notebook
+    let navigation: SidebarNavigation
     @Binding var editor: ProfileEdit?
     @Environment(\.dismiss) private var dismiss
 
@@ -129,8 +46,10 @@ struct AssistantDetails: View {
                 Mark(size: 33)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(book.title).font(.headline).lineLimit(2)
-                    Text(book.profile == nil ? "Default on this Mac" : "On this Mac")
+                    Text(book.selection.isSession ? (book.item?.detail ?? "Session") :
+                        book.profile == nil ? "Default on this Mac" : "On this Mac")
                         .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
                 if let profile = book.profile {
@@ -144,7 +63,31 @@ struct AssistantDetails: View {
                 }
                 Button("Edit Instructions…") { editor = .instructions(profile) }
             }
-            if let page = book.page, let settings = page.displayedModel {
+            if let item = book.item {
+                Divider()
+                HStack {
+                    Label("Labels", systemImage: "tag").fontWeight(.medium)
+                    Spacer()
+                    if item.canEditLabels {
+                        Button("Edit Labels…") {
+                            dismiss()
+                            navigation.sheet = .labels(item)
+                        }
+                    } else if !item.archived {
+                        Text("Unavailable").foregroundStyle(.secondary)
+                    }
+                }
+                if !item.labels.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(item.labels, id: \.self) { label in
+                                Text(label.description).textSelection(.enabled)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: min(CGFloat(item.labels.count) * 23, 108))
+                }
+            }
+            if let page = book.page, let settings = page.displayedModel, book.item?.archived == false {
                 Divider()
                 ModelPicker(book: book, page: page, settings: settings)
                     .id(page.id)
@@ -171,7 +114,11 @@ struct AssistantDetails: View {
                 Divider()
                 HStack {
                     if let page = book.page {
-                        Text("Chapter \(page.chapter.number)")
+                        if let number = page.chapter.number {
+                            Text("Chapter \(number)")
+                        } else {
+                            Text("Session")
+                        }
                         if let turns = page.view?.endedTurns {
                             Text("·")
                             Text(turns == 1 ? "1 turn" : "\(turns) turns")
@@ -181,12 +128,13 @@ struct AssistantDetails: View {
                         }
                     }
                     Spacer()
-                    if let profile = book.profile {
-                        Button("Copy Assistant ID", systemImage: "doc.on.doc") {
+                    if let id = book.profile?.id ?? (book.selection.isSession ? book.page?.chapter.id : nil) {
+                        let copy = book.selection.isSession ? "Copy Session ID" : "Copy Assistant ID"
+                        Button(copy, systemImage: "doc.on.doc") {
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(profile.id, forType: .string)
+                            NSPasteboard.general.setString(id, forType: .string)
                         }
-                        .labelStyle(.iconOnly).buttonStyle(.plain).help("Copy Assistant ID")
+                        .labelStyle(.iconOnly).buttonStyle(.plain).help(copy)
                     }
                 }
                 .font(.callout).foregroundStyle(.secondary)
@@ -205,9 +153,13 @@ struct AssistantDetails: View {
 }
 
 enum ProfileEdit: Identifiable, Equatable {
-    case create
+    case create(SessionLabel?)
     case rename(Profile)
     case instructions(Profile)
+
+    var creating: Bool {
+        profile == nil
+    }
 
     var title: String {
         switch self {
@@ -233,6 +185,7 @@ struct ProfileForm: View {
     let change: ProfileEdit
     let owner: DaemonInfo.Owner
     let book: Notebook
+    let navigation: SidebarNavigation
     @State private var name = ""
     @State private var instructions = ""
     @State private var directory: URL?
@@ -244,7 +197,8 @@ struct ProfileForm: View {
     @State private var reviewed: Profile?
     @Environment(\.dismiss) private var dismiss
 
-    init(change: ProfileEdit, owner: DaemonInfo.Owner, book: Notebook) {
+    init(change: ProfileEdit, owner: DaemonInfo.Owner, book: Notebook, navigation: SidebarNavigation) {
+        self.navigation = navigation
         self.change = change
         self.owner = owner
         self.book = book
@@ -325,7 +279,10 @@ struct ProfileForm: View {
                 Text("Keep instructions within 65,536 bytes.").foregroundStyle(.red)
             }
         }
-        if change == .create {
+        if case let .create(label) = change {
+            if let label {
+                Label(label.description, systemImage: "tag").lineLimit(2)
+            }
             HStack {
                 Button("Choose Folder…") { choosingFolder = true }
                 Text(directory?.path ?? "Use the assistant’s own folder").lineLimit(1).truncationMode(.middle)
@@ -351,7 +308,7 @@ struct ProfileForm: View {
             Text("Choose a version to edit. Only Save changes the server copy.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case let .present(latest):
-            Text(change == .create
+            Text(change.creating
                 ? "The server already lists \(latest.name) with this ID."
                 : "The server has your changes.")
         case .retry:
@@ -378,7 +335,7 @@ struct ProfileForm: View {
                 } else if review == .retry {
                     Button("Retry") { Task { await save() } }
                 } else if pending == nil {
-                    Button(change == .create ? "Create" : "Save") { Task { await save() } }
+                    Button(change.creating ? "Create" : "Save") { Task { await save() } }
                         .keyboardShortcut(.defaultAction)
                         .disabled(!changed || !nameOK || instructions.utf8.count > 65536)
                 }
@@ -412,8 +369,11 @@ struct ProfileForm: View {
             write = pending
         } else {
             switch change {
-            case .create:
-                write = .create(NewAssistant(name: trimmed, project: directory?.path, instructions: instructions))
+            case let .create(label):
+                write = .create(NewAssistant(
+                    name: trimmed, project: directory?.path, instructions: instructions,
+                    labels: label.map { [$0] } ?? [],
+                ))
             case let .rename(old):
                 write = .rename(reviewed ?? old, trimmed)
             case let .instructions(old):
@@ -449,7 +409,7 @@ struct ProfileForm: View {
         do {
             review = try await write.check(via: book.daemon, on: owner)
             if case .present = review {
-                await book.refresh()
+                await book.refresh(afterWrite: true)
             }
         } catch {
             issue = error.localizedDescription
@@ -457,14 +417,17 @@ struct ProfileForm: View {
     }
 
     private func finish(_ profile: Profile) async {
-        await book.refresh()
+        await book.refresh(afterWrite: true)
         done(profile)
     }
 
     private func done(_ profile: Profile) {
         guard owner == book.catalog?.host.owner, !book.suspended else { return }
-        if change == .create {
+        if change.creating {
             book.select(.named(profile.id))
+            if let item = book.item {
+                navigation.reveal(item)
+            }
         }
         dismiss()
     }

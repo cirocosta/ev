@@ -55,6 +55,7 @@ fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
 /// The identity fields used to match an ordinary session creation retry.
 enum CreateIdentity<'a> {
     General,
+    PrimaryChapter,
     Directory {
         cwd: &'a str,
         parent: Option<ev_protocol::Parent>,
@@ -138,7 +139,7 @@ impl Manager {
         // while running, as late as possible: archive closes the parent
         // after it releases the fence.
         if let Some(parent) = &parent {
-            self.admit_child(parent, &mut description)?;
+            Self::admit_child(parent, &mut description)?;
         }
         let session = self.write_new(id, description, environment)?;
         self.insert_loaded(id, &session);
@@ -174,27 +175,21 @@ impl Manager {
         }
         self.discover(&mut description)?;
         if let Some(parent) = &parent {
-            self.admit_child(parent, &mut description)?;
+            Self::admit_child(parent, &mut description)?;
         }
         let session = self.write_new(&id, description, environment)?;
         self.insert_loaded(&id, &session);
         Ok(session)
     }
     /// Refuse a child while its parent is closing or closed.
-    fn admit_child(&self, parent: &Session, child: &mut Value) -> Result<()> {
-        let (mut labels, explicit) = {
-            let parent = lock(&parent.inner);
-            if parent.ending() {
-                return Err(SessionError::closed());
-            }
-            (
-                parent.state.view.effective_labels().into_owned(),
-                parent.state.view.explicit_labels().is_some(),
-            )
-        };
-        if child.get("labels").is_none() && (!labels.is_empty() || explicit) {
-            // the catalog is read outside the parent's lock.
-            self.name_projects(&mut labels);
+    fn admit_child(parent: &Session, child: &mut Value) -> Result<()> {
+        let parent = lock(&parent.inner);
+        if parent.ending() {
+            return Err(SessionError::closed());
+        }
+        if child.get("labels").is_none()
+            && let Some(labels) = parent.state.view.explicit_labels()
+        {
             child["labels"] = json!(labels);
             child["labels_inherited"] = json!(true);
         }
@@ -219,6 +214,12 @@ impl Manager {
         }
         let id = text(description, "id").to_owned();
         validate_id(&id)?;
+        // raw creation must use the current shape even though replay can read
+        // older journal headers.
+        if let Some(labels) = description.get("labels") {
+            use serde::Deserialize as _;
+            Vec::<ev_protocol::session_labels::Label>::deserialize(labels)?;
+        }
         let cwd = text(description, "cwd");
         if !Path::new(cwd).is_absolute() {
             return Err(SessionError::invalid(
@@ -403,21 +404,25 @@ impl Manager {
         let recorded = if header["labels_inherited"] == true {
             None
         } else {
-            owner.state.view.session.labels.as_deref()
+            header.get("labels")
         };
-        if recorded != labels {
+        if recorded != labels.map(|pairs| json!(pairs)).as_ref() {
             return Err(SessionError::conflict(
                 "session id belongs to different creation labels",
             ));
         }
         match identity {
-            CreateIdentity::General => {
+            CreateIdentity::General | CreateIdentity::PrimaryChapter => {
+                let same_owner = match identity {
+                    CreateIdentity::PrimaryChapter => {
+                        crate::assistant::owner(header)
+                            == Some(ev_protocol::assistants::AssistantId::Default)
+                    }
+                    _ => !crate::assistant::is_assistant(header),
+                };
                 if !header["general"].as_bool().unwrap_or(false)
                     || header["fork"].is_object()
-                    || matches!(
-                        crate::assistant::owner(header),
-                        Some(ev_protocol::assistants::AssistantId::Named(_))
-                    )
+                    || !same_owner
                 {
                     return Err(SessionError::conflict(
                         "session id belongs to a different creation mode",
@@ -439,6 +444,7 @@ impl Manager {
                 };
                 if text(header, "cwd") != *cwd
                     || !same_parent
+                    || crate::assistant::is_assistant(header)
                     || header["general"].as_bool().unwrap_or(false)
                     || header["volume"].is_object()
                     || header["fork"].is_object()
@@ -478,11 +484,11 @@ impl Manager {
             description["labels"] = json!(labels);
         }
         // its chapters share one folder: what it keeps there goes on.
-        let folder = if let Some(assistant) = assistant {
+        let (folder, identity) = if let Some(assistant) = assistant {
             description["assistant"] = assistant;
-            "assistant"
+            ("assistant", CreateIdentity::PrimaryChapter)
         } else {
-            id
+            (id, CreateIdentity::General)
         };
         let session = self.create_with_admission(id, description, environment, |description| {
             description["cwd"] = json!(self.allocate_general_directory(folder)?);
@@ -490,7 +496,7 @@ impl Manager {
             self.check_new(description)?;
             Ok(())
         })?;
-        self.check_create_identity(&session, &CreateIdentity::General, labels)?;
+        self.check_create_identity(&session, &identity, labels)?;
         Ok(session)
     }
 

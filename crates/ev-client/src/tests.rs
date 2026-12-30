@@ -1527,8 +1527,8 @@ fn async_set_labels_sends_request_and_decodes_receipt() {
     use ev_protocol::session_labels::{Label, SetLabels};
 
     let label = Label {
-        id: "0123456789abcdef0123456789abcdef".into(),
-        name: "Work".into(),
+        key: "project".into(),
+        value: "Work".into(),
     };
     let request = SetLabels {
         request_id: "request".into(),

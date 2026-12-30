@@ -36,12 +36,12 @@ import Testing
             let account = changedOwner ? newID() : s.domain.account
             let info = """
             {"api":\(evAPIVersion),"build":"test",
-             "capabilities":["assistant-v1","session-inputs-v3","workspace-preview-v1"],
+             "capabilities":["assistant-v1","session-inputs-v3","session-labels-v2","workspace-preview-v1"],
              "owner_domain":{"server_id":"\(s.domain.server)","account_id":"\(account)"}}
             """
             return Data(info.utf8)
-        case "/v1/sessions": return Data(#"[{\#(s.identity),"status":"idle"}]"#.utf8)
-        case "/v1/assistants": return Data("[]".utf8)
+        case "/v1/sessions?top_level=true": return Data(#"[{\#(s.identity),"status":"idle"}]"#.utf8)
+        case "/v1/assistants": return profileCatalog()
         default: return try lookup(path)
         }
     }

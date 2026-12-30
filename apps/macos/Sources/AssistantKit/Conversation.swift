@@ -141,7 +141,7 @@ enum StreamEnd: Error {
 /// complete records between connections. Never publishes half a replay.
 struct Journal {
     let target: Target
-    let header: ChapterHeader
+    let header: ChapterHeader?
     private var partial = Data()
     private(set) var lineage: String?
     private(set) var live = false
@@ -275,9 +275,18 @@ struct Journal {
 
     private mutating func start(_ event: Event, line: Data) throws {
         struct First: Decodable {
+            enum Key: CodingKey { case settings }
             struct Session: Decodable {
-                let assistant: ChapterHeader
+                let assistant: ChapterHeader?
                 let settings: SettingsChange?
+
+                init(from decoder: Decoder) throws {
+                    assistant = try ChapterHeader.read(from: decoder)
+                    settings = try decoder.container(keyedBy: Key.self).decodeIfPresent(
+                        SettingsChange.self,
+                        forKey: .settings,
+                    )
+                }
             }
 
             let session: Session
@@ -285,7 +294,7 @@ struct Journal {
         let session = try decoder.decode(First.self, from: line).session
         guard case let .session(start) = event.payload, start.id == target.session,
               start.incarnation == target.incarnation, session.assistant == header
-        else { throw DaemonError.invalid("The selected assistant chapter changed.") }
+        else { throw DaemonError.invalid("The selected conversation changed.") }
         if let initial = session.settings {
             configure(initial)
         }

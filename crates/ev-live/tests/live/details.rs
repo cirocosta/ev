@@ -26,10 +26,7 @@ fn labels_use_the_captured_route_and_publish_the_receipt() {
     let old = FakeServer::start("ssh:remote");
     let new = FakeServer::start("ssh:remote");
     let path = "/v1/sessions/s1/labels";
-    let label = Label {
-        id: "0123456789abcdef0123456789abcdef".into(),
-        name: "Work".into(),
-    };
+    let label = Label::parse("team=Work").unwrap();
     let edit = SetLabels {
         request_id: "edit-1".into(),
         expected_incarnation: "first".into(),

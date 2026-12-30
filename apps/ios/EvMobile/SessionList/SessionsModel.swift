@@ -10,7 +10,7 @@ final class SessionsModel {
     /// The open session of each machine's assistant, once it was used.
     /// Kept out of `sessions`: it is one per machine, not one of many.
     private(set) var assistantSessions: [URL: SessionInfo] = [:]
-    /// The labels `sessions` have, by name, each with how many have it.
+    /// The labels `sessions` have, by key and value, each with how many have it.
     /// Counted once when the sessions change, not by each row of the
     /// library each time it is drawn, and published only when a count
     /// differs: a new order or title redraws no row.
