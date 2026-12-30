@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use rustc_hash::FxHashSet;
+
 use super::{Busy, Kind, RowIndex, SessionTimeline, Span, TurnSpans, merge};
 use crate::tree::Tree;
 
@@ -401,6 +403,7 @@ impl Layout {
         // the row each depth last placed at: a node's children search from
         // the row under their parent's
         let mut rows_of: [usize; 8] = [0; 8];
+        let mut expanded = FxHashSet::default();
         for node in &turn.nodes {
             let depth = usize::from(node.depth).min(rows_of.len() - 1);
             let from = if depth == 0 {
@@ -416,6 +419,13 @@ impl Layout {
             let Some((machine, id)) = &node.child else {
                 continue;
             };
+            // a decision can split one call. place the child's full
+            // history once, even though both spans link to it.
+            if let Some(target) = node.span.target
+                && !expanded.insert(target)
+            {
+                continue;
+            }
             let Some(child) = children.get(machine, id) else {
                 continue;
             };

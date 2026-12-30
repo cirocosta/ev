@@ -91,6 +91,10 @@ pub fn tool_id(turn_key: u64, call_id: &str) -> RowId {
     RowId::of(Kind::Tool, mix(turn_key, text_key(call_id)))
 }
 
+pub fn approval_id(turn_key: u64, id: &str) -> RowId {
+    RowId::of(Kind::Approval, mix(turn_key, text_key(id)))
+}
+
 /// The id of the assistant message that is the `call`th of its turn, and
 /// of the stream text before it.
 pub fn model_id(turn_key: u64, call: usize) -> RowId {
@@ -474,7 +478,7 @@ pub fn build(
                 }),
             ));
             Built::new(
-                RowId::of(Kind::Approval, mix(cx.key, text_key(&approval.id))),
+                approval_id(cx.key, &approval.id),
                 Class::Barrier,
                 out,
                 start,

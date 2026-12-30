@@ -94,6 +94,107 @@ fn turns_lie_on_the_first_row_and_their_steps_under_them() {
 }
 
 #[test]
+fn an_approval_wait_targets_its_own_row_and_runs_alone_until_decided() {
+    let events = events("idle");
+    let pending = spans(&events[..6]);
+    let turn = pending.turns.get(0).unwrap();
+    let open: Vec<_> = turn.nodes.iter().skip(1).filter(|n| n.span.open).collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].span.kind, Kind::Approval);
+
+    let done = spans(&events);
+    let turn = done.turns.get(0).unwrap();
+    let wait = &turn
+        .nodes
+        .iter()
+        .find(|n| n.span.kind == Kind::Approval)
+        .unwrap()
+        .span;
+    let key = turn_key("t1", turn.entry as usize);
+    let row = RowId::of(row::Kind::Approval, row::mix(key, row::text_key("a1")));
+    assert_eq!(wait.target, Some(row));
+    assert!(!wait.open);
+    assert_eq!(turn.busy.waiting, 6000);
+    assert_eq!(turn.busy.tools, 20_000);
+    assert_eq!(turn.busy.model, 6000);
+    assert_eq!(turn.busy.all, 32_000);
+}
+
+#[test]
+fn split_subagent_expands_its_child_once_per_call() {
+    let own = spans(&events("approval"));
+    let child = spans(&events("timed-child"));
+    let calls: Vec<_> = own
+        .turns
+        .iter()
+        .flat_map(|t| t.nodes.iter())
+        .filter(|n| n.span.kind == Kind::Subagent)
+        .collect();
+    assert_eq!(calls.len(), 2);
+    let (_, id) = calls[0].child.as_ref().unwrap();
+    assert_eq!(calls[0].child, calls[1].child);
+    let snap = Layout::default().build(&own, &One(id, &child), true, true, None);
+    let nested = snap
+        .rows
+        .iter()
+        .flat_map(Tree::iter)
+        .filter(|s| s.nested && s.kind == Kind::Turn)
+        .count();
+    assert_eq!(nested, child.turns.len());
+    assert_rows_ordered(&snap);
+}
+
+#[test]
+fn split_code_mode_call_counts_once() {
+    let mut log = events("timeline-study");
+    let mut wait = events("idle").drain(5..7).collect::<Vec<_>>();
+    wait[0].approval.as_mut().unwrap().call_id = "build".into();
+    wait[0].time = log[6].time + chrono::Duration::milliseconds(500);
+    wait[1].time = log[6].time + chrono::Duration::seconds(1);
+    log[7].codemode_result.as_mut().unwrap().run = None;
+    log.splice(7..7, wait);
+    for (index, event) in log.iter_mut().enumerate() {
+        event.seq = index as u64 + 1;
+    }
+    let own = spans(&log);
+    let nodes = &own.turns.get(0).unwrap().nodes;
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|n| n.span.kind == Kind::Shell && n.depth == 2)
+            .count(),
+        2
+    );
+    let program = nodes
+        .iter()
+        .find(|n| n.span.label.starts_with("codemode"))
+        .unwrap();
+    assert_eq!(&*program.span.label, "codemode \u{b7} 3 nested calls");
+}
+
+#[test]
+fn split_wait_keeps_the_next_sequential_call_closed_until_the_first_result() {
+    let mut log = events("idle");
+    let calls = &mut log[4].message.as_mut().unwrap().tool_calls;
+    let mut next = calls[0].clone();
+    next.id = "next".into();
+    calls.push(next);
+    for (length, expected) in [(6, Kind::Approval), (7, Kind::Shell), (8, Kind::Shell)] {
+        let own = spans(&log[..length]);
+        let nodes = &own.turns.get(0).unwrap().nodes;
+        let open: Vec<_> = nodes.iter().skip(1).filter(|n| n.span.open).collect();
+        assert_eq!(open.len(), 1, "after event {length}");
+        assert_eq!(open[0].span.kind, expected);
+        if length == 8 {
+            assert_eq!(
+                open[0].span.target,
+                Some(tool_id(turn_key("t1", 0), "next"))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_walk_covers_what_the_fold_touched_and_keeps_finished_turns() {
     let events = events("timeline-study");
     let t = Transcript::from_events(&events);
