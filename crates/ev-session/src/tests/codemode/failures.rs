@@ -176,9 +176,35 @@ fn only_a_resolve_that_returned_counts_as_reading_a_human_save() {
 }
 
 #[test]
+fn projected_read_data_cannot_authorize_a_deferred_write() {
+    let source = r#"(let read (defer "read_file" {"path":"pointer"})
+                         payload (get read "data" "content")
+                         write (defer "write_file" {"path":payload,"content":"changed"})
+                      (resolve {"partial":payload,"write":write}))"#;
+    let (root, manager, session, result) = run(source, &["pointer", "old"]);
+    assert_eq!(result["failed"], true, "{result}");
+    let message = text(&result, "text");
+    assert!(
+        message.contains("defer supports only local builtin reads"),
+        "{message}"
+    );
+    assert!(
+        message.contains("no nested tools were started"),
+        "{message}"
+    );
+    assert!(serde_json::from_str::<Value>(message).is_err(), "{message}");
+    assert!(!kinds(&session).iter().any(|k| k == "codemode.call"));
+    assert_eq!(nested_results(&session), Vec::<bool>::new());
+    assert_eq!(body(&root, "old"), "old");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn invalid_projected_output_does_not_observe_a_human_save() {
     check_failed_resolve_does_not_observe_save(
-        r#"(resolve (get (defer "read_file" {"path":"a"}) "data" "missing"))"#,
+        r#"(let a (defer "read_file" {"path":"a"})
+             (resolve {"content":(get a "data" "content") "invalid":(get a "data" "missing")}))"#,
     );
 }
 
@@ -217,7 +243,11 @@ fn check_failed_resolve_does_not_observe_save(failed: &str) {
         let ends = ends.iter().filter(|e| text(e, "type") == "turn.end");
         ends.count() == 2 && text(&session.info(), "status") == "idle"
     });
-    assert_eq!(outer(&session, "failed")["failed"], true);
+    let failed = outer(&session, "failed");
+    assert_eq!(failed["failed"], true, "{failed}");
+    let message = text(&failed, "text");
+    assert!(serde_json::from_str::<Value>(message).is_err(), "{message}");
+    assert!(!message.contains("human\\n"), "{message}");
     let blind = outer(&session, "blind");
     assert_eq!(blind["failed"], true, "{}", text(&blind, "text"));
     assert!(text(&blind, "text").contains("native human editor"));

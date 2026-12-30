@@ -1221,6 +1221,28 @@ fn deferred_forms_reject_effect_tools_and_have_no_json_reference_syntax() {
 
 #[test]
 fn cached_projection_charges_for_long_keys_like_get() {
+    struct LongKey(String);
+    impl Host for LongKey {
+        fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+            unreachable!()
+        }
+        fn can_defer(&mut self, _: &str, _: bool) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn resolve(
+            &mut self,
+            calls: &[DeferredCall],
+            _: usize,
+        ) -> Result<Vec<ResolvedReply>, String> {
+            Ok(vec![ResolvedReply {
+                recipe: calls[0].recipe,
+                reply: Reply {
+                    data: Data::Value(serde_json::json!({self.0.clone():7})),
+                    ..Reply::default()
+                },
+            }])
+        }
+    }
     let key = "x".repeat(60_000);
     let limits = Limits {
         steps: 1_000,
@@ -1231,34 +1253,48 @@ fn cached_projection_charges_for_long_keys_like_get() {
         format!("(resolve (get r \"data\" \"{key}\"))"),
     ] {
         let source = format!("(let r (defer \"read_file\" {{}}) loaded (resolve r) {lookup})");
-        struct LongKey(String);
-        impl Host for LongKey {
-            fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
-                unreachable!()
-            }
-            fn can_defer(&mut self, _: &str, _: bool) -> Result<bool, String> {
-                Ok(true)
-            }
-            fn resolve(
-                &mut self,
-                calls: &[DeferredCall],
-                _: usize,
-            ) -> Result<Vec<ResolvedReply>, String> {
-                Ok(vec![ResolvedReply {
-                    recipe: calls[0].recipe,
-                    reply: Reply {
-                        data: Data::Value(serde_json::json!({self.0.clone():7})),
-                        ..Reply::default()
-                    },
-                }])
-            }
-        }
         let error = eval_with(&source, &limits, &mut LongKey(key.clone())).unwrap_err();
         assert!(
             error.message.contains("program exceeds 1000 steps"),
             "{error}"
         );
     }
+}
+
+#[test]
+fn cached_projection_does_not_require_graph_support_for_an_unrelated_read() {
+    let mut host = DeferredFake::default();
+    let source = r#"(let a (defer "read_file" {}) loaded (resolve a)
+                         b (defer "read_file" {})
+                      (resolve [(get a "data" "id") b]))"#;
+    let result = eval_with(source, &defaults(), &mut host).unwrap();
+    assert_eq!(
+        result,
+        r#"[0,{"data":{"id":1,"matches":["a","b"]},"text":""}]"#
+    );
+    assert_eq!(host.batches, [vec![0], vec![1]]);
+}
+
+#[test]
+fn invalid_cached_projection_refuses_new_reads() {
+    let mut host = DeferredFake::default();
+    let source = r#"(let a (defer "read_file" {}) loaded (resolve a)
+                         b (defer "read_file" {})
+                      (resolve [b (get a "data" "missing")]))"#;
+    let error = eval_with(source, &defaults(), &mut host).unwrap_err();
+    assert!(error.message.contains("missing key"), "{error}");
+    assert_eq!(host.batches, [vec![0]]);
+}
+
+#[test]
+fn unused_template_rejects_nested_bare_recipe() {
+    let mut host = DeferredFake::default();
+    let source = r#"(let a (defer "read_file" {})
+                         bad (defer "read_file" {"path":[{"ref":a}]})
+                      7)"#;
+    let error = eval_with(source, &defaults(), &mut host).unwrap_err();
+    assert!(error.message.contains("use a data projection"), "{error}");
+    assert_eq!(host.batches, Vec::<Vec<u32>>::new());
 }
 
 #[test]
