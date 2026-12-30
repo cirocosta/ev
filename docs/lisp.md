@@ -199,8 +199,11 @@ within 2 MiB after JSON escaping and the combined replies within
 8 MiB. A failed `resolve` returns no partial result.
 
 Use `(get recipe "data" ...)` in another recipe's arguments to select a
-field from an earlier read without running it yet. Resolve only the
-results you need. The server finds their prerequisites and starts each
+field from an earlier read without running it yet. A projection carries
+only data, not authority: it cannot expand the permissions the program had
+when it started. Only eligible reads can be deferred. To inspect a whole
+reply, use `resolve`; a bare recipe is not a valid argument to `defer`.
+Resolve only the results you need. The server finds their prerequisites and starts each
 consumer as soon as its own inputs are ready, without waiting for unrelated
 reads. The result preserves the requested shape and omits prerequisites
 unless you request them too. A recipe runs at most once per program,
@@ -213,11 +216,27 @@ including across `resolve` calls; two separate recipes do not share a reply.
 ```
 
 In this example, `path.txt` contains the target path with no trailing
-newline. A projection only selects a field. To transform it first, such as
-parsing JSON or splitting text, resolve the projection and perform the
-transformation in a separate step. `ev lisp` can select projections from
-replies already resolved in the program, but cannot schedule dependency
-graphs. Runner-backed sessions do not support `defer`.
+newline. A recipe can take projections from more than one prerequisite.
+For example, use the path and line number from a search match to read
+just that line:
+
+```lisp
+(let matches (defer "grep_files" {"path":"status.txt" "query":"rollover"})
+     line (defer "read_file" {"path":(get matches "data" "matches" 0 "path")
+                              "start_line":(get matches "data" "matches" 0 "line")
+                              "line_count":1})
+     (resolve (get line "data" "content")))
+```
+
+A projection only selects a field. To parse a JSON manifest and create
+one recipe per entry, first resolve the manifest, then parse it and make
+those recipes in a separate stage. A failed graph returns no partial
+result, even if an independent read succeeded. For a read that may be
+missing and should not fail the whole program, use a separate `try-call`.
+
+`ev lisp` can select projections from replies already resolved in the
+program, but cannot schedule dependency graphs. Runner-backed sessions
+do not support `defer`.
 
 For a [built-in GitHub read](tools.md#built-in-github-tools), the
 server can overlap calls in a plain `map`. Have the model select

@@ -874,6 +874,36 @@ fn github_graph_invalid_projection_never_admits_its_consumer_and_drains() {
 }
 
 #[test]
+fn github_graph_invalid_output_projection_cancels_and_drains_held_sibling() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let a (defer "{READ}" {{"id":"a"}})
+        b (defer "{READ}" {{"id":"b"}})
+        (resolve [b (get a "data" "missing")]))"#
+    );
+    let handle = start_program(&fixture, tools, &source);
+    let [fast, held] = two_open(&open);
+    fast.send(false).unwrap();
+    let result = handle.join().unwrap();
+    // Keep the slow gate held through the join. Only cancellation can end
+    // the read before the fixture watchdog, which reports a different error.
+    assert!(result.failed, "{}", result.text);
+    assert!(result.text.contains("missing key"), "{}", result.text);
+    assert_cancelled_reads(&fixture, 1);
+    let events = fixture.session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.get("codemode_result").is_some())
+            .count(),
+        2
+    );
+    drop(held);
+    fixture.finish();
+}
+
+#[test]
 fn github_graph_preflights_static_arguments_before_launching_any_read() {
     let fixture = Fixture::new();
     let (tools, open) = github_tools(&fixture.root);

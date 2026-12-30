@@ -6,6 +6,7 @@ use super::{
     Budget, DeferredCall, GraphDriver, GraphNode, Host, Limits, MAX_RECIPE_ARGUMENTS,
     MAX_RESOLVED_BYTES, ResolvedReply,
 };
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 #[derive(Default)]
@@ -88,9 +89,7 @@ impl Recipes {
         call_limit: u32,
         meter: &mut Meter,
     ) -> Result<Value, String> {
-        let mut demanded = vec![false; self.entries.len()];
-        let mut projected = false;
-        collect(value, &mut demanded, &mut projected, budget, meter)?;
+        let (mut output, mut demanded) = Output::prepare(value, &self.entries, budget, meter)?;
         // Edges only point to earlier identities, so one reverse pass closes
         // the demand without recursion, visiting each uncached recipe once.
         for id in (0..self.entries.len()).rev() {
@@ -102,7 +101,8 @@ impl Recipes {
         }
         if identities(&demanded).any(|id| {
             let entry = &self.entries[id as usize];
-            entry.reply.is_none() && (projected || entry.template.is_some())
+            entry.reply.is_none()
+                && (entry.template.is_some() || !output.selections[id as usize].is_empty())
         }) {
             let nodes = identities(&demanded)
                 .filter_map(|recipe| {
@@ -127,7 +127,7 @@ impl Recipes {
                 return Err("cancelled".into());
             }
             *calls += count;
-            return self.run_graph(&nodes, value, host, budget, meter);
+            return self.run_graph(&nodes, output, host, budget, meter);
         }
         let requests: Vec<_> = self
             .entries
@@ -181,13 +181,13 @@ impl Recipes {
                 self.entries[id].reply = Some(vm::envelope(result.reply, budget)?);
             }
         }
-        rebuild(value, &self.entries, budget, meter)
+        output.rebuild(&self.entries, budget, meter)
     }
 
     fn run_graph(
         &mut self,
         nodes: &[GraphNode],
-        value: &Value,
+        requested: Output<'_>,
         host: &mut dyn Host,
         budget: &mut Budget,
         meter: &mut Meter,
@@ -200,7 +200,7 @@ impl Recipes {
             budget,
             meter,
             room: limit,
-            value,
+            requested,
             output: None,
         };
         host.resolve_graph(nodes, limit, &mut driver)?;
@@ -245,8 +245,13 @@ fn identities(set: &[bool]) -> impl Iterator<Item = u32> + '_ {
 fn visit_refs(value: &Value, set: &mut [bool]) -> Result<(), String> {
     if value.unresolved() {
         match value {
-            Value::Recipe(reference) => {
-                *set.get_mut(reference.parts().0 as usize)
+            Value::Recipe(Reference::Envelope(_)) => {
+                return Err(
+                    "defer arguments cannot contain a whole unresolved recipe; use a data projection".into(),
+                );
+            }
+            Value::Recipe(Reference::Projection(projection)) => {
+                *set.get_mut(projection.0 as usize)
                     .ok_or("invalid recipe identity")? = true;
             }
             Value::Arr(array) => {
@@ -316,7 +321,7 @@ struct Driver<'a, 'cancel> {
     budget: &'a mut Budget,
     meter: &'a mut Meter<'cancel>,
     room: usize,
-    value: &'a Value,
+    requested: Output<'a>,
     output: Option<Value>,
 }
 
@@ -332,8 +337,16 @@ impl GraphDriver for Driver<'_, '_> {
         let entry = &self.entries[recipe as usize];
         let mut call = entry.call.clone();
         if let Some(template) = &entry.template {
-            let arguments = rebuild(template, self.entries, self.budget, self.meter)
-                .map_err(|error| format!("{} recipe {recipe} arguments: {error}", call.name))?;
+            let arguments = rebuild(
+                template,
+                self.budget,
+                self.meter,
+                &mut |reference, meter| {
+                    let (id, path) = reference.parts();
+                    select(reply(self.entries, id)?, path, meter)
+                },
+            )
+            .map_err(|error| format!("{} recipe {recipe} arguments: {error}", call.name))?;
             call.arguments = encode_arguments(&arguments, self.budget, false)?;
         }
         self.issued[i] = true;
@@ -350,7 +363,9 @@ impl GraphDriver for Driver<'_, '_> {
             return Err("resolver returned an unrequested or duplicate graph reply".into());
         }
         self.room -= result.reply.retained_bytes(self.room)?;
-        entry.reply = Some(vm::envelope(result.reply, self.budget)?);
+        let reply = vm::envelope(result.reply, self.budget)?;
+        self.requested.select(result.recipe, &reply, self.meter)?;
+        entry.reply = Some(reply);
         Ok(())
     }
 
@@ -362,15 +377,77 @@ impl GraphDriver for Driver<'_, '_> {
         {
             return Err("resolver did not complete the demanded recipe graph".into());
         }
-        self.output = Some(rebuild(self.value, self.entries, self.budget, self.meter)?);
+        self.output = Some(
+            self.requested
+                .rebuild(self.entries, self.budget, self.meter)?,
+        );
         Ok(())
     }
 }
 
-fn collect(
-    value: &Value,
+struct Selection<'a> {
+    path: &'a [Value],
+    selected: Option<Value>,
+}
+
+struct Output<'a> {
+    value: &'a Value,
+    selections: Vec<VecDeque<Selection<'a>>>,
+}
+
+impl<'a> Output<'a> {
+    fn prepare(
+        value: &'a Value,
+        entries: &[Recipe],
+        budget: &mut Budget,
+        meter: &mut Meter,
+    ) -> Result<(Self, Vec<bool>), String> {
+        let mut demanded = vec![false; entries.len()];
+        let mut output = Self {
+            value,
+            selections: (0..entries.len()).map(|_| VecDeque::new()).collect(),
+        };
+        collect(value, &mut demanded, &mut output.selections, budget, meter)?;
+        for id in identities(&demanded) {
+            if let Some(reply) = &entries[id as usize].reply {
+                output.select(id, reply, meter)?;
+            }
+        }
+        Ok((output, demanded))
+    }
+
+    fn select(&mut self, id: u32, reply: &Value, meter: &mut Meter) -> Result<(), String> {
+        for selection in &mut self.selections[id as usize] {
+            selection.selected = Some(select(reply, selection.path, meter)?);
+        }
+        Ok(())
+    }
+
+    fn rebuild(
+        &mut self,
+        entries: &[Recipe],
+        budget: &mut Budget,
+        meter: &mut Meter,
+    ) -> Result<Value, String> {
+        // the final walk visits each recipe's projections in the same order as
+        // collect, even if replies arrived out of order. Don't charge paths twice.
+        rebuild(self.value, budget, meter, &mut |reference, _| {
+            let (id, path) = reference.parts();
+            if path.is_empty() {
+                return Ok(reply(entries, id)?.clone());
+            }
+            self.selections[id as usize]
+                .pop_front()
+                .and_then(|selection| selection.selected)
+                .ok_or_else(|| "missing resolved recipe projection".into())
+        })
+    }
+}
+
+fn collect<'a>(
+    value: &'a Value,
     demanded: &mut [bool],
-    projected: &mut bool,
+    selections: &mut [VecDeque<Selection<'a>>],
     budget: &mut Budget,
     meter: &mut Meter,
 ) -> Result<(), String> {
@@ -384,16 +461,21 @@ fn collect(
             let (id, path) = reference.parts();
             let id = usize::try_from(id).map_err(|_| "invalid recipe identity")?;
             *demanded.get_mut(id).ok_or("invalid recipe identity")? = true;
-            *projected |= !path.is_empty();
+            if !path.is_empty() {
+                selections[id].push_back(Selection {
+                    path,
+                    selected: None,
+                });
+            }
         }
         Value::Arr(array) => {
             for item in &array.items {
-                collect(item, demanded, projected, budget, meter)?;
+                collect(item, demanded, selections, budget, meter)?;
             }
         }
         Value::Obj(object) => {
             for (_, item) in &object.entries {
-                collect(item, demanded, projected, budget, meter)?;
+                collect(item, demanded, selections, budget, meter)?;
             }
         }
         _ => unreachable!("unresolved value"),
@@ -401,11 +483,25 @@ fn collect(
     Ok(())
 }
 
+fn reply(entries: &[Recipe], id: u32) -> Result<&Value, String> {
+    entries
+        .get(id as usize)
+        .and_then(|entry| entry.reply.as_ref())
+        .ok_or_else(|| "missing resolved recipe reply".into())
+}
+
+fn select(mut reply: &Value, path: &[Value], meter: &mut Meter) -> Result<Value, String> {
+    for (segment, key) in path.iter().enumerate() {
+        reply = vm::get(reply, key, segment + 1, meter)?;
+    }
+    Ok(reply.clone())
+}
+
 fn rebuild(
     value: &Value,
-    entries: &[Recipe],
     budget: &mut Budget,
     meter: &mut Meter,
+    lookup: &mut impl FnMut(&Reference, &mut Meter) -> Result<Value, String>,
 ) -> Result<Value, String> {
     meter.charge(1)?;
     budget.values(1)?;
@@ -414,29 +510,24 @@ fn rebuild(
     }
     Ok(match value {
         Value::Recipe(reference) => {
-            let (id, path) = reference.parts();
-            let id = usize::try_from(id).map_err(|_| "invalid recipe identity")?;
-            let mut reply = entries
-                .get(id)
-                .and_then(|entry| entry.reply.as_ref())
-                .ok_or("missing resolved recipe reply")?;
-            for (segment, key) in path.iter().enumerate() {
-                reply = vm::get(reply, key, segment + 1, meter)?;
-            }
-            rebuild(reply, entries, budget, meter)?
+            let selected = lookup(reference, meter)?;
+            // a resolved reply value costs one visit in addition to the reference.
+            meter.charge(1)?;
+            budget.values(1)?;
+            selected
         }
         Value::Arr(array) => Value::array(
             array
                 .items
                 .iter()
-                .map(|item| rebuild(item, entries, budget, meter))
+                .map(|item| rebuild(item, budget, meter, lookup))
                 .collect::<Result<_, _>>()?,
         )?,
         Value::Obj(object) => Value::object_sorted(
             object
                 .entries
                 .iter()
-                .map(|(key, item)| Ok((key.clone(), rebuild(item, entries, budget, meter)?)))
+                .map(|(key, item)| Ok((key.clone(), rebuild(item, budget, meter, lookup)?)))
                 .collect::<Result<_, String>>()?,
         )?,
         _ => unreachable!("unresolved value"),
