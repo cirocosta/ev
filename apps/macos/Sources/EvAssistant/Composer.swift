@@ -232,7 +232,7 @@ extension Composer {
             // Match NSTextView's five-point line fragment padding. The
             // zero-width space gives a trailing newline its own line.
             Text(ComposerSizing.prefix(draft.text) + "\u{200B}")
-                .lineLimit(1 ... 10)
+                .lineLimit(1 ... ComposerSizing.lineLimit)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 5)
@@ -431,17 +431,20 @@ extension Composer {
 /// newline-ended paragraph so the line limit still binds. Long unbroken
 /// paragraphs keep the original text. The editable draft is never changed.
 enum ComposerSizing {
+    static let lineLimit = 10
+
     static func prefix(_ text: String) -> String {
         let bytes = text.utf8
-        guard bytes.count > 4096 else { return text }
+        let count = bytes.count
+        guard count > 4096 else { return text }
         var lines = 0
         var index = bytes.startIndex
-        for _ in 0..<min(16384, bytes.count) {
+        for _ in 0..<min(16384, count) {
             let byte = bytes[index]
             bytes.formIndex(after: &index)
             if byte == 10 {
                 lines += 1
-                if lines == 11 {
+                if lines == lineLimit + 1 {
                     guard let end = String.Index(index, within: text) else { return text }
                     return String(text[..<end])
                 }
