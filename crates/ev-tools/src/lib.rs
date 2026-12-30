@@ -288,7 +288,7 @@ impl ToolSet {
                         resolve(&self.directory, &a.cwd).display()
                     )),
                     ShellAction::Stop => Some(format!("stop {}", a.id)),
-                    ShellAction::Poll | ShellAction::List => None,
+                    ShellAction::Poll | ShellAction::Wait | ShellAction::List => None,
                 })
             }
             "experiment" => {
@@ -516,7 +516,11 @@ impl ToolSet {
     ) -> Result<ToolResult> {
         // a program's calls are serial, so a step waits as long as one call can.
         let step = returns == Returns::Data && action == ShellAction::Run;
-        let default = if step { 30000 } else { 10000 };
+        let default = if step || action == ShellAction::Wait {
+            MAX_YIELD_MS
+        } else {
+            10000
+        };
         let requested = a.yield_ms.unwrap_or(default);
         let wait = std::time::Duration::from_millis(requested.min(MAX_YIELD_MS));
         let observation = match action {
@@ -538,6 +542,16 @@ impl ToolSet {
                 call_id,
                 step,
             )?,
+            ShellAction::Wait => {
+                let rows =
+                    self.shells
+                        .wait(a.ids.as_deref().unwrap_or_default(), wait, cancelled)?;
+                return Ok(ToolResult::text(cap::shell_wait(
+                    &rows,
+                    requested,
+                    a.yield_time_ms.is_some(),
+                )?));
+            }
             ShellAction::Poll => self.shells.poll(&a.id, wait, cancelled)?,
             ShellAction::Stop => self.shells.stop(&a.id, a.force, cancelled)?,
         };
@@ -729,6 +743,10 @@ struct ShellArgs {
     #[serde(default)]
     id: String,
     #[serde(default)]
+    ids: Option<Vec<String>>,
+    #[serde(default)]
+    until: Option<String>,
+    #[serde(default)]
     yield_ms: Option<u64>,
     /// A spelling models often use for `yield_ms`; it only bounds how long
     /// the call observes, so reading it as `yield_ms` is harmless.
@@ -761,18 +779,39 @@ fn yield_alias(ms: Option<u64>, alias: Option<u64>) -> Result<Option<u64>> {
 enum ShellAction {
     Run,
     Poll,
+    Wait,
     Stop,
     List,
 }
 fn validate_shell(a: &ShellArgs) -> Result<ShellAction> {
+    if a.action != "wait" && (a.ids.is_some() || a.until.is_some()) {
+        return Err(ToolError("ids and until apply only to shell wait".into()));
+    }
     match a.action.as_str() {
         "" => Err(ToolError(
-            "shell needs a command to run, or an action: poll, stop, or list".into(),
+            "shell needs a command to run, or an action: poll, wait, stop, or list".into(),
         )),
         "run" if a.command.is_empty() => Err(ToolError("run needs a command".into())),
         "poll" | "stop" if a.id.is_empty() => Err(ToolError(format!("{} needs an id", a.action))),
         "run" => Ok(ShellAction::Run),
         "poll" => Ok(ShellAction::Poll),
+        "wait" => {
+            if !a.id.is_empty() || !a.command.is_empty() || !a.cwd.is_empty() || a.force {
+                return Err(ToolError(
+                    "wait takes ids, until, and yield_ms, not id, command, cwd, or force".into(),
+                ));
+            }
+            if a.until.as_deref().is_some_and(|until| until != "all") {
+                return Err(ToolError("shell wait only supports until: all".into()));
+            }
+            let ids = a.ids.as_deref().unwrap_or_default();
+            if !(1..=4).contains(&ids.len()) || ids.iter().any(String::is_empty) {
+                return Err(ToolError(
+                    "wait needs one to four nonempty shell ids".into(),
+                ));
+            }
+            Ok(ShellAction::Wait)
+        }
         "stop" => Ok(ShellAction::Stop),
         "list" => Ok(ShellAction::List),
         _ => Err(ToolError(format!("unknown action {:?}", a.action))),
@@ -1793,6 +1832,213 @@ mod tests {
         );
         assert_eq!(observation(&third)["output"], "");
     }
+    #[test]
+    fn deferred_skill_reads_only_cataloged_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        fs::write(&path, "cataloged body").unwrap();
+        let tools = set(dir.path());
+        let request = call("skill", json!({"location":path}));
+        assert!(!tools.can_defer_read("skill"));
+        assert!(tools.prepare_read(&request).is_err());
+        let tools = tools.with_skills(vec![ev_protocol::Skill {
+            path: path.to_str().unwrap().into(),
+            ..Default::default()
+        }]);
+        assert!(tools.can_defer_read("skill"));
+        assert!(tools.prepare_read_for_call(&request).is_err());
+        let (result, _, seen) = tools
+            .prepare_read(&request)
+            .unwrap()
+            .execute(&AtomicBool::new(false));
+        assert_eq!(result.text, "cataloged body");
+        assert!(!result.failed);
+        assert!(seen.is_none());
+        assert!(
+            tools
+                .prepare_read(&call("skill", json!({"location":"not cataloged"})))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn shell_wait_utility_eval() {
+        // keep commands, outputs, and scoring constant; vary collection only.
+        for count in [1, 2, 4] {
+            for strategy in ["grouped polls", "list + grouped polls", "wait"] {
+                let dir = tempfile::tempdir().unwrap();
+                let tools = set(dir.path());
+                let mut ids: Vec<_> = (0..count)
+                    .map(|index| {
+                        let command = format!("while [ ! -f release ]; do sleep .01; done; printf job-{index}; exit {index}");
+                        let result = run(&tools, "shell", json!({"command":command,"yield_ms":0}));
+                        let row = observation(&result);
+                        assert!(row["output"].as_str().unwrap().is_empty());
+                        row["id"].as_str().unwrap().to_owned()
+                    })
+                    .collect();
+                std::fs::write(dir.path().join("release"), "").unwrap();
+                let mut calls = 0;
+                let mut reply_bytes = 0;
+                if strategy.starts_with("list") {
+                    let list = run(&tools, "shell", json!({"action":"list"}));
+                    let discovered: Vec<_> = observation(&list)
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|row| row["id"].as_str().unwrap().to_owned())
+                        .collect();
+                    assert_eq!(discovered, ids);
+                    ids = discovered;
+                    calls += 1;
+                    reply_bytes += list.text.len();
+                }
+                let rows = if strategy == "wait" {
+                    let result = run(&tools, "shell", json!({"action":"wait","ids":ids}));
+                    calls += 1;
+                    reply_bytes += result.text.len();
+                    let reply = observation(&result);
+                    assert_eq!(reply["complete"], true);
+                    reply["results"].as_array().unwrap().clone()
+                } else {
+                    // the native scheduler can already issue disjoint polls in parallel.
+                    let results = std::thread::scope(|scope| {
+                        let tools = &tools;
+                        ids.iter()
+                            .map(|id| {
+                                scope.spawn(move || {
+                                    run(
+                                        tools,
+                                        "shell",
+                                        json!({"action":"poll","id":id,"yield_ms":30000}),
+                                    )
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .map(|job| job.join().unwrap())
+                            .collect::<Vec<_>>()
+                    });
+                    calls += results.len();
+                    reply_bytes += results
+                        .iter()
+                        .map(|result| result.text.len())
+                        .sum::<usize>();
+                    results.iter().map(observation).collect()
+                };
+                assert_eq!(rows.len(), count);
+                for (index, row) in rows.iter().enumerate() {
+                    assert_eq!(row["id"], ids[index]);
+                    assert_eq!(row["running"], false);
+                    assert_eq!(row["exit_code"], index);
+                    assert_eq!(row["output"], format!("job-{index}"));
+                }
+                println!(
+                    "jobs={count} strategy={strategy} correct={count}/{count} calls={calls} reply_bytes={reply_bytes}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shell_wait_timeout_and_failed_admission_do_not_stop_or_drain_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = set(dir.path());
+        let early = observation(&run(&tools, "shell", json!({"command":"exit 7"})));
+        let late = observation(&run(
+            &tools,
+            "shell",
+            json!({"command":"while [ ! -f release ]; do sleep .01; done; printf late","yield_ms":0}),
+        ));
+        let ids = json!([late["id"], early["id"]]);
+        let wait = call("shell", json!({"action":"wait","ids":ids,"yield_ms":0}));
+        assert_eq!(tools.read_policy(&wait), ReadPolicy::Serial);
+        assert_eq!(tools.effect(&wait).unwrap(), None);
+        let timed = observation(&tools.execute(&wait, &AtomicBool::new(false)));
+        assert_eq!(timed["complete"], false);
+        assert_eq!(timed["results"][0]["running"], true);
+        assert_eq!(timed["results"][1]["exit_code"], 7);
+        // release the job; rejected waits must not consume its output.
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let invalid = run(
+            &tools,
+            "shell",
+            json!({"action":"wait","ids":[late["id"],"missing"]}),
+        );
+        assert!(invalid.failed);
+        let duplicate = run(
+            &tools,
+            "shell",
+            json!({"action":"wait","ids":[late["id"],late["id"]]}),
+        );
+        assert!(duplicate.failed);
+        assert!(tools.execute(&wait, &AtomicBool::new(true)).failed);
+        let finished = observation(&run(&tools, "shell", json!({"action":"wait","ids":ids})));
+        assert_eq!(finished["complete"], true);
+        assert_eq!(finished["results"][0]["output"], "late");
+        assert_eq!(finished["results"][0]["output_end"], "eof");
+        let again = observation(&run(
+            &tools,
+            "shell",
+            json!({"action":"poll","id":late["id"],"yield_ms":0}),
+        ));
+        assert_eq!(again["output"], "");
+    }
+
+    #[test]
+    fn shell_wait_preserves_status_and_small_sibling_output_under_the_json_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = set(dir.path());
+        let start = |command: &str| {
+            let result = run(&tools, "shell", json!({"command":command,"yield_ms":0}));
+            observation(&result)["id"].clone()
+        };
+        let noisy = start("while [ ! -f release ]; do sleep .01; done; head -c 200000 /dev/zero");
+        let quiet = start("while [ ! -f release ]; do sleep .01; done; printf 'done'; exit 3");
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let request = call("shell", json!({"action":"wait","ids":[noisy,quiet]}));
+        let (result, _) = tools.execute_structured(&request, &AtomicBool::new(false));
+        assert!(result.text.len() <= MAX_OUTPUT);
+        let reply = observation(&result);
+        assert_eq!(reply["complete"], true);
+        assert_eq!(reply["results"][0]["truncated"], true);
+        assert_eq!(reply["results"][0]["output_bytes"], 200000);
+        assert_eq!(reply["results"][1]["output"], "done");
+        assert_eq!(reply["results"][1]["exit_code"], 3);
+        assert_eq!(reply["results"][1]["truncated"], false);
+    }
+
+    #[test]
+    fn shell_wait_reports_when_the_leader_exited_but_the_pipe_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = set(dir.path());
+        let leader = observation(&run(
+            &tools,
+            "shell",
+            json!({
+                "command":"(while [ ! -f release ]; do sleep .01; done; printf late) & exit 7"
+            }),
+        ));
+        assert_eq!(leader["exit_code"], 7);
+        let pending = observation(&run(
+            &tools,
+            "shell",
+            json!({"action":"wait","ids":[leader["id"]],"yield_ms":0}),
+        ));
+        assert_eq!(pending["complete"], false);
+        assert_eq!(pending["results"][0]["running"], false);
+        assert_eq!(pending["results"][0]["output_end"], "pending");
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let finished = observation(&run(
+            &tools,
+            "shell",
+            json!({"action":"wait","ids":[leader["id"]]}),
+        ));
+        assert_eq!(finished["complete"], true);
+        assert_eq!(finished["results"][0]["output_end"], "eof");
+        assert_eq!(finished["results"][0]["output"], "late");
+    }
+
     #[test]
     fn cancelling_observation_retains_the_process_and_collected_output() {
         let directory = tempfile::tempdir().unwrap();

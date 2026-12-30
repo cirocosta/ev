@@ -14,6 +14,7 @@ pub type ShellLocation = (usize, usize);
 pub struct Shells {
     processes: FxHashMap<ShellLocation, ShellProcess>,
     locations: FxHashMap<ShellLocation, ShellLocation>,
+    wait_locations: FxHashMap<ShellLocation, Vec<ShellLocation>>,
     ids: FxHashMap<String, ShellLocation>,
     observed_backgrounds: BTreeSet<ShellLocation>,
     revision: u64,
@@ -82,13 +83,19 @@ impl Shells {
     /// A reader that only needs process metadata can drop the output just
     /// indexed. This is local to the reader and leaves revisions unchanged.
     pub fn release_output(&mut self, at: ShellLocation, seq: u64) {
-        if let Some(origin) = self.locations.get(&at)
-            && let Some(process) = self.processes.get_mut(origin)
-            && let Some(last) = process.observations.last_mut()
-            && last.at == at
-            && last.seq == seq
+        for origin in self
+            .locations
+            .get(&at)
+            .into_iter()
+            .chain(self.wait_locations.get(&at).into_iter().flatten())
         {
-            last.output = None;
+            if let Some(process) = self.processes.get_mut(origin)
+                && let Some(last) = process.observations.last_mut()
+                && last.at == at
+                && last.seq == seq
+            {
+                last.output = None;
+            }
         }
     }
 
@@ -149,6 +156,10 @@ impl Shells {
         call: &ToolCall,
         result: &ToolResult,
     ) {
+        if call.name == "shell" && argument(call, "action") == "wait" {
+            self.wait_result(at, seq, call, result);
+            return;
+        }
         let origin = if self.processes.contains_key(&at) {
             at
         } else {
@@ -188,6 +199,67 @@ impl Shells {
         }
         self.locations.insert(at, origin);
         self.changed(origin);
+    }
+
+    fn wait_result(&mut self, at: ShellLocation, seq: u64, call: &ToolCall, result: &ToolResult) {
+        #[derive(Deserialize)]
+        struct WaitRows<'a> {
+            #[serde(borrow)]
+            results: Vec<Parsed<'a>>,
+        }
+        if result.failed || result.skipped || result.interrupted {
+            return;
+        }
+        let Some(ids) = call.arguments["ids"].as_array() else {
+            return;
+        };
+        let Ok(reply) = serde_json::from_str::<WaitRows<'_>>(&result.text) else {
+            return;
+        };
+        if ids.len() != reply.results.len()
+            || !(1..=4).contains(&ids.len())
+            || !ids
+                .iter()
+                .zip(&reply.results)
+                .all(|(id, row)| id.as_str() == Some(row.id.as_ref()))
+        {
+            return;
+        }
+        let mut origins = Vec::new();
+        for row in reply.results {
+            let Some(&origin) = self.ids.get(row.id.as_ref()) else {
+                continue;
+            };
+            if origins.contains(&origin) {
+                continue;
+            }
+            let Some(output) = row.output.and_then(|raw| ShellOutput::from_json(raw.get())) else {
+                continue;
+            };
+            if row.running == Some(true) {
+                self.observed_backgrounds.insert(origin);
+            }
+            self.processes
+                .get_mut(&origin)
+                .expect("indexed shell")
+                .observations
+                .push(ShellObservation {
+                    at,
+                    seq,
+                    running: row.running,
+                    exit_code: row.exit_code,
+                    output_warning: false,
+                    truncated: row.truncated,
+                    output: Some(output),
+                });
+            origins.push(origin);
+            self.changed(origin);
+        }
+        // Keep the wait itself as a normal tool row, not a single-process alias.
+        if !origins.is_empty() {
+            self.last_changed_entry = origins.iter().map(|origin| origin.0).min();
+            self.wait_locations.insert(at, origins);
+        }
     }
 }
 

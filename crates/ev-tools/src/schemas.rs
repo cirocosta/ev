@@ -11,8 +11,8 @@ fn build_core() -> Vec<Tool> {
     vec![
         spec(
             "shell",
-            "Run bash commands retained across turns. run starts command, and is the default when command is given; poll consumes new output; stop ends the process group; list shows handles. yield_ms bounds observation only, default 10000, maximum 30000.",
-            json!({"action":{"type":"string","enum":["run","poll","stop","list"]},"command":{"type":"string"},"cwd":{"type":"string"},"id":{"type":"string"},"yield_ms":{"type":"integer","minimum":0,"maximum":30000},"force":{"type":"boolean"}}),
+            "Run bash commands retained across turns. run starts command, and is the default when command is given; poll consumes new output for one id; wait takes 1–4 ids and joins all under one deadline, consuming unread output in request order. A timeout does not stop jobs. stop ends the process group; list shows handles. yield_ms bounds observation only, default 10000 (30000 for wait), maximum 30000.",
+            json!({"action":{"type":"string","enum":["run","poll","wait","stop","list"]},"command":{"type":"string"},"cwd":{"type":"string"},"id":{"type":"string"},"ids":{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":4,"uniqueItems":true},"until":{"type":"string","enum":["all"]},"yield_ms":{"type":"integer","minimum":0,"maximum":30000},"force":{"type":"boolean"}}),
             &[],
         ),
         spec(

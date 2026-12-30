@@ -190,9 +190,11 @@ After `assoc`, `info locals` lists `o` and `k` as `<released>`. The first
 
 ## Overlap reads in a session
 
-Use `defer` and `resolve` for independent file reads in the server's
-`codemode` tool. A plain `map` over `read_file` runs one call at a time.
-Each `resolve` can run up to four reads at once. Keep each reply
+Use `defer` and `resolve` for independent file, search, and cataloged
+`skill` reads in the server's `codemode` tool. A plain `map` over
+`read_file` runs one call at a time. Batch the recipes and reduce the
+replies in the same program. Local-only batches can run up to eight
+reads at once. Batches that include GitHub can run up to four. Keep each reply
 within 2 MiB after JSON escaping and the combined replies within
 8 MiB. A failed `resolve` returns no partial list.
 

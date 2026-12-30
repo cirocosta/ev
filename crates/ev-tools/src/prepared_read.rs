@@ -18,12 +18,14 @@ enum Read {
     File(files::ReadArgs),
     Glob(search::GlobArgs),
     Grep(search::GrepArgs),
+    Skill(ev_protocol::Skill, String),
     Mcp(std::sync::Arc<dyn crate::ToolExtension>, ToolCall),
 }
 
 impl ToolSet {
     pub fn can_defer_read(&self, name: &str) -> bool {
-        ev_protocol::READ_ONLY_TOOLS.contains(&name) || self.deferred_mcp(name).is_some()
+        (ev_protocol::deferred_local_read(name) && (name != "skill" || !self.skills.is_empty()))
+            || self.deferred_mcp(name).is_some()
     }
 
     fn deferred_mcp(&self, name: &str) -> Option<&std::sync::Arc<dyn crate::ToolExtension>> {
@@ -65,6 +67,20 @@ impl ToolSet {
                 let args: search::GrepArgs = decode(&call.arguments)?;
                 args.validate_recipe()?;
                 Read::Grep(args)
+            }
+            "skill" if !from_call && !self.skills.is_empty() => {
+                let args: crate::SkillArgs = decode(&call.arguments)?;
+                let skill = self
+                    .skills
+                    .iter()
+                    .find(|skill| skill.path == args.location)
+                    .ok_or_else(|| {
+                        ToolError(
+                            "skill location is not in the catalog; copy an advertised path exactly"
+                                .into(),
+                        )
+                    })?;
+                Read::Skill(skill.clone(), args.resource)
             }
             name if let Some(extension) = self.deferred_mcp(name) => match extension.effect(call) {
                 Some(Ok(None)) => Read::Mcp(extension.clone(), call.clone()),
@@ -122,6 +138,13 @@ impl PreparedRead {
             ),
             Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel).map(unseen),
             Read::Grep(args) => search::prepared_grep(&self.directory, &args, cancel).map(unseen),
+            Read::Skill(skill, resource) => {
+                let result =
+                    crate::skills::read(std::slice::from_ref(&skill), &skill.path, &resource)
+                        .map_or_else(ToolResult::failure, ToolResult::text);
+                let (result, data) = crate::result_with_data(result);
+                return (cap(result), data, None);
+            }
             Read::Mcp(extension, call) => {
                 let (result, data) = crate::result_with_data(
                     extension

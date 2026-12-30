@@ -293,11 +293,9 @@ impl Host<'_> {
 
 impl codemode::Host for Host<'_> {
     fn can_defer(&mut self, name: &str, from_call: bool) -> std::result::Result<bool, String> {
-        Ok(
-            (!from_call || !ev_protocol::READ_ONLY_TOOLS.contains(&name))
-                && self.offered.iter().any(|tool| tool.name == name)
-                && self.tools.can_defer_read(name),
-        )
+        Ok((!from_call || !ev_protocol::deferred_local_read(name))
+            && self.offered.iter().any(|tool| tool.name == name)
+            && self.tools.can_defer_read(name))
     }
 
     fn resolve(

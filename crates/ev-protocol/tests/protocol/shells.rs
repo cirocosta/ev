@@ -86,6 +86,49 @@ fn incremental_cross_turn_chunks_empty_poll_stop_and_late_bytes() {
 }
 
 #[test]
+fn wait_indexes_each_observation_without_aliasing_the_aggregate_call() {
+    let mut log = start();
+    for id in ["a", "b"] {
+        call(&mut log, id, "shell", json!({"command":id}));
+        result(&mut log, id, &obs(id, "", true));
+    }
+    call(
+        &mut log,
+        "wait",
+        "shell",
+        json!({"action":"wait","ids":["a","b"]}),
+    );
+    result(
+        &mut log,
+        "wait",
+        &json!({"complete":false,"results":[
+            {"id":"a","running":false,"exit_code":7,"output":"a bytes","output_end":"eof"},
+            {"id":"b","running":true,"exit_code":null,"output":"b bytes","output_end":"pending"}
+        ]}),
+    );
+    let mut transcript = replay(&log);
+    assert!(transcript.shells.process((0, 2)).is_none());
+    for (at, expected, exit_code) in [(0, "a bytes", Some(7)), (1, "b bytes", None)] {
+        let process = transcript.shells.process((0, at)).unwrap();
+        assert_eq!(process.observations.len(), 2);
+        let last = &process.observations[1];
+        assert_eq!(last.output.as_deref(), Some(expected));
+        assert_eq!(last.exit_code, exit_code);
+        assert_eq!(last.running, Some(exit_code.is_none()));
+    }
+    transcript
+        .shells
+        .release_output((0, 2), log.last().unwrap().seq);
+    for at in [0, 1] {
+        assert!(
+            transcript.shells.process((0, at)).unwrap().observations[1]
+                .output
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn result_sequence_not_call_order_and_experiment_origin() {
     let mut log = start();
     call(&mut log, "a", "experiment", json!({"command":"a"}));

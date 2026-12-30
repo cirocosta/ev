@@ -1,6 +1,53 @@
 //! Bounding what a tool returns to [`MAX_OUTPUT`].
 use crate::{MAX_OUTPUT, ToolResult};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+/// Keep every status row intact, even when JSON escaping expands its output.
+pub(crate) fn shell_wait(
+    rows: &[crate::shell::Observation],
+    requested: u64,
+    alias: bool,
+) -> crate::Result<String> {
+    let complete = rows
+        .iter()
+        .all(|row| !row.running && row.output_end != crate::shell::OutputEnd::Pending);
+    let mut results: Vec<_> = rows.iter().map(|row| {
+        json!({"id":row.id,"running":row.running,"exit_code":row.exit_code,
+               "output":row.output,"output_end":row.output_end,"output_encoding":row.output_encoding,
+               "output_bytes":row.facts().output_bytes,"truncated":row.truncated})
+    }).collect();
+    let mut budgets: Vec<_> = rows.iter().map(|row| row.output.len()).collect();
+    let mut envelope = json!({"complete":complete});
+    if requested > crate::MAX_YIELD_MS {
+        envelope["requested_yield_ms"] = json!(requested);
+        envelope["effective_yield_ms"] = json!(crate::MAX_YIELD_MS);
+    }
+    if alias {
+        envelope["notice"] = json!("yield_time_ms was read as yield_ms; the field is yield_ms");
+    }
+    loop {
+        envelope["results"] = Value::Array(results);
+        let text = serde_json::to_string(&envelope)?;
+        if text.len() <= MAX_OUTPUT {
+            return Ok(text);
+        }
+        let Value::Array(previous) = envelope["results"].take() else {
+            unreachable!("wait result rows");
+        };
+        results = previous;
+        let (index, budget) = budgets
+            .iter_mut()
+            .enumerate()
+            .max_by_key(|(_, budget)| **budget)
+            .expect("validated wait has rows");
+        assert!(*budget > 0, "resolved shell ids and status fit the reply");
+        *budget /= 2;
+        let row = &rows[index];
+        results[index]["output"] =
+            json!(cap_output(&row.output, *budget, row.facts().output_bytes));
+        results[index]["truncated"] = json!(true);
+    }
+}
 
 /// A shell observation within [`MAX_OUTPUT`], its output cut rather than its
 /// JSON, so that viewers still read it as an observation; `None` when `text`

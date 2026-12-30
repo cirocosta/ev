@@ -199,10 +199,16 @@ and nothing rolls back. Other tools and runner-backed sessions reject it.
 
 ## defer and resolve
 
-`defer` makes an inert recipe with concrete arguments for `read_file`,
-`glob_files`, `grep_files`, or selected independent `ev_github` reads (not
-`watch_pull_request` or `get_operation`); `resolve` runs the recipes in a value,
-overlapping at most four, and returns the same shape of `{text,data}` replies.
+When the next step needs several independent reads, prefer one
+`resolve` over serial `call`s. Build the recipes with `map`, then
+filter or summarize the replies before returning them.
+
+`defer` makes an inert recipe for `read_file`, `glob_files`, `grep_files`,
+`skill` (when offered), or selected independent `ev_github` reads (not
+`watch_pull_request` or `get_operation`). `resolve` returns `{text,data}`
+replies in input order. Local-only batches overlap up to eight reads;
+batches that include GitHub overlap up to four. Shell observations consume
+output: use ordinary `call` with shell `wait` for known handles, not `defer`.
 
 Unresolved recipes cannot be inspected or returned. A failed `resolve` returns
 no partial aggregate. A deferred read over 2 MiB after JSON escaping fails.

@@ -205,6 +205,11 @@ fn schedule_words(action: &str) -> (&'static str, &'static str, &'static str) {
 fn shell_verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
     let words = match argument(call, "action") {
         "poll" => ("check command", "Checking command", "Checked command"),
+        "wait" => (
+            "wait for commands",
+            "Waiting for commands",
+            "Waited for commands",
+        ),
         "stop" => (
             "request stop for command",
             "Requesting stop for command",

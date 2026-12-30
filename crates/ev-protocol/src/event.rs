@@ -156,8 +156,12 @@ pub fn independent_github_read(tool: &str) -> bool {
     )
 }
 
+pub fn deferred_local_read(name: &str) -> bool {
+    name == "skill" || READ_ONLY_TOOLS.contains(&name)
+}
+
 pub fn deferred_read_name(name: &str) -> bool {
-    READ_ONLY_TOOLS.contains(&name)
+    deferred_local_read(name)
         || name
             .strip_prefix("mcp__ev_github__")
             .is_some_and(independent_github_read)

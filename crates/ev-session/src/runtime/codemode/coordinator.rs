@@ -211,7 +211,7 @@ impl Demand {
 }
 
 fn budget_kind(request: &Request) -> usize {
-    usize::from(!ev_protocol::READ_ONLY_TOOLS.contains(&request.call.name.as_str()))
+    usize::from(!ev_protocol::deferred_local_read(&request.call.name))
 }
 
 pub(super) fn run(
@@ -220,7 +220,12 @@ pub(super) fn run(
     requests: Vec<Request>,
     demand: Demand,
 ) -> Result<Vec<ResolvedReply>, String> {
-    run_with(owner, budgets, requests, demand, 4, |task| {
+    let width = if requests.iter().all(|request| budget_kind(request) == 0) {
+        8
+    } else {
+        4
+    };
+    run_with(owner, budgets, requests, demand, width, |task| {
         thread::Builder::new().name("ev-read".into()).spawn(task)
     })
 }
@@ -577,6 +582,57 @@ mod tests {
                 }
                 event => panic!("unexpected {event:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn local_resolve_width_eval() {
+        for (label, width) in [("baseline", 4), ("candidate", 8)] {
+            let (send, events) = mpsc::channel();
+            let mut owner = owner(&send);
+            let budget = Arc::new(ReadBudget::new(16, 64));
+            let (requests, gates): (Vec<_>, Vec<_>) = (0..8)
+                .map(|recipe| request(recipe, &send, false, 1))
+                .unzip();
+            let worker = thread::spawn(move || {
+                let demand = Demand::new(0, 1024);
+                if label == "candidate" {
+                    run(&mut owner, [&budget, &budget], requests, demand)
+                } else {
+                    run_with(
+                        &mut owner,
+                        [&budget, &budget],
+                        requests,
+                        demand,
+                        4,
+                        |task| thread::Builder::new().spawn(task),
+                    )
+                }
+            });
+            let mut waves = 0;
+            for batch in gates.chunks(width) {
+                let mut started = 0;
+                while started < batch.len() {
+                    match events.recv_timeout(WATCHDOG).unwrap() {
+                        Event::Entered(_) => started += 1,
+                        Event::Admitted(_) | Event::Completed(_, false) => (),
+                        event => panic!("unexpected {event:?}"),
+                    }
+                }
+                for release in batch.iter().rev() {
+                    release.send(()).unwrap();
+                }
+                waves += 1;
+            }
+            let replies = worker.join().unwrap().unwrap();
+            // the coordinator returns completion order; Lisp resolves by recipe.
+            let mut recipes: Vec<_> = replies.iter().map(|r| r.recipe).collect();
+            recipes.sort_unstable();
+            assert_eq!(recipes, (0..8).collect::<Vec<_>>());
+            println!(
+                "local resolve {label}: reads={} configured_width={width} gated_waves={waves}",
+                replies.len()
+            );
         }
     }
 

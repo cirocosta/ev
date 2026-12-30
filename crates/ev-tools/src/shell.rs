@@ -54,7 +54,8 @@ const HEAD: usize = crate::MAX_OUTPUT / 2;
 
 /// Whether the output pipe can still deliver bytes. Process exit alone
 /// does not prove that all output has been read.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OutputEnd {
     #[default]
     Pending,
@@ -63,7 +64,8 @@ pub enum OutputEnd {
 }
 
 /// Whether decoding the observed chunk preserved the original bytes.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OutputEncoding {
     #[default]
     Utf8,
@@ -535,6 +537,56 @@ impl Manager {
         id.clone_into(&mut result.id);
         Ok(result)
     }
+    pub(crate) fn wait(
+        &self,
+        ids: &[String],
+        wait: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<Observation>> {
+        let deadline = Instant::now() + wait;
+        let mut processes = Vec::with_capacity(ids.len());
+        for id in ids {
+            let (process, _) = self.resolve(id)?;
+            if processes.iter().any(|prior| Arc::ptr_eq(prior, &process)) {
+                return Err(ToolError(format!(
+                    "shell {id:?} names a process already in ids"
+                )));
+            }
+            processes.push(process);
+        }
+        for process in &processes {
+            drop(process.await_state(deadline, cancelled, true));
+        }
+        // Inherited handles may have another observer. Do not block on it or
+        // consume any output if we cannot collect all rows together.
+        let _observers = processes
+            .iter()
+            .zip(ids)
+            .map(|(process, id)| {
+                process.observation.try_lock().map_err(|_| {
+                    ToolError(format!(
+                        "shell {id:?} is being observed; no wait output was consumed"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ToolError(
+                "shell wait interrupted before collecting output".into(),
+            ));
+        }
+        // After the cancellation check, finish the bounded collection even
+        // if cancellation arrives, so no consumed row is dropped.
+        Ok(processes
+            .iter()
+            .zip(ids)
+            .map(|(process, id)| {
+                let mut row = process.drain(lock(&process.state.0), true);
+                id.clone_into(&mut row.id);
+                row
+            })
+            .collect())
+    }
     pub fn stop(&self, id: &str, force: bool, cancelled: &AtomicBool) -> Result<Observation> {
         let (process, sink) = self.resolve(id)?;
         if let Some(sink) = sink {
@@ -880,9 +932,16 @@ impl Process {
         wait: Duration,
         cancelled: &AtomicBool,
     ) -> std::sync::MutexGuard<'_, State> {
-        let deadline = Instant::now() + wait;
+        self.await_state(Instant::now() + wait, cancelled, false)
+    }
+    fn await_state(
+        &self,
+        deadline: Instant,
+        cancelled: &AtomicBool,
+        complete_output: bool,
+    ) -> std::sync::MutexGuard<'_, State> {
         let mut state = lock(&self.state.0);
-        while state.ended.is_none()
+        while (state.ended.is_none() || (complete_output && state.output_end == OutputEnd::Pending))
             && Instant::now() < deadline
             && !cancelled.load(Ordering::Acquire)
         {
@@ -923,6 +982,15 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+        self.drain(state, complete_output)
+    }
+    /// Collect a snapshot with the observation gate held. This does not wait
+    /// on the process or pipe; complete-output callers also skip group scans.
+    fn drain(
+        &self,
+        mut state: std::sync::MutexGuard<'_, State>,
+        complete_output: bool,
+    ) -> Observation {
         let mut bytes = std::mem::take(&mut state.carry);
         // the last observation counted the carried bytes as written.
         let carried = bytes.len();

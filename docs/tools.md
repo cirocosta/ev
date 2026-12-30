@@ -66,6 +66,25 @@ The [journal](http-api.md) records byte counts separately from the
 tool response. Sum `message.facts.shell.output_bytes` for the run and
 its polls to count original bytes, even if decoding replaced characters.
 
+To collect several known handles together, use one `wait` call,
+including in Code Mode:
+
+```json
+{"action":"wait","ids":["sh1","sh2"],"until":"all","yield_ms":30000}
+```
+
+Pass one to four distinct handles. `all` is the default and only mode.
+The wait uses one deadline for command exit and output-reader completion.
+It returns `complete` and `results` in input order, even on timeout.
+`complete` means no listed command or output reader is still pending,
+not that the commands succeeded. Check each `exit_code` and `output_end`
+(`pending`, `eof`, or `aborted`). No command is stopped.
+
+Each row consumes unread output, like `poll`. If `truncated` is true,
+clipped bytes will not appear in a later poll. The aggregate reply keeps
+every status row even when it clips output. An invalid or busy handle,
+or cancellation before collection, leaves the buffers untouched.
+
 `{"action":"list"}` lists handles. A new assistant chapter inherits
 only the handles still running at handoff. Keep the chapter prefix
 when polling one, for example `1:sh2` for a shell from chapter 1.
