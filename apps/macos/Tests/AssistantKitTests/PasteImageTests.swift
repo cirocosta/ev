@@ -7,7 +7,7 @@ import Testing
 @Suite(.serialized) struct PasteImageTests {
     private func raster(width: Int, height: Int) throws -> CGImage {
         var pixels = Data(count: width * height * 4)
-        var seed: UInt64 = 0x91b0ceb8d14a3f52
+        var seed: UInt64 = 0x91B0_CEB8_D14A_3F52
         func next() -> UInt8 {
             seed ^= seed << 13
             seed ^= seed >> 7
@@ -33,7 +33,7 @@ import Testing
 
     private func noisyRGBA16(width: Int, height: Int) throws -> CGImage {
         var pixels = Data(count: width * height * 8)
-        var seed: UInt64 = 0x123456789abcdef0
+        var seed: UInt64 = 0x1234_5678_9ABC_DEF0
         pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
             for at in bytes.indices {
                 seed ^= seed << 13
@@ -61,6 +61,9 @@ import Testing
 
     private func pngReference(_ input: Data, limit: Int) throws -> Data {
         let source = try #require(CGImageSourceCreateWithData(input as CFData, nil))
+        // Match the size check before decoding. Reading properties can change
+        // how ImageIO applies unequal TIFF resolutions to a thumbnail.
+        _ = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil))
         let image = try #require(CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -74,7 +77,7 @@ import Testing
         return result as Data
     }
 
-    @Test func acceptedTIFFStillReturnsExactTransformedPNG() throws {
+    @Test func `accepted TIFF still returns exact transformed PNG`() throws {
         let image = try raster(width: 64, height: 48)
         let input = try encoded(image, type: "public.tiff", options: [
             kCGImagePropertyOrientation: 6,
@@ -92,7 +95,7 @@ import Testing
         #expect(png.height == 64)
     }
 
-    @Test func oversizedTIFFStillReturnsExactFallbackPNG() throws {
+    @Test func `oversized TIFF still returns exact fallback PNG`() throws {
         let image = try raster(width: 2300, height: 2300)
         let input = try encoded(image, type: "public.tiff", options: [
             kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 1],
@@ -107,7 +110,7 @@ import Testing
         #expect(pasted.resized)
     }
 
-    @Test func exact2048TIFFStillReturnsAcceptedPNG() throws {
+    @Test func `exact 2048 TIFF still returns accepted PNG`() throws {
         let input = try encoded(raster(width: 2048, height: 2048), type: "public.tiff")
         let reference = try pngReference(input, limit: 2048)
         try #require(reference.count <= 16 << 20)
@@ -117,7 +120,7 @@ import Testing
         #expect(!pasted.resized)
     }
 
-    @Test func incompressible2048ImagesRefuseOversizedFallback() throws {
+    @Test func `incompressible 2048 images refuse oversized fallback`() throws {
         let image = try noisyRGBA16(width: 2048, height: 2048)
         for format in ["public.tiff", "public.png"] {
             let input = try encoded(image, type: format)
@@ -132,33 +135,28 @@ import Testing
         }
     }
 
-    @Test func smallerTIFFKeepsExactFullSizeSettingsAndCap() throws {
-        // Characterize both maximum-size settings with square, non-square,
-        // rotated and anisotropic sources. The accepted bytes still use the
-        // original full-size limit, and over-cap results refuse as before.
-        let cases: [(width: Int, height: Int, options: [CFString: Any], output: (Int, Int), oversized: Bool)] = [
-            (1600, 1600, [:], (1600, 1600), true),
-            (1800, 1500, [kCGImagePropertyOrientation: 6], (1500, 1800), true),
-            (2047, 1900, [kCGImagePropertyOrientation: 8], (1900, 2047), true),
-            (
-                1600, 1600,
-                [kCGImagePropertyOrientation: 8, kCGImagePropertyDPIWidth: 72, kCGImagePropertyDPIHeight: 144],
-                (800, 1600), false,
-            ),
-            (1024, 1024, [:], (1024, 1024), false),
-        ]
-        for fixture in cases {
-            let image = try noisyRGBA16(width: fixture.width, height: fixture.height)
-            let input = try encoded(image, type: "public.tiff", options: fixture.options)
-            let full = try pngReference(input, limit: max(fixture.width, fixture.height))
+    @Test func `smaller TIFF keeps exact full size settings and cap`() throws {
+        /// Characterize both maximum-size settings with square, non-square,
+        /// rotated and anisotropic sources. The accepted bytes still use the
+        /// original full-size limit, and over-cap results refuse as before.
+        func check(
+            _ width: Int, _ height: Int, _ options: [CFString: Any],
+            output: (Int, Int), oversized: Bool, halfWidth: Bool = false,
+        ) throws {
+            let image = try noisyRGBA16(width: width, height: height)
+            let input = try encoded(image, type: "public.tiff", options: options)
+            let full = try pngReference(input, limit: max(width, height))
             let fallback = try pngReference(input, limit: 2048)
             #expect(full == fallback)
             let source = try #require(CGImageSourceCreateWithData(full as CFData, nil))
             let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
-            #expect(properties[kCGImagePropertyPixelWidth] as? Int == fixture.output.0)
-            #expect(properties[kCGImagePropertyPixelHeight] as? Int == fixture.output.1)
-            try #require((full.count > 16 << 20) == fixture.oversized)
-            if fixture.oversized {
+            let actualWidth = try #require(properties[kCGImagePropertyPixelWidth] as? Int)
+            let halved = halfWidth && actualWidth == output.0 / 2
+            #expect(actualWidth == output.0 || halved)
+            #expect(properties[kCGImagePropertyPixelHeight] as? Int == output.1)
+            let exceedsCap = full.count > 16 << 20
+            try #require(exceedsCap == (oversized && !halved))
+            if exceedsCap {
                 #expect(throws: DaemonError.invalid("Choose a PNG, JPEG or GIF up to 16 MiB.")) {
                     try PasteImage(input)
                 }
@@ -168,9 +166,20 @@ import Testing
                 #expect(!pasted.resized)
             }
         }
+        try check(1600, 1600, [:], output: (1600, 1600), oversized: true)
+        try check(1800, 1500, [kCGImagePropertyOrientation: 6], output: (1500, 1800), oversized: true)
+        try check(2047, 1900, [kCGImagePropertyOrientation: 8], output: (1900, 2047), oversized: true)
+        try check(1024, 1024, [:], output: (1024, 1024), oversized: false)
+        // ImageIO can preserve or halve the width for this DPI ratio.
+        // Pin the cap decision to the reference on this Mac.
+        let unequalDPI: [CFString: Any] = [
+            kCGImagePropertyOrientation: 8, kCGImagePropertyDPIWidth: 72, kCGImagePropertyDPIHeight: 144,
+        ]
+        try check(1600, 1600, unequalDPI, output: (1600, 1600), oversized: true, halfWidth: true)
+        try check(1024, 1024, unequalDPI, output: (1024, 1024), oversized: false, halfWidth: true)
     }
 
-    @Test func resizedTIFFRefusesOversizedFallback() throws {
+    @Test func `resized TIFF refuses oversized fallback`() throws {
         let input = try encoded(noisyRGBA16(width: 2049, height: 2049), type: "public.tiff")
         try #require(pngReference(input, limit: 2049).count > 16 << 20)
         try #require(pngReference(input, limit: 2048).count > 16 << 20)
@@ -179,7 +188,7 @@ import Testing
         }
     }
 
-    @Test func supportedSmallFormatsKeepOriginalBytes() throws {
+    @Test func `supported small formats keep original bytes`() throws {
         let image = try raster(width: 64, height: 48)
         for (type, suffix) in [("public.png", "png"), ("public.jpeg", "jpg"), ("com.compuserve.gif", "gif")] {
             let input = try encoded(image, type: type)
