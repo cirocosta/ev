@@ -2095,20 +2095,28 @@ mod tests {
             assert_eq!(ended["warning"].is_string(), warns, "{line}; {end}");
         }
         // stopped by a signal, not failed or finished.
-        let command = format!("{}; sleep 60", print(real));
+        let command = format!("{}; touch ready; exec sleep 60", print(real));
         let running = observation(&run(
             &tools,
             "shell",
-            json!({"command":command,"yield_ms":300}),
+            json!({"command":command,"yield_ms":0}),
         ));
         assert_eq!(running["running"], true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !directory.path().join("ready").exists() {
+            assert!(Instant::now() < deadline, "the output was never written");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let stopped = observation(&run(
             &tools,
             "shell",
             json!({"action":"stop","id":running["id"]}),
         ));
         assert_eq!(stopped["running"], false);
-        assert_ne!(stopped["exit_code"], 0, "{stopped}");
+        assert!(
+            stopped["exit_code"].as_i64().is_some_and(|code| code < 0),
+            "{stopped}"
+        );
         assert!(stopped.get("warning").is_none(), "{stopped}");
     }
     #[test]
