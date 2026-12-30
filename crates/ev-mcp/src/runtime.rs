@@ -1802,7 +1802,20 @@ done
         let spec = manager.select("local", "echo", &off).unwrap();
         manager.definitions();
         manager.call(&spec.name, &json!({}), &off).unwrap();
-        thread::sleep(Duration::from_millis(100));
+        let old = lines(&dir.path().join("pids")).remove(0);
+        let connection = manager
+            .peers
+            .get_mut("local")
+            .unwrap()
+            .connection
+            .as_mut()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !connection.exited() {
+            assert!(Instant::now() < until, "the reader did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(alive(&old), "the wrapper must still be running");
         let mut turns = Vec::new();
         for _ in 0..2 {
             manager.renew();
@@ -1811,6 +1824,36 @@ done
         assert_eq!(turns, [Ok("observed".into()), Ok("observed".into())]);
         assert_eq!(lines(&dir.path().join("pids")).len(), 2);
         manager.close();
+        assert!(!alive(&old));
+    }
+    #[test]
+    fn losing_stdout_during_a_call_does_not_replay_it() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let body = fs::read_to_string(&script).unwrap().replace(
+            r#"'"method":"tools/call"'*) printf"#,
+            r#"'"method":"tools/call"'*) echo "$line" >> calls; exec >&-; exec sleep 60; printf"#,
+        );
+        assert!(body.contains(">> calls"));
+        fs::write(script, body).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(
+            error.to_string().contains("may have taken effect"),
+            "{error}"
+        );
+        let later = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(later.to_string().contains("earlier"), "{later}");
+        manager.close();
+        let pids = lines(&dir.path().join("pids"));
+        assert_eq!(pids.len(), 1);
+        assert!(!alive(&pids[0]));
+        assert_eq!(lines(&dir.path().join("calls")).len(), 1);
     }
     #[test]
     fn a_changed_definition_retires_the_kept_server_without_waiting() {
@@ -3011,7 +3054,7 @@ done
     #[test]
     fn a_timed_out_call_names_the_timeout_and_is_not_repeated() {
         let (dir, config) = fixture();
-        let server = stdio_server(dir.path());
+        let server = counted_server(dir.path());
         let script = dir.path().join("server.sh");
         let hanging = fs::read_to_string(&script).unwrap().replace(
             "case \"$line\" in",
@@ -3033,6 +3076,10 @@ done
         );
         let later = manager.call(&spec.name, &json!({}), &off).unwrap_err();
         assert!(later.to_string().contains("earlier"), "{later}");
+        manager.close();
+        let pids = lines(&dir.path().join("pids"));
+        assert_eq!(pids.len(), 1);
+        assert!(!alive(&pids[0]));
     }
     #[test]
     fn a_catalog_failure_before_a_call_says_the_call_was_not_sent() {
