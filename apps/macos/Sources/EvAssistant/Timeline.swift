@@ -270,21 +270,8 @@ final class MessageScroll: NSScrollView {
         }
         // Move from the far end on insertion so overlapping keys survive.
         let shift = added.count - removed.count
-        if shift != 0 {
-            let tail = removed.upperBound ..< previousCount
-            if tail.count / 4 > max(heights.count, prepared.count),
-               heights.keys.allSatisfy({ $0 < previousCount }),
-               prepared.keys.allSatisfy({ $0 < previousCount })
-            {
-                Self.shiftCachedRows(&heights, from: tail.lowerBound, by: shift)
-                Self.shiftCachedRows(&prepared, from: tail.lowerBound, by: shift)
-            } else {
-                for offset in 0 ..< tail.count {
-                    let row = shift > 0 ? tail.upperBound - offset - 1 : tail.lowerBound + offset
-                    heights[row + shift] = heights.removeValue(forKey: row)
-                    prepared[row + shift] = prepared.removeValue(forKey: row)
-                }
-            }
+        if shift != 0, removed.upperBound != previousCount {
+            Self.shiftCaches(&heights, &prepared, tail: removed.upperBound ..< previousCount, by: shift)
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
@@ -295,9 +282,29 @@ final class MessageScroll: NSScrollView {
         }
     }
 
+    /// Move both row caches after the removed range has been cleared.
+    /// Keep the dense fallback if a stale key could intersect the destination.
+    static func shiftCaches<Height, Host>(
+        _ heights: inout [Int: Height], _ prepared: inout [Int: Host], tail: Range<Int>, by shift: Int,
+    ) {
+        if tail.count / 4 > max(heights.count, prepared.count),
+           heights.keys.allSatisfy({ $0 < tail.upperBound }),
+           prepared.keys.allSatisfy({ $0 < tail.upperBound })
+        {
+            shiftCachedRows(&heights, from: tail.lowerBound, by: shift)
+            shiftCachedRows(&prepared, from: tail.lowerBound, by: shift)
+        } else {
+            for offset in 0 ..< tail.count {
+                let row = shift > 0 ? tail.upperBound - offset - 1 : tail.lowerBound + offset
+                heights[row + shift] = heights.removeValue(forKey: row)
+                prepared[row + shift] = prepared.removeValue(forKey: row)
+            }
+        }
+    }
+
     /// Sparse visited rows don't require walking every absent key in a
     /// long retained suffix. Keep the same directional move order.
-    private static func shiftCachedRows<Value>(_ cache: inout [Int: Value], from first: Int, by shift: Int) {
+    static func shiftCachedRows<Value>(_ cache: inout [Int: Value], from first: Int, by shift: Int) {
         let keys = cache.keys.filter { $0 >= first }.sorted(by: shift > 0 ? (>) : (<))
         for row in keys {
             cache[row + shift] = cache.removeValue(forKey: row)
