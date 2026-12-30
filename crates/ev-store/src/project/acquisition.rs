@@ -1219,7 +1219,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_restart_recovers_a_fetch_whose_process_id_is_in_use_again() {
+    async fn an_earlier_versions_fetch_is_left_alone_until_its_group_is_gone() {
         let (source, state) = (private_directory(), private_directory());
         git(source.path(), &["init", "-b", "main"], None);
         let commit = ["commit", "--allow-empty", "-m", "one"];
@@ -1237,19 +1237,27 @@ mod tests {
             selections: &[("refs/heads/main", "main")],
         };
         drop(start.record().unwrap());
-        // a record written before Git held its lock names a process group,
-        // and another program can lead a group of that number by now.
-        let mut other = Command::new("sleep");
-        other.arg("30").kill_on_drop(true);
-        other.as_std_mut().process_group(0);
-        let other = other.spawn().unwrap();
+        // Git holds no lock on a record that names its process group instead.
+        let mut writer = Command::new("sleep");
+        writer.arg("30").kill_on_drop(true);
+        writer.as_std_mut().process_group(0);
+        let mut writer = writer.spawn().unwrap();
         let record = cache.with_extension("fetch");
         let mut saved: serde_json::Value =
             serde_json::from_slice(&stdfs::read(&record).unwrap()).unwrap();
-        saved["group"] = other.id().unwrap().into();
-        fs::replace(&record, &serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(saved.get("group").is_none());
+        saved["group"] = writer.id().unwrap().into();
+        let saved = serde_json::to_vec(&saved).unwrap();
+        fs::replace(&record, &saved).unwrap();
+        let left = cache.join(cache_ref("main")).with_extension("lock");
+        fs::replace(&left, b"").unwrap();
+        let refused = provisioner.resolve(&definition, &cancel).await;
+        assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+        assert!(left.exists());
+        assert_eq!(stdfs::read(&record).unwrap(), saved);
+        writer.kill().await.unwrap();
         provisioner.resolve(&definition, &cancel).await.unwrap();
-        assert!(!record.exists());
+        assert!(!left.exists() && !record.exists());
     }
 
     async fn orphan_pack_writer(
