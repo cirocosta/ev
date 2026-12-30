@@ -421,8 +421,7 @@ fn rebuild(
                 .and_then(|entry| entry.reply.as_ref())
                 .ok_or("missing resolved recipe reply")?;
             for (segment, key) in path.iter().enumerate() {
-                meter.charge(1)?;
-                reply = vm::get(reply, key, segment + 1)?;
+                reply = vm::get(reply, key, segment + 1, meter)?;
             }
             rebuild(reply, entries, budget, meter)?
         }
