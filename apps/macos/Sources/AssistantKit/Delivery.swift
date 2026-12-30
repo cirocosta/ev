@@ -26,10 +26,11 @@ package struct Submission: Identifiable, Codable, Equatable, Sendable {
     /// Freeze the actual wire text. The extra metadata only restores
     /// removable chips if this message needs attention after a relaunch.
     let references: [FileReference]?
+    package static let filePrefix = "File: "
 
     static func compose(_ text: String, _ references: [FileReference]) -> String {
         guard !references.isEmpty else { return text }
-        let suffix = references.map(\.location).joined(separator: "\n")
+        let suffix = references.map { filePrefix + $0.location }.joined(separator: "\n")
         return text.isEmpty ? suffix : text + "\n\n" + suffix
     }
 
@@ -38,7 +39,12 @@ package struct Submission: Identifiable, Codable, Equatable, Sendable {
         guard !references.isEmpty,
               references.allSatisfy({ FileReference.valid($0.path) && ($0.lines?.lowerBound ?? 1) > 0 })
         else { return nil }
-        let ending = Self.compose("", references)
+        // Older drafts froze bare paths. Never rewrite their wire text on retry.
+        return removingSuffix(Self.compose("", references))
+            ?? removingSuffix(references.map(\.location).joined(separator: "\n"))
+    }
+
+    private func removingSuffix(_ ending: String) -> String? {
         if text.utf8.elementsEqual(ending.utf8) {
             return ""
         }

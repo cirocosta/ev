@@ -207,7 +207,15 @@ struct Home: View {
         .disabled(workspace.browsing && !voice.dictating)
         .overlay {
             if let browser = workspace.browser, workspace.browsing {
-                WorkspaceScreen(browser: browser)
+                VStack(spacing: 0) {
+                    WorkspaceScreen(browser: browser)
+                    if voice.dictating {
+                        Divider()
+                        DictationBar(voice: voice)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(.bar)
+                    }
+                }
             }
         }
         .onChange(of: Workspace.Scope(book), initial: true) {

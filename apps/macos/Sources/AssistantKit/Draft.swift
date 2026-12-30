@@ -229,7 +229,7 @@ package final class Draft: Identifiable {
     }
 
     private func matches(_ input: Submission) -> Bool {
-        input.text == message && input.references ?? [] == references && input.attachments == attachments
+        input.draftText == text && input.references ?? [] == references && input.attachments == attachments
     }
 
     private func finish(_ input: Submission) {

@@ -5,8 +5,8 @@ struct FileMatches: Sendable {
     let files: [FileReference]
     let more: Bool
 
-    /// Rank the basename before a partial path. Keep the server's order
-    /// within each group and bound the number of rows sent to the window.
+    /// Rank an exact path before basenames, even beyond the row cap.
+    /// Preserve the server's order within each group.
     @concurrent static func find(_ query: String, in index: WorkspacePaths, root: String) async throws -> Self {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let address = FileReference.parse(query, root: root)
@@ -25,7 +25,9 @@ struct FileMatches: Sendable {
             let match = FileReference(file, lines: address?.lines)
             let name = value.split(separator: "/").last ?? ""
             total += 1
-            if value == search || name == search {
+            if let address, file.utf8.elementsEqual(address.path.utf8) {
+                exact.insert(match, at: 0)
+            } else if value == search || name == search {
                 if exact.count < limit {
                     exact.append(match)
                 }

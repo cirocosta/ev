@@ -68,6 +68,57 @@ private func workspaceKey(_ sample: SampleChapter) throws -> WorkspaceKey {
     #expect(!FileReference.valid("dir/line\u{2028}break"))
 }
 
+@Test func `workspace sent references keep spaces and whole filenames`() throws {
+    let files = [
+        FileReference("Sources/Foo Bar.swift", lines: 7 ... 7),
+        FileReference("Other File.swift", lines: 3 ... 6),
+        FileReference("Tests/Helper.txt"),
+        FileReference("Sources/Plain.swift", lines: 1 ... 3),
+        FileReference("Makefile", lines: 7 ... 7),
+        FileReference("Cargo.lock"),
+        FileReference(".gitignore"),
+        FileReference("app/[id]/page.tsx", lines: 9 ... 9),
+    ]
+    let message = Submission.compose("Why here?", files)
+    let result = SourceLinks.userMessage(message)
+    let links = result.runs.compactMap(\.link).compactMap { FileReference.link($0, root: project) }
+    #expect(links == files)
+    let saved = try Submission(SampleChapter().view(), text: "Why here?", references: files)
+    #expect(saved.text == message)
+    #expect(saved.draftText == "Why here?")
+    let single = Submission.compose("", [files[2]])
+    let linksOnly = SourceLinks.userMessage(single).runs.compactMap(\.link)
+    #expect(linksOnly.compactMap { FileReference.link($0, root: project) } == [files[2]])
+}
+
+@Test @MainActor func `workspace recovers the original draft without changing an earlier send`() throws {
+    let temp = TemporaryOutbox()
+    defer { withExtendedLifetime(temp) {} }
+    let view = try SampleChapter().view()
+    let file = FileReference("Other File.swift", lines: 7 ... 9)
+    let saved = try Submission(view, text: "Why?", references: [file])
+    let encoded = try JSONEncoder().encode(saved)
+    var prior = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    let oldText = "Why?\n\nOther File.swift:7-9"
+    prior["text"] = oldText
+    let restored = try JSONDecoder().decode(Submission.self, from: JSONSerialization.data(withJSONObject: prior))
+    #expect(restored.text == oldText)
+    #expect(restored.id == saved.id)
+    #expect(restored.draftText == "Why?")
+    let send = SavedSend(input: restored, takingControl: false)
+    #expect(send.valid)
+    let draft = Draft(restoring: send, outbox: temp.store)
+    #expect(draft.restriction(in: view) == nil)
+    draft.text = "Something else"
+    #expect(draft.restriction(in: view) != nil)
+}
+
+@Test func `workspace keeps inline citations separate from generated file lines`() {
+    let result = SourceLinks.userMessage("./foo.swift:7 and bar.swift:9")
+    let paths = result.runs.compactMap(\.link).compactMap { FileReference.link($0, root: project)?.location }
+    #expect(paths == ["foo.swift:7", "bar.swift:9"])
+}
+
 @Test @MainActor func `workspace draft recovery`() async throws {
     let temp = TemporaryOutbox()
     defer { withExtendedLifetime(temp) {} }
@@ -77,14 +128,14 @@ private func workspaceKey(_ sample: SampleChapter) throws -> WorkspaceKey {
     let draft = Draft(target: view.target, outbox: temp.store)
     #expect(draft.add(file))
     #expect(draft.hasContent)
-    #expect(draft.message == "Sources/A.swift:18-20")
+    #expect(draft.message == "File: Sources/A.swift:18-20")
     draft.text = "Why here?\r"
     #expect(draft.add(file))
     #expect(draft.add(FileReference("Other.kt")))
     #expect(!draft.add(FileReference("../outside")))
     #expect(draft.references.count == 2)
     draft.remove(FileReference("Other.kt"))
-    #expect(draft.message == "Why here?\r\n\nSources/A.swift:18-20")
+    #expect(draft.message == "Why here?\r\n\nFile: Sources/A.swift:18-20")
     let script = ScriptedHTTP(on: sample.domain, [.failure(.unavailable("dropped"))])
     #expect(await script.calls.isEmpty)
     await draft.send(view, via: Daemon(http: script))
