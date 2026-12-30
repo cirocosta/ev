@@ -747,6 +747,91 @@ fn start_program(
 }
 
 #[test]
+fn cached_content_does_not_observe_a_newer_human_save() {
+    let _guard = lock(&crate::tests::HUMAN_SAVES);
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let file (defer "read_file" {{"path":"read-0"}})
+             (do (resolve (get file "data" "total_lines"))
+                 (call "{READ}" {{"id":"hold"}})
+                 (resolve (get file "data" "content"))
+                 (call "write_file" {{"path":"read-0" "content":"model"}})))"#
+    );
+    let handle = start_program(&fixture, tools, &source);
+    let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(id, "hold");
+    let file = fixture.root.join("read-0");
+    ev_tools::files::coordination::coordinate(&file, |key| {
+        ev_tools::files::atomic_write(&file, "human").unwrap();
+        ev_tools::files::coordination::human_saved(key);
+    })
+    .unwrap();
+    release.send(false).unwrap();
+    let result = handle.join().unwrap();
+    assert!(
+        result.failed && result.text.contains("native human editor"),
+        "{}",
+        result.text
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "human");
+    assert_eq!(
+        fixture
+            .session
+            .events()
+            .iter()
+            .filter(|e| e["codemode_call"]["call"]["name"] == "read_file")
+            .count(),
+        1
+    );
+    fixture.finish();
+}
+
+#[test]
+fn github_graph_counts_blocked_reads_toward_the_remote_width() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let file (defer "read_file" {{"path":"read-0"}})
+                children (map id ["a" "b" "c" "d" "e" "f" "g" "h"]
+                  (defer "{READ}" {{"id":id "next":(get file "data" "content")}}))
+             (resolve children))"#
+    );
+    let handle = start_program(&fixture, tools, &source);
+    // At demand only the local read is ready. The remote pool has 16 slots,
+    // so only the per-program limit can hold the fifth child back.
+    for wave in 0..2 {
+        let batch: Vec<_> = (0..4)
+            .map(|_| open.recv_timeout(WATCHDOG).unwrap())
+            .collect();
+        if wave == 0 {
+            assert!(matches!(
+                open.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+        }
+        for (_, release) in batch {
+            release.send(false).unwrap();
+        }
+    }
+    let result = handle.join().unwrap();
+    assert!(!result.failed, "{}", result.text);
+    // Admission precedes worker entry. Check the journal too in case the OS
+    // delayed starting a fifth worker until after we opened the gates.
+    let (mut pending, mut peak) = (0usize, 0);
+    for event in fixture.session.events() {
+        match event["type"].as_str() {
+            Some("codemode.call") => pending += 1,
+            Some("codemode.result") => pending -= 1,
+            _ => continue,
+        }
+        peak = peak.max(pending);
+    }
+    assert_eq!((peak, pending), (4, 0));
+    fixture.finish();
+}
+
+#[test]
 fn github_graph_starts_ready_consumer_before_unrelated_read_finishes() {
     let fixture = Fixture::new();
     let (tools, open) = github_tools(&fixture.root);

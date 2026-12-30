@@ -3296,6 +3296,7 @@ mod compaction_tests {
     }
     #[test]
     fn human_save_during_compaction_does_not_shift_the_retained_suffix() {
+        let _saves = lock(&crate::tests::HUMAN_SAVES);
         with_compaction_session(|session, request| {
             let cwd = text(&lock(&session.inner).state.session, "cwd").to_owned();
             std::fs::write(std::path::Path::new(&cwd).join("editable"), "before").unwrap();

@@ -15,7 +15,9 @@ use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
 use ev_tools::codemode::{
     self, Data, DeferredCall, GraphDriver, GraphNode, Program, Reply, ResolvedReply,
 };
+use ev_tools::files::coordination::Seen;
 use ev_tools::{ToolResult, ToolSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -227,6 +229,8 @@ struct Host<'a> {
     /// A journal failure; the turn cannot continue.
     fatal: Option<SessionError>,
     attachments: Attachments,
+    /// Hold the original save generation until a resolve delivers the file.
+    pending_reads: BTreeMap<u32, Seen>,
     stage: u32,
 }
 
@@ -325,6 +329,12 @@ impl codemode::Host for Host<'_> {
         }
         requests.sort_by_key(|request| request.recipe);
         self.resolve_prepared(requests.into(), demand)
+    }
+
+    fn resolved_content(&mut self, recipe: u32) {
+        if let Some(read) = self.pending_reads.remove(&recipe) {
+            read.commit();
+        }
     }
 
     fn resolve_graph(
@@ -445,6 +455,7 @@ impl<'a> Host<'a> {
             ledger: Vec::new(),
             fatal: None,
             attachments: Attachments::default(),
+            pending_reads: BTreeMap::new(),
             stage: 0,
         }
     }
@@ -591,6 +602,9 @@ impl coordinator::Owner for Host<'_> {
         self.ledger.push(ledger_line(&admission.call, result));
         if !observation.result.failed {
             self.completed += 1;
+            if let Some(read) = observation.seen.take() {
+                self.pending_reads.insert(admission.recipe, read);
+            }
             self.attachments
                 .keep(std::mem::take(&mut observation.result.attachments));
         }

@@ -34,7 +34,7 @@ pub(super) struct Observation {
     pub execution: Option<DeferredExecution>,
     pub interrupted: bool,
     finished: Option<Instant>,
-    seen: Option<Seen>,
+    pub(super) seen: Option<Seen>,
 }
 
 impl Observation {
@@ -330,7 +330,6 @@ fn run_with<'a>(
     let mut stop: Option<String> = None;
     let mut failure: Option<(u32, String)> = None;
     let mut replies = Vec::with_capacity(pending.len());
-    let mut seen = Vec::new();
     let mut captured = 0;
     let max_reply_bytes = if from_calls {
         max_reply_bytes
@@ -393,12 +392,7 @@ fn run_with<'a>(
                                 graph.driver.accept(result)
                             };
                             match accepted {
-                                Ok(exposes_content) => {
-                                    if exposes_content {
-                                        seen.extend(observation.seen);
-                                    }
-                                    completed |= 1 << admission.recipe;
-                                }
+                                Ok(()) => completed |= 1 << admission.recipe,
                                 Err(error) => {
                                     stop = Some(error);
                                     jobs.cancel();
@@ -406,7 +400,6 @@ fn run_with<'a>(
                             }
                         } else {
                             replies.push(result);
-                            seen.extend(observation.seen);
                         }
                     }
                     Err(error) => {
@@ -433,7 +426,6 @@ fn run_with<'a>(
         }
         if stop.is_some() || failure.is_some() {
             replies.clear();
-            seen.clear();
             if active == 0 {
                 break;
             }
@@ -522,13 +514,6 @@ fn run_with<'a>(
     }
     if let Some(error) = stop {
         return Err(error);
-    }
-    if let Some(graph) = &mut graph {
-        graph.driver.finish()?;
-    }
-    // the program gets these replies, so only now did these reads show it anything.
-    for read in seen {
-        read.commit();
     }
     Ok(replies)
 }
@@ -783,10 +768,7 @@ mod tests {
                     from_call: false,
                 })
             }
-            fn accept(&mut self, _: ResolvedReply) -> Result<bool, String> {
-                Ok(false)
-            }
-            fn finish(&mut self) -> Result<(), String> {
+            fn accept(&mut self, _: ResolvedReply) -> Result<(), String> {
                 Ok(())
             }
         }
