@@ -598,6 +598,10 @@ fn an_interrupt_ends_a_turn_that_a_failed_write_stopped() {
     assert_eq!(info["status"], "running");
     let activity = text(&info, "activity");
     assert!(activity.contains("injected sync failure"), "{activity}");
+    assert!(
+        activity.contains("journal repair is required"),
+        "{activity}"
+    );
 
     // the disk can still be full.
     lock(&session.inner).journal.fail_next_sync();

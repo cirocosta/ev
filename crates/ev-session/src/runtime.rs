@@ -318,7 +318,8 @@ impl Session {
         if let Some(error) = &owner.broken
             && owner.state.turn.is_some()
         {
-            let activity = format!("stopped: {error}; interrupt or send a message to recover");
+            let activity =
+                format!("stopped: {error}; journal repair is required before further work");
             owner.activity.clone_from(&activity);
             owner.provider_retry = None;
             self.summary_changed();
