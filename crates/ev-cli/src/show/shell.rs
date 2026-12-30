@@ -66,7 +66,7 @@ impl<'a> Shell<'a> {
                     && later.exit_code == Some(code)
                     && transcript.tool(later.at.0, later.at.1).is_some_and(|call| {
                         let action = &call.call.arguments["action"];
-                        (action == "poll" || include_stop && action == "stop")
+                        (action == "poll" || action == "wait" || include_stop && action == "stop")
                             && call.result.as_ref().is_some_and(|result| {
                                 result.seq == later.seq && !result.interrupted && !result.skipped
                             })

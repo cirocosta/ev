@@ -338,6 +338,35 @@ impl Summary {
             }
             return None;
         }
+        if action == "wait" {
+            if let Some(rows) = value.and_then(|value| value["results"].as_array()) {
+                let pending = rows
+                    .iter()
+                    .filter(|row| row["running"] == true || row["output_end"] == "pending")
+                    .count();
+                let failed = rows
+                    .iter()
+                    .filter(|row| row["exit_code"].as_i64().is_some_and(|code| code != 0))
+                    .count();
+                self.detail = format!("{} commands", rows.len());
+                if pending > 0 {
+                    append(&mut self.status, &format!("{pending} pending"));
+                }
+                if failed > 0 {
+                    append(&mut self.status, &format!("{failed} nonzero"));
+                    self.attention = true;
+                    self.failed = true;
+                }
+                if rows
+                    .iter()
+                    .any(|row| row["truncated"] == true || row["output_end"] == "aborted")
+                {
+                    append(&mut self.status, "incomplete output");
+                    self.attention = true;
+                }
+            }
+            return None;
+        }
         let shell = result.facts.and_then(|facts| facts.shell.as_ref());
         let exit = shell
             .and_then(|shell| shell.exit_code)
@@ -604,6 +633,7 @@ fn verb<'a>(name: &'a str, action: &str) -> &'a str {
         "capability_search" => "discover",
         "shell" => match action {
             "poll" => "observe",
+            "wait" => "wait",
             "stop" => "stop",
             "list" => "list",
             "" | "run" => "run",

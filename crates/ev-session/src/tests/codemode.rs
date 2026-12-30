@@ -92,6 +92,46 @@ fn program_reduces_tool_data_without_sending_it_to_the_model() {
 }
 
 #[test]
+fn program_joins_known_shells_and_returns_only_the_needed_fields() {
+    let start = Message {
+        role: "assistant".into(),
+        tool_calls: (0..2)
+            .map(|n| ToolCall {
+                id: format!("job-{n}"),
+                name: "shell".into(),
+                arguments: json!({"command":format!("while [ ! -f release ]; do sleep .01; done; printf job-{n}; exit {n}"),"yield_ms":0}),
+            })
+            .collect(),
+        ..Message::default()
+    };
+    let source = r#"(let jobs (get (call "shell" {"action":"list"}) "data")
+                         ids (map job jobs (get job "id"))
+                         gate (call "write_file" {"path":"release","content":""})
+                         joined (get (call "shell" {"action":"wait","ids":ids}) "data")
+                      (map job (get joined "results") [(get job "exit_code") (get job "output")]))"#;
+    let script = Script::new(vec![start, program("join", source)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("join jobs")).unwrap();
+    done(&session);
+    let result = outer(&session, "join");
+    assert_eq!(result["failed"], false, "{result}");
+    assert_eq!(
+        serde_json::from_str::<Value>(text(&result, "text")).unwrap(),
+        json!([[0, "job-0"], [1, "job-1"]])
+    );
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["codemode_call"]["call"]["arguments"]["action"] == "wait")
+            .count(),
+        1
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn program_sums_a_complete_window_and_reads_uncapped_shell_data() {
     let source = r#"(list
         (len (get (call "shell" (object "action" "run" "command" "head -c 300000 /dev/zero | tr '\\0' x" "yield_ms" 5000)) "data" "output"))
