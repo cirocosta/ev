@@ -216,8 +216,8 @@ final class MessageScroll: NSScrollView {
 
     /// Move both row caches after the removed range has been cleared.
     /// Keep the dense fallback if a stale key could intersect the destination.
-    static func shiftCaches<Height, Host>(
-        _ heights: inout [Int: Height], _ prepared: inout [Int: Host], tail: Range<Int>, by shift: Int,
+    static func shiftCaches(
+        _ heights: inout [Int: some Any], _ prepared: inout [Int: some Any], tail: Range<Int>, by shift: Int,
     ) {
         if tail.count / 4 > max(heights.count, prepared.count),
            heights.keys.allSatisfy({ $0 < tail.upperBound }),
@@ -236,7 +236,7 @@ final class MessageScroll: NSScrollView {
 
     /// Sparse visited rows don't require walking every absent key in a
     /// long retained suffix. Keep the same directional move order.
-    static func shiftCachedRows<Value>(_ cache: inout [Int: Value], from first: Int, by shift: Int) {
+    static func shiftCachedRows(_ cache: inout [Int: some Any], from first: Int, by shift: Int) {
         let keys = cache.keys.filter { $0 >= first }.sorted(by: shift > 0 ? (>) : (<))
         for row in keys {
             cache[row + shift] = cache.removeValue(forKey: row)
@@ -450,7 +450,7 @@ extension MessageScroll {
         if let existing = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
             cell = existing
         } else if let source {
-            cell = prepared[row] ?? recent.take(row, in: source) ?? host(source.row(row, width: width))
+            cell = prepared[row] ?? recent.take(row, in: source) ?? CappedRowHost(source.row(row, width: width))
             prepared[row] = cell
         } else {
             return table.rowHeight
@@ -523,11 +523,7 @@ extension MessageScroll: NSTableViewDataSource, NSTableViewDelegate {
         // Keep new hosts at the same width as measured rows until
         // layout publishes and rewraps to the next positive width.
         let rowWidth = width > 0 ? width : contentSize.width
-        return host(source.row(row, width: rowWidth))
-    }
-
-    private func host(_ content: some View) -> NSView {
-        CappedRowHost(content)
+        return CappedRowHost(source.row(row, width: rowWidth))
     }
 }
 
