@@ -5,7 +5,7 @@ import ImageIO
 import Testing
 
 @Suite(.serialized) struct PasteImageTests {
-    private func raster(width: Int, height: Int, randomAlpha: Bool = false) throws -> CGImage {
+    private func raster(width: Int, height: Int) throws -> CGImage {
         var pixels = Data(count: width * height * 4)
         var seed: UInt64 = 0x91b0ceb8d14a3f52
         func next() -> UInt8 {
@@ -19,14 +19,34 @@ import Testing
                 bytes[at] = next()
                 bytes[at + 1] = next()
                 bytes[at + 2] = next()
-                bytes[at + 3] = randomAlpha ? next() : 255
+                bytes[at + 3] = 255
             }
         }
         let provider = try #require(CGDataProvider(data: pixels as CFData))
         return try #require(CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: (randomAlpha ? CGImageAlphaInfo.last : .premultipliedLast).rawValue),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent,
+        ))
+    }
+
+    private func noisyRGBA16(edge: Int) throws -> CGImage {
+        var pixels = Data(count: edge * edge * 8)
+        var seed: UInt64 = 0x123456789abcdef0
+        pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for at in bytes.indices {
+                seed ^= seed << 13
+                seed ^= seed >> 7
+                seed ^= seed << 17
+                bytes[at] = UInt8(truncatingIfNeeded: seed)
+            }
+        }
+        let provider = try #require(CGDataProvider(data: pixels as CFData))
+        return try #require(CGImage(
+            width: edge, height: edge, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: edge * 8,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue).union(.byteOrder16Big),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent,
         ))
     }
@@ -98,16 +118,26 @@ import Testing
     }
 
     @Test func incompressible2048ImagesRefuseOversizedFallback() throws {
-        let image = try raster(width: 2048, height: 2048, randomAlpha: true)
+        let image = try noisyRGBA16(edge: 2048)
         for format in ["public.tiff", "public.png"] {
             let input = try encoded(image, type: format)
-            // Four independent random channels make a 2048-pixel square
-            // exceed the byte cap even after the fallback encoder runs.
+            // The input exceeds the direct passthrough cap; the exact
+            // fallback is also too large, even at the 2048-pixel limit.
+            try #require(input.count > 16 << 20, "\(format)")
             let reference = try pngReference(input, limit: 2048)
-            try #require(reference.count > 16 << 20)
+            try #require(reference.count > 16 << 20, "\(format)")
             #expect(throws: DaemonError.invalid("Choose a PNG, JPEG or GIF up to 16 MiB.")) {
                 try PasteImage(input)
             }
+        }
+    }
+
+    @Test func resizedTIFFRefusesOversizedFallback() throws {
+        let input = try encoded(noisyRGBA16(edge: 2049), type: "public.tiff")
+        try #require(pngReference(input, limit: 2049).count > 16 << 20)
+        try #require(pngReference(input, limit: 2048).count > 16 << 20)
+        #expect(throws: DaemonError.invalid("Choose a PNG, JPEG or GIF up to 16 MiB.")) {
+            try PasteImage(input)
         }
     }
 
