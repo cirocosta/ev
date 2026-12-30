@@ -1785,6 +1785,34 @@ done
         manager.close();
     }
     #[test]
+    fn a_server_whose_output_ended_under_a_live_wrapper_starts_again() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // the wrapper outlives the first server it ran, which dies after a call.
+        let body = fs::read_to_string(&script).unwrap().replace(
+            "\"isError\":false}}\\n' \"$id\" ;;",
+            "\"isError\":false}}\\n' \"$id\"; [ -e died ] || { touch died; exec >&-; exec sleep 60; } ;;",
+        );
+        assert!(body.contains("touch died"));
+        fs::write(&script, body).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        manager.call(&spec.name, &json!({}), &off).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let mut turns = Vec::new();
+        for _ in 0..2 {
+            manager.renew();
+            turns.push(manager.call(&spec.name, &json!({}), &off).map(|r| r.text));
+        }
+        assert_eq!(turns, [Ok("observed".into()), Ok("observed".into())]);
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        manager.close();
+    }
+    #[test]
     fn a_changed_definition_retires_the_kept_server_without_waiting() {
         let (dir, config) = fixture();
         let server = counted_server(dir.path());

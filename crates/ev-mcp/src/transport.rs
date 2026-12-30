@@ -162,11 +162,15 @@ impl Connection {
         connection.initialize(cancel)?;
         Ok(connection)
     }
-    /// Whether a stdio server's process has exited.
+    /// Whether a stdio server's process has exited, or can answer nothing
+    /// more: its output can end under a wrapper that lives on.
     pub fn exited(&mut self) -> bool {
         let Transport::Stdio(process) = &mut self.transport else {
             return false;
         };
+        if process.reader.as_ref().is_some_and(JoinHandle::is_finished) {
+            return true;
+        }
         process
             .child
             .as_mut()
