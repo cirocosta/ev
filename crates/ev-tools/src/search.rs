@@ -74,7 +74,7 @@ pub(crate) fn prepared_glob(
     let mut hits = PreparedMatches::new(a.limit);
     walk(
         &search_root(directory, &a.path)?,
-        cancelled,
+        || cancelled.load(Ordering::Acquire),
         &mut |relative, _| {
             if matcher.matches(relative) {
                 hits.push(relative, None, true)
@@ -103,7 +103,7 @@ pub(crate) fn prepared_grep(
     let skipped = Skipped::default();
     walk(
         &search_root(directory, &a.path)?,
-        cancelled,
+        || cancelled.load(Ordering::Acquire),
         &mut |relative, path| {
             let named = if relative == "." {
                 path.file_name()
@@ -505,10 +505,11 @@ fn collect(
         }
         Ok(true)
     };
+    let interrupted = || cancelled.load(Ordering::Acquire);
     if batched {
-        walk_ahead(root, cancelled, batch, take)?;
+        walk_ahead(root, interrupted, batch, take)?;
     } else {
-        walk(root, cancelled, &mut |relative, path| {
+        walk(root, interrupted, &mut |relative, path| {
             take(&[(relative.into(), path.into())])
         })?;
     }
@@ -552,15 +553,19 @@ fn collect(
 /// nothing of a search that `take` has already ended.
 fn walk_ahead(
     root: &Path,
-    cancelled: &AtomicBool,
+    interrupted: impl Fn() -> bool + Send,
     batch: usize,
     mut take: impl FnMut(&[(String, PathBuf)]) -> Result<bool>,
 ) -> Result<()> {
-    std::thread::scope(|scope| {
+    // dropping the receiver wakes a blocked send. a walk through empty
+    // directories may never fill another batch, so stop it between entries.
+    let finished = &AtomicBool::new(false);
+    std::thread::scope(move |scope| {
         let (batches, walked) = mpsc::sync_channel(1);
         let walking = scope.spawn(move || {
             let mut files = Vec::with_capacity(batch);
-            walk(root, cancelled, &mut |relative, path| {
+            let stop = || interrupted() || finished.load(Ordering::Acquire);
+            walk(root, stop, &mut |relative, path| {
                 files.push((relative.into(), path.into()));
                 if files.len() < batch {
                     return Ok(true);
@@ -572,8 +577,12 @@ fn walk_ahead(
             Ok(())
         });
         for files in walked {
-            if !take(&files)? {
-                return Ok(());
+            match take(&files) {
+                Ok(true) => {}
+                result => {
+                    finished.store(true, Ordering::Release);
+                    return result.map(|_| ());
+                }
             }
         }
         walking.join().expect("search walk")
@@ -721,7 +730,7 @@ fn names_directory(pattern: &str) -> bool {
 /// files as Git does, but not hidden files, symlinks, or private trees.
 fn walk(
     root: &Path,
-    cancelled: &AtomicBool,
+    interrupted: impl Fn() -> bool,
     visit: &mut impl FnMut(&str, &Path) -> Result<bool>,
 ) -> Result<()> {
     let walker = ignore::WalkBuilder::new(root)
@@ -740,7 +749,7 @@ fn walk(
         })
         .build();
     for entry in walker {
-        if cancelled.load(Ordering::Acquire) {
+        if interrupted() {
             return Err(ToolError(INTERRUPTED.into()));
         }
         // an unreadable directory or ignore file below the root skips only
@@ -990,6 +999,42 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_search_skips_the_remaining_empty_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join("first"), "").unwrap();
+        for i in 0..16 {
+            fs::create_dir(root.join(format!("later-{i}"))).unwrap();
+        }
+        for refuse in [false, true] {
+            let (consumer, finished) = mpsc::channel::<()>();
+            let entries = &AtomicUsize::new(0);
+            let interrupted = move || {
+                // after the root and first file, wait for the consumer to
+                // return and drop its sender before continuing the walk.
+                if entries.fetch_add(1, Ordering::Relaxed) == 2 {
+                    assert_eq!(
+                        finished.recv_timeout(std::time::Duration::from_secs(10)),
+                        Err(mpsc::RecvTimeoutError::Disconnected)
+                    );
+                }
+                false
+            };
+            let result = walk_ahead(root, interrupted, 1, move |files| {
+                let _hold = &consumer;
+                assert_eq!(files[0].0, "first");
+                if refuse {
+                    Err(ToolError("refused".into()))
+                } else {
+                    Ok(false)
+                }
+            });
+            assert_eq!(result.is_err(), refuse);
+            assert!(entries.load(Ordering::Relaxed) <= 3);
+        }
+    }
+
+    #[test]
     fn a_walk_ahead_ends_with_the_search() {
         // a walk that outlives its search would keep the call from returning.
         let (ended, end) = mpsc::channel();
@@ -1012,7 +1057,8 @@ mod tests {
         let run = |cancel: bool, answer: fn() -> Result<bool>, wait: u64| {
             let cancelled = AtomicBool::new(false);
             let mut taken = 0;
-            let result = walk_ahead(root, &cancelled, 1, |files| {
+            let interrupted = || cancelled.load(Ordering::Acquire);
+            let result = walk_ahead(root, interrupted, 1, |files| {
                 // the last batch holds what is left, here nothing.
                 let Some((name, _)) = files.first() else {
                     return Ok(true);
