@@ -6,9 +6,25 @@ use ev_protocol::Attachment;
 use super::{Failure, Lane, Reconnect, Recovery, Ui, Update};
 use crate::{Error, Result};
 
+type Pixels = (u32, u32, Vec<u8>);
+
+#[derive(Default)]
+struct Pending {
+    ticket: Arc<()>,
+    stop: ev_client::Stop,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        // removing a paste or leaving its session must free the normal
+        // request lane even when the peer has stopped reading the image.
+        self.stop.stop();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Images {
-    pending: Option<Arc<()>>,
+    pending: Option<Pending>,
     failed: bool,
     pub(super) deferred_ack: Option<String>,
 }
@@ -57,6 +73,10 @@ impl Ui<'_> {
     }
 
     pub(super) fn paste_image(&mut self) -> Result<()> {
+        self.paste_image_from(clipboard)
+    }
+
+    pub(super) fn paste_image_from(&mut self, capture: fn() -> Result<Pixels>) -> Result<()> {
         if self.passive || self.transition || !self.live || self.reconnect != Reconnect::None {
             return self.print("ev: wait for a live session before pasting an image");
         }
@@ -71,15 +91,16 @@ impl Ui<'_> {
             Err(error) => return self.print(&format!("ev: cannot paste image: {error}")),
         };
         // Capture this paste, not whatever is on the clipboard when the lane runs.
-        let capture = std::thread::spawn(clipboard);
-        let ticket = Arc::new(());
-        let weak = Arc::downgrade(&ticket);
+        let capture = std::thread::spawn(capture);
+        let pending = Pending::default();
+        let weak = Arc::downgrade(&pending.ticket);
+        let stop = pending.stop.clone();
         let report = self.reporter();
         let fence = self.setup_fence();
         if self
             .schedule(Lane::Normal, Failure::Report, move |client, id| {
                 let result = (|| {
-                    if weak.strong_count() == 0 {
+                    if stop.is_stopped() {
                         return Err(Error::Message("paste cancelled".into()));
                     }
                     let (width, height, pixels) = capture
@@ -88,15 +109,16 @@ impl Ui<'_> {
                     let prepared = ev_raster::prepare::prepare_rgba(width, height, pixels)
                         .map_err(Error::Message)?;
                     fence.check()?;
-                    if weak.strong_count() == 0 {
+                    if stop.is_stopped() {
                         return Err(Error::Message("paste cancelled".into()));
                     }
-                    let mut attachment = client.upload_guarded(
+                    let mut attachment = client.upload_guarded_until(
                         &id,
                         &guard,
                         prepared.mime,
                         &prepared.bytes,
                         &mut |_| {},
+                        &stop,
                     )?;
                     attachment.name = if attachment.mime == "image/png" {
                         "Screenshot.png"
@@ -113,7 +135,7 @@ impl Ui<'_> {
         {
             return self.print("ev: request queue is full; image not pasted");
         }
-        self.begin_image_paste(ticket);
+        self.begin_image_paste(pending);
         Ok(())
     }
 
@@ -125,8 +147,8 @@ impl Ui<'_> {
         self.painted_prompt.draft_changed();
     }
 
-    fn begin_image_paste(&mut self, ticket: Arc<()>) {
-        self.images.pending = Some(ticket);
+    fn begin_image_paste(&mut self, pending: Pending) {
+        self.images.pending = Some(pending);
         self.images.failed = false;
         self.planning_send = None;
         self.painted_prompt.draft_changed();
@@ -148,9 +170,9 @@ impl Ui<'_> {
 
     #[cfg(test)]
     pub(super) fn fixture_pending_paste(&mut self) -> Weak<()> {
-        let ticket = Arc::new(());
-        let weak = Arc::downgrade(&ticket);
-        self.begin_image_paste(ticket);
+        let pending = Pending::default();
+        let weak = Arc::downgrade(&pending.ticket);
+        self.begin_image_paste(pending);
         weak
     }
 
@@ -163,7 +185,7 @@ impl Ui<'_> {
             .images
             .pending
             .as_ref()
-            .is_none_or(|pending| !ticket.ptr_eq(&Arc::downgrade(pending)))
+            .is_none_or(|pending| !ticket.ptr_eq(&Arc::downgrade(&pending.ticket)))
         {
             return Ok(());
         }
@@ -184,7 +206,7 @@ impl Ui<'_> {
     }
 }
 
-fn clipboard() -> Result<(u32, u32, Vec<u8>)> {
+fn clipboard() -> Result<Pixels> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| Error::Message(e.to_string()))?;
     let pixels = clipboard
         .get_image()

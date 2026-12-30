@@ -1,4 +1,4 @@
-//! Ends a blocking follow from another thread at once.
+//! Ends a blocking follow or image upload from another thread.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -11,9 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::http::Conn;
 
-/// Ends a [`Client::follow_until`](crate::Client::follow_until) from any
-/// thread: a stop ends its connection, so that a read in progress
-/// returns, and its wait to connect or to reconnect. A TCP connect in
+/// Ends a [`Client::follow_until`](crate::Client::follow_until) or
+/// [`Client::upload_guarded_until`](crate::Client::upload_guarded_until)
+/// from any thread. A stop ends the connection and any wait to connect
+/// or reconnect. Use one stop per operation. A TCP connect in
 /// progress ends first, within its 3 s timeout. Clones share one stop,
 /// which stays set.
 #[derive(Clone, Default)]
@@ -304,5 +305,5 @@ impl Pending {
 /// The error of a request that a stop ended: not `Interrupted`, which
 /// std's reads retry, as a read to a line's end would at once and forever.
 pub(crate) fn stopped() -> io::Error {
-    io::Error::new(io::ErrorKind::ConnectionAborted, "the follow was stopped")
+    io::Error::new(io::ErrorKind::ConnectionAborted, "the request was stopped")
 }
