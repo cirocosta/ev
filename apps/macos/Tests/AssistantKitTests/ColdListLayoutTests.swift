@@ -92,3 +92,56 @@ func `saved list matches native stack geometry and pixels at compressed widths`(
         try check()
     }
 }
+
+@MainActor @Test(arguments: [63, 64, 65])
+func `saved list threshold preserves reference geometry`(count: Int) throws {
+    let source = (0 ..< count).map { "- Item-\($0)-sentinel with plain text." }.joined(separator: "\n")
+    let blocks = MarkdownBlock.parse(source)
+    try #require(blocks.count == 1)
+    let stock = try listSnapshot(block: blocks[0], width: 320, streaming: true, direction: .leftToRight)
+    let saved = try listSnapshot(block: blocks[0], width: 320, streaming: false, direction: .leftToRight)
+    #expect(saved.0 == stock.0)
+    #expect(saved.1 == stock.1)
+    #expect(saved.2 == stock.2)
+}
+
+@MainActor @Test func `saved list updates cached placement when content changes at the same count`() throws {
+    func block(_ long: Bool) throws -> MarkdownBlock {
+        let source = (0 ..< 80).map {
+            "- Item-\($0)-sentinel " + (long ? String(repeating: "wrapped text ", count: 12) : "short")
+        }.joined(separator: "\n")
+        let blocks = MarkdownBlock.parse(source)
+        try #require(blocks.count == 1)
+        return blocks[0]
+    }
+    func content(_ block: MarkdownBlock) -> some View {
+        Prose(block: block).bubble(mine: false)
+            .frame(maxWidth: 740).padding(.horizontal, 26).padding(.vertical, 5).frame(width: 320)
+    }
+    let initial = try block(false)
+    let updated = try block(true)
+    let host = NSHostingView(rootView: content(initial))
+    host.sizingOptions = [.intrinsicContentSize]
+    host.safeAreaRegions = []
+    let initialSize = host.fittingSize
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 330),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    host.frame = CGRect(origin: .zero, size: initialSize)
+    host.layoutSubtreeIfNeeded()
+    host.rootView = content(updated)
+    let updatedSize = host.fittingSize
+    host.frame = CGRect(origin: .zero, size: updatedSize)
+    host.layoutSubtreeIfNeeded()
+    let reference = try listSnapshot(block: updated, width: 320, streaming: true, direction: .leftToRight)
+    #expect(updatedSize.height > initialSize.height)
+    #expect(updatedSize == reference.0)
+    let frames = (0 ..< 80).map { i in
+        selectableText(host, containing: "Item-\(i)-sentinel").map {
+            $0.view.convert($0.view.bounds, to: host)
+        }
+    }
+    #expect(frames == reference.1)
+}
