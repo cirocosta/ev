@@ -492,6 +492,9 @@ fn start(mut launch: Launch) -> Started {
     }
     let intent = &launch.intent;
     let id = text(intent, "child").to_owned();
+    if cancelled(&session, &manager, &id) {
+        return Started::Over;
+    }
     let reservation = match session.reserve_subagent_intent(
         ev_protocol::peer::PeerAddress {
             session: id.clone(),
@@ -520,6 +523,10 @@ fn start(mut launch: Launch) -> Started {
     };
     if reservation.is_refused() {
         session.update_delegation(&id, "error", "shared tree capacity reached; wait for or stop an owned child, then start a new task or raise max_active_subagents");
+        return Started::Over;
+    }
+    // admission can take seconds, and a stop may have come meanwhile.
+    if cancelled(&session, &manager, &id) {
         return Started::Over;
     }
     match launch_child(&session, &manager, intent, reservation.is_released()) {
@@ -551,6 +558,24 @@ fn start(mut launch: Launch) -> Started {
             Started::Over
         }
     }
+}
+
+/// Whether a stop came before child `id` was created; its delegation then
+/// ends here, with nothing launched.
+fn cancelled(session: &Arc<Session>, manager: &Manager, id: &str) -> bool {
+    if !stop_requested(session, id) || manager.path(id).exists() {
+        return false;
+    }
+    session.update_delegation(id, ev_protocol::TURN_INTERRUPTED, super::NOT_STARTED);
+    true
+}
+fn stop_requested(session: &Session, id: &str) -> bool {
+    lock(&session.inner)
+        .state
+        .view
+        .delegations()
+        .iter()
+        .any(|d| d.child == id && d.stop_requested)
 }
 
 /// The child of `intent`, loaded or created, with its task submitted.
@@ -651,6 +676,11 @@ fn launch_child(
                 ..Default::default()
             },
         )?;
+        // a stop that found no child yet leaves it to this launch.
+        if stop_requested(session, id) {
+            let lasting = session.observer_cancel.flag();
+            session.interrupt_child("", id, lasting, None, 0)?;
+        }
     }
     Ok(child)
 }

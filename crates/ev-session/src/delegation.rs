@@ -55,6 +55,7 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(30);
 pub(crate) const REPORT_CAP: usize = 64 << 10;
 const NOT_OWNED: &str = "session is not an owned delegation";
 const DELIVERY: &str = "results are delivered automatically at a safe turn boundary";
+const NOT_STARTED: &str = "stopped before it started";
 const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork this session to start a new independent tree";
 /// What a stop sends the child, as steering input. It names no tool, so
 /// it holds whatever the child is offered.
@@ -581,7 +582,11 @@ impl Session {
             if !machine.is_empty() {
                 retired = self.bind_remote_stop(&owner, child, &machine)?;
             }
-            let record = if machine.is_empty() {
+            // its launch reads the stop this records, and creates no child.
+            let unlaunched = machine.is_empty()
+                && delegation.status != ev_protocol::DELEGATION_RUNNING
+                && !self.manager()?.path(child).exists();
+            let record = if machine.is_empty() && !unlaunched {
                 !now
             } else {
                 !delegation.stop_requested
@@ -599,6 +604,10 @@ impl Session {
             } else {
                 None
             };
+            if unlaunched {
+                let stopped = delegation_result(child, TURN_INTERRUPTED, NOT_STARTED);
+                return error.map_or(Ok(stopped), Err);
+            }
             if !machine.is_empty() {
                 let generation = owner
                     .remote_stop_generations
