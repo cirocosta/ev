@@ -184,20 +184,24 @@ struct Board: View {
         // so pairing another starts only its own.
         .background {
             if phase == .active {
-                ForEach(model.machines) { machine in
+                ForEach(model.verifiedMachines) { machine in
                     Color.clear.task(id: machine.client.endpoint) { await alerts.follow(machine.client) }
                 }
             }
         }
         // the machines paired change under the pages, which stay: only
         // the machine added, removed or paired again is touched (#1541).
-        .onChange(of: app.endpoints) {
+        .onChange(of: app.endpoints, initial: true) {
             for server in model.reconcile(app.clients) {
                 Task { await model.refresh(only: server) }
             }
-            // and their notices: a machine removed or paired again leaves
-            // no banner, ask or late frame behind.
+            // question links belong to a pairing even before it responds.
             alerts.retain(model.machines.map(\.client.endpoint))
+        }
+        .onChange(of: model.verifiedMachines.map(\.client.endpoint)) { before, after in
+            for endpoint in before where !after.contains(endpoint) {
+                alerts.stopFollowing(endpoint)
+            }
         }
         // a session reaches the others through it, to hand them an answer.
         .environment(model)
@@ -266,8 +270,17 @@ struct Board: View {
     /// gone, not blank, once it is removed.
     @ViewBuilder
     private func on(_ server: URL, @ViewBuilder page: (EvClient) -> some View) -> some View {
-        if let client = model.client(for: server) {
-            page(client).id(client.endpoint)
+        if let machine = model.machines.first(where: { $0.id == server }) {
+            if machine.isCompatible {
+                page(machine.client).id(machine.client.endpoint)
+            } else if let error = machine.error {
+                ContentUnavailableView(
+                    "Machine Unavailable", systemImage: "desktopcomputer",
+                    description: Text(error.summary)
+                )
+            } else {
+                ProgressView("Connecting to \(machine.name)")
+            }
         } else {
             ContentUnavailableView(
                 "Machine Removed", systemImage: "desktopcomputer",

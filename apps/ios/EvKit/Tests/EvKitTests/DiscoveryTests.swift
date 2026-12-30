@@ -79,6 +79,19 @@ private func port(_ n: Int) -> URL {
     }
 }
 
+@Test(arguments: [evAPIVersion - 1, evAPIVersion + 1], [false, true])
+func mismatchedServerStopsAtInfo(api: Int, listing: Bool) async {
+    let wire = Wire(["7449/v1/info": .ok(#"{"api":\#(api),"name":"private-name"}"#)])
+    let outcome = await Discovery.search(ports, within: .seconds(5), listing: listing, transport: wire.send)
+    #expect(outcome == .unusable(port(7449), reason: EvError.incompatible(api).message))
+    #expect(wire.requests.count == ports.count)
+    for request in wire.requests {
+        #expect(request.httpMethod == "GET")
+        #expect(request.url?.path == "/v1/info")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+    }
+}
+
 /// A port that answers as ev but whose sessions cannot be read does not
 /// win over one where both work, whichever answers first.
 @Test func aMachineWhoseSessionsFailIsNotPreferred() async {

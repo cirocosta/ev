@@ -89,6 +89,12 @@ final class Alerts {
         endpoints.forEach(adopt)
     }
 
+    /// A change of API ends the stream without removing the pairing.
+    func stopFollowing(_ endpoint: Endpoint) {
+        guard pairings[endpoint.baseURL] == endpoint else { return }
+        retire(endpoint.baseURL)
+    }
+
     private func adopt(_ endpoint: Endpoint) {
         let server = endpoint.baseURL
         if let known = pairings[server], known != endpoint {

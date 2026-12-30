@@ -16,6 +16,11 @@ struct Machine: Identifiable {
         client.endpoint.baseURL
     }
 
+    /// A restored pairing identifies the endpoint even before this check.
+    var isCompatible: Bool {
+        info?.api == evAPIVersion
+    }
+
     /// The tailnet name, else a name the address carries in its fragment
     /// (`http://127.0.0.1:17448#toronto-ev-7c9m`, as `fleet tunnel` writes
     /// for machines behind a tunnel), else the host.
@@ -45,6 +50,25 @@ extension SessionInfo {
 }
 
 extension SessionsModel {
+    var verifiedMachines: [Machine] {
+        machines.filter(\.isCompatible)
+    }
+
+    /// Keep an explicit choice. For automatic placement, prefer a machine
+    /// that answered over one whose load is still unknown.
+    func startTarget(_ selected: URL?) -> Machine? {
+        if let selected, let chosen = machines.first(where: { $0.id == selected }) {
+            return chosen
+        }
+        return machines.filter { $0.error == nil }.min { a, b in
+            if a.isCompatible != b.isCompatible {
+                return a.isCompatible
+            }
+            let (x, y) = (a.running + a.waiting, b.running + b.waiting)
+            return x != y ? x < y : (a.info?.host?.cpuPressure ?? 1) < (b.info?.host?.cpuPressure ?? 1)
+        }
+    }
+
     /// `server` while it is one of the machines; nil once it is not, as
     /// a choice of a machine that was removed.
     func present(_ server: URL?) -> URL? {

@@ -8,7 +8,7 @@ extension NewSessionView {
     }
 
     var catalogKey: StartCatalogKey? {
-        target.map { StartCatalogKey($0, retry: catalogRetry) }
+        target.flatMap { StartCatalogKey($0, retry: catalogRetry) }
     }
 
     var currentCatalog: (key: StartCatalogKey, models: Catalog?)? {
@@ -21,9 +21,9 @@ extension NewSessionView {
     }
 
     func loadCatalog() async {
-        guard let target, !Task.isCancelled else { return }
-        let key = StartCatalogKey(target, retry: catalogRetry)
+        guard !Task.isCancelled else { return }
         catalogRead = nil
+        guard let target, let key = StartCatalogKey(target, retry: catalogRetry) else { return }
         let loaded = try? await target.client.catalog()
         // only the answer of the machine the session would start on now:
         // one held since before the target changed is another machine's.
