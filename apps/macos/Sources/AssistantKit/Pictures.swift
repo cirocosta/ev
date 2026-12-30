@@ -107,17 +107,17 @@ struct PasteImage {
         suffix = "png"
         if type == "public.tiff", edge <= 8192 {
             let png = try Self.encode(source, limit: edge)
-            if png.count <= blobLimit {
-                bytes = png
+            if png.length <= blobLimit {
+                bytes = png as Data
                 resized = false
                 return
             }
         }
-        bytes = try Self.encode(source, limit: 2048)
+        bytes = try Self.encode(source, limit: 2048) as Data
         resized = edge > 2048
     }
 
-    private static func encode(_ source: CGImageSource, limit: Int) throws -> Data {
+    private static func encode(_ source: CGImageSource, limit: Int) throws -> NSMutableData {
         let png = NSMutableData()
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -128,6 +128,6 @@ struct PasteImage {
         else { throw DaemonError.invalid("Could not convert the pasted image. Try a smaller screenshot.") }
         CGImageDestinationAddImage(output, image, nil)
         guard CGImageDestinationFinalize(output) else { throw DaemonError.invalid("Could not make a PNG.") }
-        return png as Data
+        return png
     }
 }
