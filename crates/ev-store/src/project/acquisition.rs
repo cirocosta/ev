@@ -309,6 +309,7 @@ impl Provisioner {
         let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
         self.ensure_repository(endpoint, endpoint_hash, cancellation)
             .await?;
+        remove_abandoned(&cache)?;
         let refspecs = selections
             .iter()
             .map(|(from, branch)| format!("+{from}:{}", cache_ref(branch)))
@@ -332,12 +333,14 @@ impl Provisioner {
             endpoint,
         ];
         args.extend(refspecs.iter().map(String::as_str));
-        run_git(&cache, &args, false, cancellation)
-            .await
-            .map_err(|error| match error {
+        if let Err(error) = run_git(&cache, &args, false, cancellation).await {
+            // what a full disk or a cancel cut short can be large.
+            let _ = remove_abandoned(&cache);
+            return Err(match error {
                 Error::Cancelled => error,
                 _ => invalid(format!("project fetch failed: {error}")),
-            })?;
+            });
+        }
         let selected = run_git(
             &cache,
             &[
@@ -528,6 +531,38 @@ impl Provisioner {
 /// it, so the name is a hash.
 fn cache_ref(branch: &str) -> String {
     format!("refs/ev/{}", hex(&Sha256::digest(branch.as_bytes())))
+}
+
+/// Remove what a fetch that was killed left in the cache: a ref's lock, which
+/// fails every later fetch of that branch, and a partial pack, which only the
+/// garbage collection that ev turns off would remove. The caller holds the
+/// cache's lock, so no fetch of this server still writes them.
+fn remove_abandoned(cache: &Path) -> Result<()> {
+    let remove = |path: &Path| match stdfs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::from(error)),
+        _ => Ok(()),
+    };
+    remove(&cache.join("packed-refs.lock"))?;
+    for directory in ["refs/ev", "objects/pack"] {
+        let entries = match stdfs::read_dir(cache.join(directory)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "lock")
+                || path
+                    .file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(b"tmp_"))
+            {
+                remove(&path)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The deterministic handle and labels of a definition's version volume.
@@ -1135,6 +1170,45 @@ mod tests {
             .resolve(&definition, &CancellationToken::new())
             .await;
         assert!(fetched.is_err(), "{fetched:?}");
+        // nor does it keep what it read of them.
+        let packs = provisioner.cache(&definition.endpoint_hash());
+        let mut packs = stdfs::read_dir(packs.join("objects/pack")).unwrap();
+        assert!(packs.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_killed_fetch_leaves_nothing_in_the_way() {
+        let (source, state) = (private_directory(), private_directory());
+        git(source.path(), &["init", "-b", "main"], None);
+        let commit = ["commit", "--allow-empty", "-m"];
+        git(source.path(), &[&commit[..], &["one"]].concat(), None);
+        let provisioner = Provisioner::new(state.path()).unwrap();
+        let definition = Definition {
+            repository: source.path().to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let cancellation = CancellationToken::new();
+        provisioner
+            .resolve(&definition, &cancellation)
+            .await
+            .unwrap();
+        // what git leaves when it is killed as it stores objects or a ref.
+        let cache = provisioner.cache(&definition.endpoint_hash());
+        let abandoned = [
+            cache.join("objects/pack/tmp_pack_wY6Rr8"),
+            cache.join(cache_ref("main")).with_extension("lock"),
+            cache.join("packed-refs.lock"),
+        ];
+        for path in &abandoned {
+            stdfs::write(path, "").unwrap();
+        }
+        git(source.path(), &[&commit[..], &["two"]].concat(), None);
+        let tip = git(source.path(), &["rev-parse", "main"], None);
+        let fetched = provisioner.resolve(&definition, &cancellation).await;
+        assert_eq!(fetched.unwrap(), tip);
+        for path in &abandoned {
+            assert!(!path.exists(), "{}", path.display());
+        }
     }
 
     #[tokio::test]
