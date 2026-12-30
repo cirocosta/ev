@@ -62,6 +62,7 @@ impl Start<'_> {
             }
         }
         let bytes = serde_json::to_vec(&Pending {
+            group: None,
             dirs: dirs.ids,
             refs,
             existing: packs(&dirs.pack)?,
@@ -78,14 +79,19 @@ impl Start<'_> {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Pending {
+    /// Set by an earlier version, whose Git processes hold no lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<u32>,
     dirs: [(u64, u64); 3],
     refs: Vec<String>,
     existing: BTreeSet<String>,
 }
 
 pub(super) fn pending(cache: &Path) -> Result<Option<Pending>> {
-    let file = match fs::open_file(&cache.with_extension("fetch"), fs::OpenMode::ReadOnly) {
+    let path = cache.with_extension("fetch");
+    let file = match fs::open_file(&path, fs::OpenMode::ReadOnly) {
         Ok(file) => file,
         Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -102,6 +108,22 @@ pub(super) fn pending(cache: &Path) -> Result<Option<Pending>> {
     let saved: Pending = serde_json::from_slice(&fs::read_from_file(file, LIMIT)?)?;
     if !(1..=2).contains(&saved.refs.len()) || saved.refs.iter().any(|hash| !valid_hex(hash, 64)) {
         return Err(invalid("invalid pending Git fetch"));
+    }
+    if let Some(group) = saved.group {
+        let group = i32::try_from(group)
+            .ok()
+            .filter(|&id| id > 1)
+            .and_then(process::Pid::from_raw)
+            .ok_or_else(|| invalid("invalid Git group"))?;
+        // The free lock says nothing here, and the group's id may have been
+        // reused. Only its absence shows that no Git still writes.
+        if process::test_kill_process_group(group) != Err(Errno::SRCH) {
+            return Err(Error::Conflict(format!(
+                "an earlier version's Git fetch may still be running; once no git writes to {}, remove {}",
+                cache.display(),
+                path.display()
+            )));
+        }
     }
     fs::check_private_dir(cache)?;
     Ok(Some(saved))
