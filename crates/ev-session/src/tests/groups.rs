@@ -583,6 +583,42 @@ fn archive_finalizes_a_workerless_turn_after_replaying_prior_activity() {
 }
 
 #[test]
+fn an_interrupt_ends_a_turn_that_a_failed_write_stopped() {
+    let script = Script::new(vec![]);
+    script.release.store(false, Ordering::Release);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("interrupted")).unwrap();
+    wait(|| !asked(&script).is_empty());
+    let turn = lock(&session.inner).state.turn.clone().unwrap();
+    lock(&session.inner).journal.fail_next_sync();
+    session.set_meta("client", title(1)).unwrap_err();
+    wait(|| lock(&session.inner).cancel.is_none());
+    // the turn still shows as running, with why it does not go on.
+    let info = session.info();
+    assert_eq!(info["status"], "running");
+    let activity = text(&info, "activity");
+    assert!(activity.contains("injected sync failure"), "{activity}");
+
+    // the disk can still be full.
+    lock(&session.inner).journal.fail_next_sync();
+    session.interrupt("client", &turn).unwrap_err();
+    session.interrupt("client", &turn).unwrap();
+    let info = session.info();
+    assert_eq!(
+        (&info["status"], &info["activity"]),
+        (&json!("idle"), &json!(""))
+    );
+    let events = session.events();
+    let ended = events.iter().find(|e| text(e, "type") == "turn.end");
+    let ended = &ended.unwrap()["turn_end"];
+    assert_eq!(ended["status"], "error");
+    assert!(text(ended, "error").contains("injected sync failure"));
+    assert_eq!(asked(&script), ["interrupted"]);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn archive_does_not_repair_or_run_an_uncertain_turn_opening() {
     let script = Script::new(vec![]);
     let (root, manager, session, _) = failed_opening(&script);
