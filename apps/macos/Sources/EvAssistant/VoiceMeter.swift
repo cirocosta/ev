@@ -56,6 +56,7 @@ struct VoiceMeter: NSViewRepresentable {
     final class Meter: NSView {
         private(set) var link: CADisplayLink?
         var input = MacSound.inputLevel
+        var inputTint: NSColor = .controlAccentColor
         private var history = LevelHistory()
         private var mode = Display.paused
         private var quietSince: CFTimeInterval?
@@ -162,7 +163,7 @@ struct VoiceMeter: NSViewRepresentable {
             let tint: NSColor = switch mode {
             case .output where dark: NSColor(red: 0.96, green: 0.74, blue: 0.43, alpha: 1)
             case .output: NSColor(red: 0.62, green: 0.40, blue: 0.16, alpha: 1)
-            case .input: .controlAccentColor
+            case .input: inputTint
             case .paused, .connecting: .secondaryLabelColor
             }
             if animated, let previous = trace.strokeColor {

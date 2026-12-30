@@ -38,6 +38,34 @@ private let right: CGEventFlags = [.maskAlternate, .init(rawValue: UInt64(NX_DEV
     #expect(keys.handle(.keyDown, key: kVK_Space) == nil)
 }
 
+@Test func `a missed key up cannot steal a fresh Space or Escape from another app`() {
+    var keys = DictationKeys()
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left) == .begin)
+    #expect(keys.handle(.keyDown, key: kVK_Escape, pending: true) == .cancel)
+    #expect(keys.handle(.keyDown, key: kVK_Space) == nil)
+    #expect(keys.handle(.keyDown, key: kVK_Escape) == nil)
+    #expect(keys.handle(.keyUp, key: kVK_Escape) == nil)
+    #expect(keys.handle(.keyUp, key: kVK_Space) == nil)
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left) == .begin)
+}
+
+@Test func `a second shortcut while transcribing does not type into the pending destination`() {
+    var keys = DictationKeys()
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left) == .begin)
+    #expect(keys.handle(.keyUp, key: kVK_Space) == .finish)
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left, busy: true, pending: true) == .swallow)
+    #expect(keys.handle(.keyUp, key: kVK_Space) == .swallow)
+    #expect(keys.handle(.keyDown, key: kVK_Space) == nil)
+}
+
+@Test func `a fresh Space during a lost hold cancels recording and reaches the editor`() {
+    var keys = DictationKeys()
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left) == .begin)
+    #expect(keys.handle(.keyDown, key: kVK_Space, busy: true, pending: true) == .cancelAndPass)
+    #expect(keys.handle(.keyUp, key: kVK_Space) == nil)
+    #expect(keys.handle(.flagsChanged, key: kVK_Option) == nil)
+}
+
 @Test(arguments: [true, false]) func `pressing Escape cancels a hold or its final without leaking key releases`(
     released: Bool,
 ) {
@@ -80,5 +108,16 @@ private let right: CGEventFlags = [.maskAlternate, .init(rawValue: UInt64(NX_DEV
         #expect(result.compact)
         #expect(result.frame.midX == screen.midX)
         #expect(result.frame.minY == screen.minY + 16)
+    }
+}
+
+@Test func `an empty AppKit range can report the line above the actual caret`() {
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let empty = CGRect(x: 456, y: 287, width: 0, height: 18)
+    let glyph = CGRect(x: 456, y: 305, width: 8, height: 18)
+    for bounds in [empty, glyph] {
+        let placement = DictationPlacement(caret: bounds, height: screen.height, displays: [screen], fallback: screen)
+        #expect(!placement.compact)
+        #expect(placement.frame.maxY == screen.height - glyph.maxY - 8)
     }
 }
