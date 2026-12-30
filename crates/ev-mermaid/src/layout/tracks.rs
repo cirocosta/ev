@@ -448,4 +448,95 @@ mod tests {
         assert_eq!(counts, [2, 2]);
         assert_eq!(pieces.levels, [2, 2, 2, 2]);
     }
+
+    #[test]
+    fn meet_matches_original_endpoint_checks() {
+        let large = 4_503_599_627_370_496.;
+        let values = [
+            f64::NEG_INFINITY,
+            -f64::MAX,
+            -large - 2.,
+            -large - 1.,
+            -large,
+            -1.,
+            -0.5_f64.next_up(),
+            -0.5,
+            -0.5_f64.next_down(),
+            -f64::from_bits(1),
+            -0.,
+            0.,
+            f64::from_bits(1),
+            0.5_f64.next_down(),
+            0.5,
+            0.5_f64.next_up(),
+            1.,
+            large,
+            large + 1.,
+            large + 2.,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+            f64::from_bits(0xfff8_0000_0000_0001),
+        ];
+        let mut from = Vec::new();
+        let mut to = Vec::new();
+        for a in values {
+            for b in values {
+                from.push(a);
+                to.push(b);
+            }
+        }
+        let s = Spans {
+            from: &from,
+            to: &to,
+            lo: from.iter().zip(&to).map(|(&a, &b)| a.min(b)).collect(),
+            hi: from.iter().zip(&to).map(|(&a, &b)| a.max(b)).collect(),
+        };
+        for a in 0..from.len() {
+            for b in 0..from.len() {
+                let old = s.overlap(a, b)
+                    || s.within(s.to[a], b)
+                        + s.within(s.from[b], a)
+                        + s.within(s.to[b], a)
+                        + s.within(s.from[a], b)
+                        > 0;
+                assert_eq!(
+                    s.meet(a, b),
+                    old,
+                    "({:?}, {:?}) vs ({:?}, {:?})",
+                    from[a],
+                    to[a],
+                    from[b],
+                    to[b]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn groups_keep_sorted_positions_distinct_from_piece_ids() {
+        let from = [0., 210., 10., 0., 0., 200., 0., 0.];
+        let to = [0., 300., 110., 0., 0., 310., 0., 130.];
+        let s = Spans {
+            from: &from,
+            to: &to,
+            lo: from
+                .iter()
+                .zip(&to)
+                .map(|(&a, &b)| f64::min(a, b))
+                .collect(),
+            hi: from
+                .iter()
+                .zip(&to)
+                .map(|(&a, &b)| f64::max(a, b))
+                .collect(),
+        };
+        let mut list = [1, 2, 5, 7];
+        let mut track = [-1; 8];
+        let mut levels = [0; 8];
+        lay(&s, &mut list, &mut track, &mut levels);
+        assert_eq!(list, [7, 5, 2, 1]);
+        assert_eq!(track, [-1, 1, 1, -1, -1, 0, -1, 0]);
+        assert_eq!(levels, [0, 2, 2, 0, 0, 2, 0, 2]);
+    }
 }
