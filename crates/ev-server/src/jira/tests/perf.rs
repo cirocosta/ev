@@ -11,7 +11,8 @@ use super::*;
 async fn large_jira_reads_and_independent_requests() {
     let (_root, app) = fixture(true);
     let mut row = issue("PAY-4");
-    let text = json!({"type":"text","text":"Investigate", "marks":[{"type":"strong"}]});
+    // adjacent bold nodes share delimiters, so the text alone must exceed 200 KB.
+    let text = json!({"type":"text","text":"Investigate now","marks":[{"type":"strong"}]});
     row["fields"]["description"] = json!({"type":"doc","content":[
         {"type":"paragraph","content":vec![text; 16_000]}
     ]});
