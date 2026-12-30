@@ -335,7 +335,11 @@ fn parse_tail<'a>(tail: &'a str, resume: &Resume) -> (Cow<'a, str>, Parsed, usiz
     // an open fence is read without the parser, whose fixed cost would
     // be paid again by every delta.
     let parsed = open_fence_rows(&src, before).unwrap_or_else(|| {
-        let mut parsed = markdown::parse(&src, Role::Answer);
+        let mut parsed = if before == 0 {
+            markdown::parse(&src, Role::Answer)
+        } else {
+            markdown::parse_fence_chunk(&src)
+        };
         number_from(&mut parsed, before);
         parsed
     });
@@ -359,7 +363,7 @@ fn number_from(parsed: &mut Parsed, lines: u32) {
 fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     let (opener, lang) = open_fence(src)?;
     // Let the parser decode language labels that may name a visual fence.
-    if matches!(lang, "mermaid" | "svg") || lang.contains(['&', '\\']) {
+    if lang == "mermaid" || (lang == "svg" && before == 0) || lang.contains(['&', '\\']) {
         return None;
     }
     let body = &src[opener.len()..];
@@ -410,7 +414,15 @@ fn cut(rows: &[TextBlock], src: &str, resume: &Resume) -> Option<Cut> {
         {
             cut_paragraph(src)
         }
-        BlockKind::Code { lang, .. } if lang.as_ref() != "svg" => cut_fence(src, resume),
+        // A one-row SVG may still grow into a renderable picture. Only a
+        // split SVG (or one already resumed as code) can freeze a prefix.
+        BlockKind::Code { lang, first_line }
+            if lang.as_ref() != "svg"
+                || *first_line > 1
+                || matches!(rows.get(1).map(|b| &b.kind), Some(BlockKind::Code { first_line, .. }) if *first_line > 1) =>
+        {
+            cut_fence(src, resume)
+        }
         _ => None,
     }
 }
@@ -452,7 +464,7 @@ fn cut_fence(src: &str, resume: &Resume) -> Option<Cut> {
         Resume::Fence { lines, .. } => *lines,
         _ => 0,
     };
-    let mut parsed = markdown::parse(&src[..at], Role::Answer);
+    let mut parsed = markdown::parse_fence_chunk(&src[..at]);
     number_from(&mut parsed, before);
     Some(Cut {
         at,
@@ -575,6 +587,33 @@ mod tests {
             assert_eq!(parsed.blocks.len(), 2);
             assert_eq!(parsed.blocks[0].text.as_ref(), source);
             streams_as_parsed(&text, 0);
+        }
+    }
+
+    #[test]
+    fn an_oversized_streamed_svg_resumes_numbered_code_rows() {
+        for lang in ["svg", "&#115;vg"] {
+            let mut text = format!("```{lang}\n");
+            let opener = text.len();
+            for _ in 0..256 {
+                text.push_str(&" ".repeat(1023));
+                text.push('\n');
+            }
+            text.push_str("tail\n");
+            let closed = text.len();
+            text.push_str("```\n\n```svg\n<svg>\n");
+            text.push_str(&"\n".repeat(40));
+            text.push_str("</svg>\n```");
+            let ends = [opener + 40 * 1024, opener + 256 * 1024, closed, text.len()];
+            streams_as_whole(&text, ends);
+
+            let mut stream = StreamState::default();
+            for end in ends[..3].iter().copied() {
+                stream.update(RowId(10), 1, &text[..end], &mut || 1);
+            }
+            assert!(stream.tail_from > opener + 128 * 1024);
+            assert_eq!(stream.rows().len(), 7);
+            assert_eq!(markdown::parse(&text, Role::Answer).blocks.len(), 8);
         }
     }
 
