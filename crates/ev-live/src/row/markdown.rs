@@ -131,6 +131,13 @@ pub(crate) mod work {
     }
 }
 
+/// Parses a piece of a fence already committed to numbered code rows.
+pub(super) fn parse_fence_chunk(src: &str) -> Parsed {
+    let mut builder = Builder::new(Role::Answer);
+    builder.split_first_svg = true;
+    build(src, builder)
+}
+
 /// The rows of Markdown `src` by the parser alone.
 pub fn parse_with_parser(src: &str, role: Role) -> Parsed {
     build(src, Builder::new(role))
@@ -215,6 +222,7 @@ struct Builder {
     quote: u8,
     item: Option<ItemMark>,
     code: Option<CodeState>,
+    split_first_svg: bool,
     table: Option<TableState>,
     cells: Vec<Range<u32>>,
     cell_start: usize,
@@ -241,6 +249,7 @@ impl Builder {
             quote: 0,
             item: None,
             code: None,
+            split_first_svg: false,
             table: None,
             cells: Vec::new(),
             cell_start: 0,
@@ -661,6 +670,7 @@ impl Builder {
     /// A code block as rows of at most 40 lines, or one diagram.
     fn code_rows(&mut self, code: &CodeState) {
         let indent = self.indent();
+        let split_svg = std::mem::take(&mut self.split_first_svg);
         let mut text = code.text.as_str();
         let owned;
         if text.contains('\r') {
@@ -679,8 +689,9 @@ impl Builder {
             ));
             return;
         }
-        // Desk rasterizes the complete SVG, not individual code rows.
-        if code.lang == "svg" {
+        // Desk needs the complete SVG. Once it exceeds the rasterizer's
+        // source limit (ev_visuals::MAX_SOURCE), it can stream as code.
+        if code.lang == "svg" && !split_svg && text.len() <= 256 * 1024 {
             self.done.blocks.push(block(
                 self.role,
                 BlockKind::Code {
