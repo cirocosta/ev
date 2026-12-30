@@ -111,10 +111,7 @@ pub fn artifact_png(
     crop: Option<Crop>,
     downsample: Option<FitBox>,
 ) -> Result<(Vec<u8>, u32, u32), Error> {
-    use image::{
-        DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
-        metadata::Orientation,
-    };
+    use image::{GenericImageView, ImageFormat, ImageReader};
     if downsample.is_some_and(|fit| fit.width == 0 || fit.height == 0) {
         return Err("downsample width and height must be positive".into());
     }
@@ -145,12 +142,7 @@ pub fn artifact_png(
     }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    let mut decode = ImageReader::with_format(Cursor::new(data), format);
-    decode.limits(limits);
-    let mut decoder = decode.into_decoder()?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
+    let mut image = decode_artifact_image(data, format, limits)?;
     let (source_width, source_height) = image.dimensions();
     if let Some(crop) = crop {
         let right = u64::from(crop.x) + u64::from(crop.width);
@@ -181,6 +173,29 @@ pub fn artifact_png(
         return Err("clean artifact image exceeds 16 MiB; crop or downsample it".into());
     }
     Ok((clean, width, height))
+}
+
+fn decode_artifact_image(
+    data: &[u8],
+    format: image::ImageFormat,
+    mut limits: image::Limits,
+) -> image::ImageResult<image::DynamicImage> {
+    use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
+    let mut reader = ImageReader::with_format(Cursor::new(data), format);
+    reader.limits(limits.clone());
+    if format != ImageFormat::Jpeg {
+        return reader.decode();
+    }
+    let mut decoder = reader.into_decoder()?;
+    // Match ImageReader::decode's output-buffer reservation before decoding.
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    // JPEG is at most four bytes per admitted pixel. Even an axis-swapping
+    // orientation needs at most two such buffers, under MAX_DECODE_ALLOC.
+    image.apply_orientation(orientation);
+    Ok(image)
 }
 
 /// Encode an image for a model, which gets it again on every later call, so
@@ -429,6 +444,21 @@ mod tests {
         let (png, ..) = artifact_png(&jpeg, Some(crop), None).unwrap();
         let [red, _, blue, _] = image::load_from_memory(&png).unwrap().get_pixel(8, 8).0;
         assert!(red < 40 && blue > 215, "red {red}, blue {blue}");
+    }
+
+    #[test]
+    fn artifact_png_jpeg_reserves_the_decoded_buffer() {
+        let pixels = image::RgbImage::new(32, 16);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&pixels, 32, 16, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(32 * 16 * 3 - 1);
+        assert!(matches!(
+            decode_artifact_image(&jpeg, image::ImageFormat::Jpeg, limits),
+            Err(image::ImageError::Limits(_))
+        ));
     }
 
     #[test]
