@@ -818,6 +818,53 @@ fn old_steps_are_inferred_with_approvals_as_waits() {
 }
 
 #[test]
+fn delayed_approval_preserves_inferred_work_on_both_sides() {
+    let t = Transcript::from_events(&load("approval"));
+    let turn = only_turn(&t);
+    let steps = turn.steps(turn.start);
+    let times: Vec<_> = steps.iter().map(|step| (step.kind, step.ms())).collect();
+    assert_eq!(
+        times,
+        [
+            (StepKind::Model, 2323),
+            (StepKind::Tool, 2943),
+            (StepKind::Approval, 15),
+            (StepKind::Tool, 2740),
+            (StepKind::Model, 1839),
+        ]
+    );
+    assert!(steps.windows(2).all(|pair| pair[0].end == pair[1].start));
+}
+
+#[test]
+fn delayed_approval_preserves_queue_time_before_a_measured_run() {
+    let mut events = load("idle");
+    events[5].time += chrono::Duration::seconds(2);
+    events[7].message.as_mut().unwrap().run = Some(ev_protocol::Run {
+        start: events[6].time + chrono::Duration::seconds(1),
+        duration_ms: 19_000,
+    });
+    let t = Transcript::from_events(&events);
+    let turn = t.turns().next().unwrap();
+    let steps: Vec<_> = turn
+        .steps(turn.start)
+        .into_iter()
+        .map(|s| (s.kind, s.ms()))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (StepKind::Model, 4000),
+            (StepKind::Queued, 2000),
+            (StepKind::Approval, 4000),
+            (StepKind::Queued, 1000),
+            (StepKind::Tool, 19_000),
+            (StepKind::Model, 2000),
+        ]
+    );
+}
+
+#[test]
 fn calls_of_one_message_run_one_after_another() {
     let t = Transcript::from_events(&load("facts"));
     let turn = only_turn(&t);

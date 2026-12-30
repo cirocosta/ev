@@ -277,7 +277,7 @@ fn forward_bucket_ends_match_full_partition_with_bounded_work() {
                     );
                     #[cfg(feature = "probe")]
                     assert!(
-                        predicates <= 2 * (usize::BITS - rest.len().leading_zeros()) as usize + 1,
+                        predicates <= 2 * rest.len().bit_width() as usize + 1,
                         "{n} {at} {now} {limit}"
                     );
                 }

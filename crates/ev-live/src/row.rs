@@ -63,7 +63,7 @@ pub use edited::{RecordedFile, recorded_files};
 pub(crate) use entries::voice_line;
 pub use github_tool::{GithubGlyph, GithubTool, github_tool};
 pub use hints::{atom as label_atom, scoped_hint, tool_label};
-pub(crate) use items::tool_id;
+pub(crate) use items::{approval_id, tool_id};
 pub use model::*;
 
 /// `src` read as one paragraph of inline Markdown, by the feed's parser:

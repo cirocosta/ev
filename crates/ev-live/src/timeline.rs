@@ -381,12 +381,11 @@ fn turn_spans(
     let model: Arc<str> = t.turn_model(entry).unwrap_or("model").into();
     let made = steps.iter().map(|step| {
         let stop = ms(step.end);
-        let ended = ended(turn, step);
         let mut node = Node {
             span: Span {
                 start: ms(step.start),
                 end: stop,
-                open: !ended && open(stop),
+                open: !step.finished && open(stop),
                 kind: Kind::Model,
                 label: Arc::clone(&model),
                 target: Some(RowId::of(row::Kind::TurnStart, key)),
@@ -417,7 +416,7 @@ fn turn_spans(
                 if let Some(Item::Approval { approval, .. }) =
                     step.item.and_then(|i| turn.items.get(i))
                 {
-                    node.span.target = Some(tool_id(key, &approval.call_id));
+                    node.span.target = Some(row::approval_id(key, &approval.id));
                 }
             }
             StepKind::Queued | StepKind::Tool => {
@@ -531,6 +530,9 @@ fn append_steps(
             let count = list
                 .iter()
                 .filter(|&&k| matches!(made[k].span.kind, Kind::Tool | Kind::Shell))
+                // a wait can split one call into two spans. runs indexes
+                // the last tool span of each call.
+                .filter(|&&k| steps[k].item.and_then(|item| runs.get(&item)) == Some(&k))
                 .count();
             made[i].span.label = format!("codemode \u{b7} {count} nested calls").into();
         }
@@ -549,25 +551,6 @@ fn append_steps(
                 out.push(node);
             }
         }
-    }
-}
-
-/// Whether something ended the step: a model call recorded, a result, a
-/// decision. A step that ends at the newest event runs only when nothing
-/// did.
-fn ended(turn: &Turn, step: &ev_protocol::TurnStep) -> bool {
-    match step.kind {
-        StepKind::Model | StepKind::Compact => step.call.is_some(),
-        StepKind::Tool | StepKind::Queued => {
-            tool_at(turn, step.item).is_some_and(|tool| tool.result.is_some())
-        }
-        StepKind::Approval => matches!(
-            step.item.and_then(|i| turn.items.get(i)),
-            Some(Item::Approval {
-                decided: Some(_),
-                ..
-            })
-        ),
     }
 }
 

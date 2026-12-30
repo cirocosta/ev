@@ -28,6 +28,8 @@ pub struct Step {
     pub kind: StepKind,
     pub start: Time,
     pub end: Time,
+    /// An event ended this interval, even if the turn is still running.
+    pub finished: bool,
     /// The turn item it stands for: the tool call, the approval, or the
     /// first item of the model's answer.
     pub item: Option<usize>,
@@ -41,7 +43,7 @@ impl Step {
     }
 }
 
-/// Steps shorter than this are noise from rounding, not work.
+/// Drop rounding noise, but keep explicit tools and decisions for navigation.
 const MIN_MS: i64 = 20;
 
 impl Turn {
@@ -59,19 +61,25 @@ impl Turn {
             } = item
                 && approval.delegation.is_empty()
             {
-                approvals.entry(approval.call_id.as_str()).or_insert((
-                    index,
-                    *time,
-                    decided.unwrap_or(end).min(end),
-                ));
+                approvals
+                    .entry(approval.call_id.as_str())
+                    .or_insert((index, *time, *decided));
             }
         }
         let mut steps = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
             match item {
                 Item::Tool(tool) => {
-                    let after = previous_call(self, index, end).filter(|_| tool.child.is_none());
+                    let previous = previous_call(self, index);
                     let approval = approvals.get(tool.call.id.as_str()).copied();
+                    if previous.is_some_and(|p| p.result.is_none())
+                        && approval.is_none()
+                        && tool.result.is_none()
+                    {
+                        // a queued call has no run to extend to the live edge.
+                        continue;
+                    }
+                    let after = previous.and_then(|p| p.result.as_ref().map(|r| r.time));
                     tool_steps(tool, index, end, after, approval, &mut steps);
                 }
                 Item::Note(Note::Compact {
@@ -80,6 +88,7 @@ impl Turn {
                     kind: StepKind::Compact,
                     start: call.start,
                     end: call.end(),
+                    finished: true,
                     item: Some(index),
                     call: Some(*call),
                 }),
@@ -91,22 +100,22 @@ impl Turn {
         } else {
             inferred_model(self, end, &mut steps);
         }
-        steps.retain(|s| s.ms() >= MIN_MS || s.kind == StepKind::Tool);
+        steps.retain(|s| s.ms() >= MIN_MS || matches!(s.kind, StepKind::Tool | StepKind::Approval));
         steps.sort_by_key(|s| (s.start, s.kind));
         steps
     }
 }
 
-/// When the call before the one at `index`, from the same message, ended:
-/// calls run one after another, but older logs only say when each was
-/// asked for and when its result arrived.
-fn previous_call(turn: &Turn, index: usize, end: Time) -> Option<Time> {
+/// only sequential calls in the same model message wait for their
+/// predecessor. subagents and nested code-mode calls can overlap.
+fn previous_call(turn: &Turn, index: usize) -> Option<&ToolCallItem> {
     let (Some(Item::Tool(tool)), Some(Item::Tool(before))) =
         (turn.items.get(index), turn.items.get(index.checked_sub(1)?))
     else {
         return None;
     };
-    (before.time == tool.time).then(|| before.result.as_ref().map_or(end, |r| r.time))
+    (tool.child.is_none() && tool.message_seq != 0 && before.message_seq == tool.message_seq)
+        .then_some(before)
 }
 
 fn tool_steps(
@@ -114,45 +123,57 @@ fn tool_steps(
     index: usize,
     end: Time,
     after: Option<Time>,
-    approval: Option<(usize, Time, Time)>,
+    approval: Option<(usize, Time, Option<Time>)>,
     out: &mut Vec<Step>,
 ) {
-    if let Some((at, from, to)) = approval {
+    let mut push = |kind, start, end, item, finished| {
         out.push(Step {
-            kind: StepKind::Approval,
-            start: from,
-            end: to,
-            item: Some(at),
+            kind,
+            start,
+            end,
+            item: Some(item),
             call: None,
+            finished,
         });
-    }
+    };
+    // a measured run starts after approval. older logs only distinguish
+    // the time of the request and the time of the result.
     let run = tool.result.as_ref().and_then(|r| r.run);
-    let (start, finish) = if let Some(run) = run {
-        (run.start, run.end())
+    let (kind, mut start, finish) = if let Some(run) = run {
+        (StepKind::Queued, tool.time, run.start)
     } else {
         let finished = tool.result.as_ref().map_or(end, |r| r.time).min(end);
         let asked = after.map_or(tool.time, |a| a.max(tool.time));
-        let start = approval.map_or(asked, |(_, _, to)| to.max(asked));
-        (start.min(finished), finished)
+        (StepKind::Tool, asked.min(finished), finished)
     };
-    // a measured run that started later than its call waited its turn.
-    let waited_from = approval.map_or(tool.time, |(_, _, to)| to);
-    if run.is_some() && waited_from < start {
-        out.push(Step {
-            kind: StepKind::Queued,
-            start: waited_from,
-            end: start,
-            item: Some(index),
-            call: None,
-        });
+    // split the queue or inferred run at the actual wait. a later request
+    // must not give the time before it back to the model.
+    if let Some((at, requested, decided)) = approval {
+        let from = requested.max(start);
+        let to = decided.unwrap_or(finish).min(finish);
+        if from <= to {
+            if start < from {
+                push(kind, start, from, index, true);
+            }
+            push(
+                StepKind::Approval,
+                from,
+                to,
+                at,
+                decided.is_some() || tool.result.is_some(),
+            );
+            if decided.is_none() && tool.result.is_none() {
+                return;
+            }
+            start = to;
+        }
     }
-    out.push(Step {
-        kind: StepKind::Tool,
-        start,
-        end: finish,
-        item: Some(index),
-        call: None,
-    });
+    if start < finish || run.is_none() {
+        push(kind, start, finish, index, tool.result.is_some());
+    }
+    if let Some(run) = run {
+        push(StepKind::Tool, run.start, run.end(), index, true);
+    }
 }
 
 fn measured_model(turn: &Turn, out: &mut Vec<Step>) {
@@ -162,6 +183,7 @@ fn measured_model(turn: &Turn, out: &mut Vec<Step>) {
             kind: StepKind::Model,
             start: call.start,
             end: call.end(),
+            finished: true,
             item: response.item,
             call: Some(call),
         });
@@ -199,6 +221,7 @@ fn inferred_model(turn: &Turn, end: Time, out: &mut Vec<Step>) {
             kind: StepKind::Model,
             start,
             end: finish,
+            finished: response.is_some(),
             item,
             call: None,
         });
@@ -287,6 +310,7 @@ mod tests {
                     kind: StepKind::Tool,
                     start: time(start),
                     end: time(end),
+                    finished: true,
                     item: None,
                     call: None,
                 })
@@ -349,6 +373,7 @@ mod tests {
                 kind: StepKind::Tool,
                 start: time(2000),
                 end: time(3000),
+                finished: true,
                 item: None,
                 call: None,
             }];
