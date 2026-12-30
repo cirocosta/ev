@@ -8,6 +8,10 @@ import Testing
     let head = String(repeating: "Café 東 🦊\r\n", count: 11)
     #expect(ComposerSizing.prefix(head + tail) == head)
     #expect(ComposerSizing.prefix(head) == head)
+    let eleven = String(repeating: "a\n", count: ComposerSizing.lineLimit + 1)
+    let small = eleven + String(repeating: "x", count: 4096 - eleven.utf8.count)
+    #expect(ComposerSizing.prefix(small) == small)
+    #expect(ComposerSizing.prefix(small + "x") == eleven)
     let ten = String(repeating: "line\n", count: 10) + String(repeating: "x", count: 20000)
     #expect(ComposerSizing.prefix(ten) == ten)
     let boundary = String(repeating: "a\n", count: 10) + String(repeating: "x", count: 16363) + "\n"
@@ -110,9 +114,14 @@ func composerSizingPreservesTheCompleteEditableDraft(width: Double) throws {
     ui.draft.text = text
     ui.settle()
     let root = try #require(ui.window.contentView)
+    let sentinelText = "Known visible accessibility label"
+    let sentinel = NSTextField(labelWithString: sentinelText)
+    root.addSubview(sentinel)
+    defer { sentinel.removeFromSuperview() }
     var pending: [Any] = [root]
     var visited = Set<ObjectIdentifier>()
     var sawEditor = false
+    var sawSentinel = false
     while let item = pending.popLast(), visited.count < 1000 {
         let object = item as AnyObject
         guard visited.insert(ObjectIdentifier(object)).inserted else { continue }
@@ -133,16 +142,18 @@ func composerSizingPreservesTheCompleteEditableDraft(width: Double) throws {
         } else { continue }
         if role == .textArea, (value as? String) == text { sawEditor = true }
         if role == .staticText, let value = value as? String {
+            if value == sentinelText { sawSentinel = true }
             #expect(!value.contains(marker), "The invisible sizing copy must not expose truncated draft content")
         }
         pending.append(contentsOf: children ?? [])
     }
     #expect(sawEditor, "The native editor still exposes the full accessible value")
+    #expect(sawSentinel, "A known static label is detectable by the accessibility walk")
 }
 
 @MainActor private func hiddenSizingHeight(_ text: String, width: CGFloat, direction: LayoutDirection) -> CGFloat {
     let view = Text(text + "\u{200B}")
-        .lineLimit(1 ... 10)
+        .lineLimit(1 ... ComposerSizing.lineLimit)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 5)
@@ -175,6 +186,8 @@ func composerSizingPreservesTheCompleteEditableDraft(width: Double) throws {
         lines.joined(separator: "\r\n") + "\r\n" + tail,
         String(repeating: "W", count: 180) + " " + lines.joined(separator: "\n") + "\n" + tail,
         String(repeating: "\n", count: 11) + "\u{2069}\u{200D}\u{FE0F}\u{0301}" + tail,
+        String(repeating: "123. - ?\n", count: 11) + String(repeating: "العربية שלום\n", count: 700),
+        String(repeating: "漢字\n", count: 11) + String(repeating: "かな中文\n", count: 1000),
     ]
     for text in fixtures {
         let prefix = ComposerSizing.prefix(text)
