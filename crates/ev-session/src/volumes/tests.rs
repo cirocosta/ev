@@ -1570,6 +1570,105 @@ fn a_session_that_was_never_recorded_keeps_no_workspace() {
     discard(&fixture, &second);
 }
 
+/// Archives `session`, discarding its workspace.
+fn discard_owned(fixture: &Fixture, session: &Arc<Session>) -> Result<()> {
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    fixture.manager.archive_session(
+        session,
+        "client",
+        ev_protocol::ArchiveRequest {
+            discard_owned_volume: true,
+            expected_incarnation: Some(incarnation),
+            ..Default::default()
+        },
+        |_| {},
+    )
+}
+
+/// A session recorded early whose Git source failed, as its branch is missing.
+fn unprepared(fixture: &Fixture, inputs: &Value) -> Arc<Session> {
+    let id = new_id();
+    let error = fixture
+        .manager
+        .create_volumes_early(
+            json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model"}}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|_| {},
+            &|_| {},
+        )
+        .err();
+    assert!(error.is_some());
+    let session = fixture.manager.get(&id).unwrap();
+    assert!(!cwd(&session).exists());
+    session
+}
+
+#[test]
+fn archive_reclaims_beside_a_session_whose_source_failed() {
+    let mut fixture = Fixture::new();
+    let failed = unprepared(
+        &fixture,
+        &json!([{"name":"app","repository":fixture.source,"branch":"missing"}]),
+    );
+    let first = fixture.create(&new_id(), &json!([])).unwrap();
+    let path = cwd(&first);
+    discard_owned(&fixture, &first).unwrap();
+    assert!(!path.exists());
+
+    // the same from the failed session's catalog row.
+    let (id, second) = (text(&failed.info(), "id").to_owned(), new_id());
+    drop(failed);
+    drop(first);
+    drop(fixture.create(&second, &json!([])).unwrap());
+    fixture.manager.shutdown().unwrap();
+    let old = &fixture.manager.config;
+    let mut config = Config::new(old.directory.clone());
+    config.user_home.clone_from(&old.user_home);
+    config.config_directory.clone_from(&old.config_directory);
+    config.provider = old.provider.clone();
+    fixture.manager = Manager::open(config).unwrap();
+    let session = fixture.manager.get(&second).unwrap();
+    assert!(fixture.manager.loaded(&id).is_none());
+    let path = cwd(&session);
+    discard_owned(&fixture, &session).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn archive_keeps_a_workspace_that_an_unprepared_session_reads() {
+    let fixture = Fixture::new();
+    let session = fixture
+        .create(
+            &new_id(),
+            &json!([{"name":"app","repository":fixture.source,"branch":"main"}]),
+        )
+        .unwrap();
+    let path = cwd(&session);
+    let checkout = path.join("app");
+    let handle = text(&session.info()["volume"], "handle").to_owned();
+    let url = format!("file://{}", checkout.display());
+    for inputs in [
+        json!([{"name":"app","repository":checkout,"branch":"missing"}]),
+        json!([{"name":"app","repository":url,"branch":"missing"}]),
+        json!([
+            {"name":"copy","volume":handle,"path":"app"},
+            {"name":"app","repository":fixture.source,"branch":"missing"},
+        ]),
+    ] {
+        let reader = unprepared(&fixture, &inputs);
+        let error = discard_owned(&fixture, &session).unwrap_err();
+        assert!(
+            error.message.contains(text(&reader.info(), "id")),
+            "{error}"
+        );
+        assert!(path.exists());
+        fixture.close(&reader);
+    }
+    discard_owned(&fixture, &session).unwrap();
+    assert!(!path.exists());
+}
+
 #[test]
 fn archive_reclaims_with_missing_disjoint_in_place_cwd() {
     let fixture = Fixture::new();
