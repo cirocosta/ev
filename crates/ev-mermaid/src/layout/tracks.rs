@@ -72,12 +72,13 @@ impl Spans<'_> {
     }
 
     fn meet(&self, a: usize, b: usize) -> bool {
-        self.overlap(a, b)
-            || self.within(self.to[a], b)
-                + self.within(self.from[b], a)
-                + self.within(self.to[b], a)
-                + self.within(self.from[a], b)
-                > 0
+        // Overlapping spans contain an endpoint; disjoint spans can only
+        // meet at their nearest endpoints. Preserve both directions of
+        // the padding comparison (rounding can differ at the boundary).
+        let (alo, ahi) = (self.lo[a], self.hi[a]);
+        let (blo, bhi) = (self.lo[b], self.hi[b]);
+        (ahi >= blo - IN_LINE || blo <= ahi + IN_LINE)
+            && (bhi >= alo - IN_LINE || alo <= bhi + IN_LINE)
     }
 
     fn crossings(&self, a: usize, b: usize) -> u32 {
@@ -111,7 +112,8 @@ fn lay(s: &Spans<'_>, list: &mut [usize], track: &mut [i32], levels: &mut [i32])
         }
         i
     }
-    let mut sequence: Vec<usize> = list.to_vec();
+    // Keep positions in the sorted list rather than reverse-mapping piece IDs.
+    let mut sequence: Vec<usize> = (0..count).collect();
     if count <= MAX_WEIGHED {
         let mut waiting = vec![0i32; count];
         let mut after: Vec<Vec<usize>> = vec![Vec::new(); count];
@@ -157,18 +159,15 @@ fn lay(s: &Spans<'_>, list: &mut [usize], track: &mut [i32], levels: &mut [i32])
                 waiting[j] -= 1;
             }
         }
-        sequence = result.into_iter().map(|i| list[i]).collect();
+        sequence = result;
     }
-    let place: std::collections::HashMap<usize, usize> =
-        list.iter().enumerate().map(|(i, &k)| (k, i)).collect();
     let mut rows: Vec<Vec<usize>> = Vec::new();
-    for &k in &sequence {
+    for &position in &sequence {
+        let k = list[position];
         let mut t = 0i32;
-        if let Some(over) = above.get(place[&k]) {
-            for &i in over {
-                if track[list[i]] >= t {
-                    t = track[list[i]] + 1;
-                }
+        for &i in &above[position] {
+            if track[list[i]] >= t {
+                t = track[list[i]] + 1;
             }
         }
         loop {
@@ -184,19 +183,19 @@ fn lay(s: &Spans<'_>, list: &mut [usize], track: &mut [i32], levels: &mut [i32])
         }
         track[k] = t;
     }
-    let mut first: std::collections::HashMap<usize, i32> = std::collections::HashMap::new();
-    let mut last: std::collections::HashMap<usize, i32> = std::collections::HashMap::new();
+    // Union-find roots are dense list positions too.
+    let mut bounds = vec![(i32::MAX, i32::MIN); count];
     for (i, &k) in list.iter().enumerate() {
         let root = find(&mut group, i);
-        let f = first.entry(root).or_insert(i32::MAX);
-        *f = (*f).min(track[k]);
-        let l = last.entry(root).or_insert(i32::MIN);
-        *l = (*l).max(track[k]);
+        let (first, last) = &mut bounds[root];
+        *first = (*first).min(track[k]);
+        *last = (*last).max(track[k]);
     }
     for (i, &k) in list.iter().enumerate() {
         let root = find(&mut group, i);
-        levels[k] = last[&root] - first[&root] + 1;
-        track[k] -= first[&root];
+        let (first, last) = bounds[root];
+        levels[k] = last - first + 1;
+        track[k] -= first;
     }
 }
 
