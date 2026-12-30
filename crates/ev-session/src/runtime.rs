@@ -1184,13 +1184,28 @@ impl Session {
         (usage, None)
     }
     pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {
-        // compare the tools, tens of kilobytes, without holding the lock.
-        let latest = lock(&self.inner)
-            .state
-            .view
-            .prompt
-            .as_ref()
-            .map(|p| p.tools.clone());
+        fn sources<'a>(owner: &'a Inner, scope: &str) -> &'a [ev_protocol::InstructionSource] {
+            if scope == "compaction-summary" {
+                return &[];
+            }
+            owner
+                .named_turn_sources
+                .as_ref()
+                .map_or(&[], |frozen| frozen.sources.as_slice())
+        }
+        // compare and encode the tools, tens of kilobytes, outside the lock.
+        let (turn, latest) = {
+            let owner = lock(&self.inner);
+            let turn = owner
+                .state
+                .turn
+                .clone()
+                .ok_or_else(|| SessionError::conflict("prompt requires an active turn"))?;
+            (
+                turn,
+                owner.state.view.prompt.as_ref().map(|p| p.tools.clone()),
+            )
+        };
         let same_tools = latest.filter(|recorded| {
             recorded.len() == request.tools.len()
                 && request
@@ -1199,40 +1214,34 @@ impl Session {
                     .zip(&**recorded)
                     .all(|(tool, recorded)| records_as(tool, recorded.get()))
         });
-        let mut owner = lock(&self.inner);
-        let turn = owner
-            .state
-            .turn
-            .as_deref()
-            .ok_or_else(|| SessionError::conflict("prompt requires an active turn"))?;
-        // an unchanged prompt is not written again: a reader takes the latest
-        // record at or before a turn, and sessions reach the journal's limit.
-        let sources = if scope == "compaction-summary" {
-            &[][..]
-        } else {
-            owner
-                .named_turn_sources
-                .as_ref()
-                .map_or(&[][..], |frozen| frozen.sources.as_slice())
-        };
-        let previous = owner.state.view.prompt.as_ref().filter(|previous| {
-            *previous.instructions == *request.instructions
-                && previous.scope == scope
-                && previous.instruction_sources == sources
-        });
-        if previous.is_some_and(|previous| {
-            same_tools.is_some_and(|tools| Arc::ptr_eq(&tools, &previous.tools))
-        }) {
-            return Ok(());
+        // readers take the latest record at or before a turn. skip a
+        // duplicate only while the compared tools are still current.
+        if let Some(tools) = same_tools {
+            let owner = lock(&self.inner);
+            if owner.state.turn.as_ref() == Some(&turn)
+                && owner.state.view.prompt.as_ref().is_some_and(|previous| {
+                    Arc::ptr_eq(&tools, &previous.tools)
+                        && *previous.instructions == *request.instructions
+                        && previous.scope == scope
+                        && previous.instruction_sources == sources(&owner, scope)
+                })
+            {
+                return Ok(());
+            }
         }
-        let mut prompt = json!({"turn":turn,"instructions":request.instructions,"scope":scope});
+        let mut prompt = json!({
+            "turn":turn, "instructions":request.instructions, "scope":scope, "tools":request.tools
+        });
+        let mut owner = lock(&self.inner);
+        if owner.state.turn.as_ref() != Some(&turn) {
+            return Err(SessionError::conflict(
+                "turn changed while capturing prompt",
+            ));
+        }
+        let sources = sources(&owner, scope);
         if !sources.is_empty() {
             prompt["instruction_sources"] = json!(sources);
         }
-        prompt
-            .as_object_mut()
-            .expect("constructed prompt object")
-            .insert("tools".into(), json!(request.tools));
         self.append(&mut owner, "prompt", "prompt", prompt, AppendClass::Normal)
     }
 

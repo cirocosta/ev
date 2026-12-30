@@ -295,6 +295,45 @@ fn a_changed_tool_list_is_recorded_as_offered() {
 }
 
 #[test]
+fn a_prompt_with_unchanged_tools_still_tracks_its_instruction_sources() {
+    let (root, manager, session) = fixture(&Script::default());
+    let request = Request {
+        instructions: "policy".into(),
+        tools: vec![ev_protocol::model::ToolSpec {
+            name: "read_fixture".into(),
+            description: "read fixture".into(),
+            parameters: json!({"type":"object"}).into(),
+        }],
+        ..Request::default()
+    };
+    for path in ["first", "second"] {
+        append_event(&session, "turn.start", "turn_start", json!({"id":path}));
+        lock(&session.inner).named_turn_sources = Some(crate::assistant::TurnSources {
+            instructions: request.instructions.clone(),
+            sources: vec![ev_protocol::InstructionSource {
+                path: path.into(),
+                text: request.instructions.clone(),
+            }],
+        });
+        session.capture_prompt(&request, "system").unwrap();
+        let prompt = &session.events().pop().unwrap()["prompt"];
+        assert_eq!(prompt["turn"], path);
+        assert_eq!(prompt["instruction_sources"][0]["path"], path);
+        let captured = session.events().len();
+        session.capture_prompt(&request, "system").unwrap();
+        assert_eq!(session.events().len(), captured);
+        append_event(
+            &session,
+            "turn.end",
+            "turn_end",
+            json!({"id":path, "status":"done"}),
+        );
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn recovery_keeps_the_usage_its_open_turn_recorded() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     // an earlier turn's spend is already in that turn's total.
