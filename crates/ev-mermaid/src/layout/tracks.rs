@@ -272,9 +272,9 @@ pub fn assign_tracks(pieces: &mut Pieces, track_count: &mut [i32], room: &[f64],
     let track = &mut pieces.track;
     let levels = &mut pieces.levels;
     let wide = &pieces.wide;
-    // Each piece belongs to exactly one rank; membership can remain set
-    // when advancing to the next gap. Dense piece indices avoid hashing
-    // in the pairwise clearance loop.
+    // Each piece belongs to one rank and each rank is visited once, so
+    // membership bits set for a gap are never read for another one.
+    // Dense piece indices avoid hashing in the pairwise clearance loop.
     let mut in_level = vec![false; total];
     for r in rank_order {
         let all = by_rank.remove(&r).unwrap_or_default();
@@ -404,8 +404,8 @@ mod tests {
             isolated.push(from, to, 0, None);
             isolated.wide.push(true);
         }
-        let mut counts = [0; 2];
-        let mut tall = [0.; 2];
+        let mut counts = [123, 0];
+        let mut tall = [7., 0.];
         assign_tracks(&mut pieces, &mut counts, &[80.; 2], &mut tall);
         let mut isolated_count = [0];
         let mut isolated_tall = [0.];
@@ -420,11 +420,33 @@ mod tests {
         assert!(pieces.levels[..skipped].iter().all(|&n| n == 0));
         assert_eq!(pieces.track[skipped..], isolated.track);
         assert_eq!(pieces.levels[skipped..], isolated.levels);
-        assert_eq!(counts, [0, isolated_count[0]]);
+        assert_eq!(counts, [123, isolated_count[0]]);
         assert_eq!(
             tall.map(f64::to_bits),
-            [0., isolated_tall[0]].map(f64::to_bits)
+            [7., isolated_tall[0]].map(f64::to_bits)
         );
         assert!(isolated_count[0] > 1);
+    }
+
+    #[test]
+    fn clearance_uses_global_piece_ids_not_offsets_in_gap() {
+        let mut pieces = Pieces::default();
+        // First gap has two wide, overlapping pieces. The next gap's
+        // narrow pieces must still run the clearance test, even though
+        // they have the same local offsets in their own gap.
+        for (from, to, rank, wide) in [
+            (0., 100., 0, true),
+            (10., 110., 0, true),
+            (0., 100., 1, false),
+            (2., 102., 1, false),
+        ] {
+            pieces.push(from, to, rank, None);
+            pieces.wide.push(wide);
+        }
+        let mut counts = [0; 2];
+        let mut tall = [0.; 2];
+        assign_tracks(&mut pieces, &mut counts, &[80.; 2], &mut tall);
+        assert_eq!(counts, [2, 2]);
+        assert_eq!(pieces.levels, [2, 2, 2, 2]);
     }
 }
