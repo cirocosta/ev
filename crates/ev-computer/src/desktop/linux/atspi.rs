@@ -128,15 +128,17 @@ impl Atspi {
             &(interface, name),
         )
     }
-    fn string(&self, object: &Object, interface: &str, name: &str, cap: usize) -> Result<String> {
+    fn string(
+        &self,
+        object: &Object,
+        interface: &str,
+        name: &str,
+        cap: usize,
+        overflow: &'static str,
+    ) -> Result<String> {
         let value = String::try_from(self.property(object, interface, name)?).map_err(error)?;
         if value.len() > cap {
-            // only this node is unreadable. the reply and object-store
-            // limits still stop the whole listing.
-            return Err(Failure::new(
-                "ACTION_FAILED",
-                "AT-SPI property exceeds byte limit",
-            ));
+            return Err(Failure::new(overflow, "AT-SPI property exceeds byte limit"));
         }
         Ok(value)
     }
@@ -186,11 +188,12 @@ impl Atspi {
             .ok_or_else(|| Failure::new("STALE_REF", "process birth identity unavailable"))?
             .to_owned();
         let role: String = self.call(&object, ACCESSIBLE, "GetRoleName", &())?;
-        let accessible_id = match self.string(&object, ACCESSIBLE, "AccessibleId", 512) {
-            Ok(value) => value,
-            Err(e) if e.reset => return Err(e),
-            Err(_) => String::new(),
-        };
+        let accessible_id =
+            match self.string(&object, ACCESSIBLE, "AccessibleId", 512, "LIMIT_EXCEEDED") {
+                Ok(value) => value,
+                Err(e) if e.reset => return Err(e),
+                Err(_) => String::new(),
+            };
         let parent = self
             .property(&object, ACCESSIBLE, "Parent")
             .and_then(|v| <Object>::try_from(v).map_err(error))?;
@@ -254,8 +257,11 @@ impl Atspi {
     fn interfaces(&self, object: &Object) -> Result<Vec<String>> {
         self.call(object, ACCESSIBLE, "GetInterfaces", &())
     }
-    #[allow(clippy::too_many_lines)] // one bounded native observation, without hidden follow-up dispatch.
     fn node(&self, id: &str) -> Result<Node> {
+        self.observe_node(id, false)
+    }
+    #[allow(clippy::too_many_lines)] // one bounded native observation, without hidden follow-up dispatch.
+    fn observe_node(&self, id: &str, listing: bool) -> Result<Node> {
         let identity = self.resolve(id)?;
         let object = Self::object(&identity)?;
         let words: Vec<u32> = self.call(&object, ACCESSIBLE, "GetState", &())?;
@@ -359,7 +365,9 @@ impl Atspi {
                     width: f64::from(w),
                     height: f64::from(h),
                 },
-                Err(e) if e.reset || matches!(e.code, "STALE_REF" | "LIMIT_EXCEEDED") => {
+                Err(e)
+                    if listing && (e.reset || matches!(e.code, "STALE_REF" | "LIMIT_EXCEEDED")) =>
+                {
                     return Err(e);
                 }
                 Err(_) => crate::Rect::default(),
@@ -367,10 +375,17 @@ impl Atspi {
         } else {
             crate::Rect::default()
         };
-        let name = self.string(&object, ACCESSIBLE, "Name", 512)?;
+        // a long label makes one window unreadable during discovery. direct
+        // reads must still report the limit so a wait can retry.
+        let overflow = if listing {
+            "ACTION_FAILED"
+        } else {
+            "LIMIT_EXCEEDED"
+        };
+        let name = self.string(&object, ACCESSIBLE, "Name", 512, overflow)?;
         let app = if object == identity.window {
             let app: Object = self.call(&object, ACCESSIBLE, "GetApplication", &())?;
-            self.string(&app, ACCESSIBLE, "Name", 512)?
+            self.string(&app, ACCESSIBLE, "Name", 512, overflow)?
         } else {
             String::new()
         };
@@ -459,7 +474,7 @@ impl Atspi {
         }
         let object = self.owner(&object)?;
         let id = self.remember(&object, &object)?;
-        let mut node = self.node(&id)?;
+        let mut node = self.observe_node(&id, true)?;
         // the bus connection's pid, which X11 correlation also
         // requires to equal the client's _NET_WM_PID.
         node.pid = self.refs.get(&id).map(|identity| identity.pid);
@@ -541,7 +556,13 @@ impl Atspi {
         } else {
             let app: Object = self.call(object, ACCESSIBLE, "GetApplication", &())?;
             let toolkit = self
-                .string(&app, "org.a11y.atspi.Application", "ToolkitName", 128)?
+                .string(
+                    &app,
+                    "org.a11y.atspi.Application",
+                    "ToolkitName",
+                    128,
+                    "LIMIT_EXCEEDED",
+                )?
                 .to_lowercase();
             let units = text_units(&toolkit, text)?;
             let count: i32 = self.call(object, "org.a11y.atspi.Text", "GetNSelections", &())?;
@@ -1113,6 +1134,37 @@ mod tests {
             let (windows, missed) = listed(apps);
             assert_eq!(missed, [std::process::id()]);
             assert_eq!(windows.len(), 2);
+        });
+    }
+
+    #[test]
+    fn retained_window_reads_keep_retryable_label_limits() {
+        with_apps(|apps, second| {
+            let (windows, _) = listed(apps);
+            let id = &windows[1].id;
+            let read = json!({"window":id, "id":id});
+            for now in [Second::LongTitle, Second::LongName] {
+                *second.lock().unwrap() = now;
+                let error = apps.handle("read", &read).unwrap_err();
+                assert_eq!(error.code, "LIMIT_EXCEEDED");
+                assert!(!error.reset);
+            }
+            *second.lock().unwrap() = Second::Answers;
+            assert_eq!(apps.handle("read", &read).unwrap()["title"], "test.app2");
+        });
+    }
+
+    #[test]
+    fn retained_window_reads_allow_missing_geometry() {
+        with_apps(|apps, second| {
+            let (windows, _) = listed(apps);
+            let id = &windows[1].id;
+            *second.lock().unwrap() = Second::BusyBounds;
+            let read = json!({"window":id, "id":id});
+            let node: Node = serde_json::from_value(apps.handle("read", &read).unwrap()).unwrap();
+            assert_eq!(node.id, *id);
+            assert_eq!(node.bounds, crate::Rect::default());
+            assert!(apps.resolve(&windows[0].id).is_ok());
         });
     }
 
