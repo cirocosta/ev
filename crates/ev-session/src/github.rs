@@ -1548,7 +1548,7 @@ fn refusal_with_query_hint(answer: &Answer, what: &str, query_hint: Option<&str>
             "The cause is not confirmed; check the server account's repository access and token permissions".into()
         }
     } else if matches!(status, 301 | 302 | 307 | 308) {
-        "The repository was renamed or moved; use its current owner/name".into()
+        "Check whether the repository was renamed or moved and verify its current owner/name".into()
     } else if matches!(status, 404 | 410) {
         "Verify the repository and target ID, and that the server account can see them".into()
     } else {

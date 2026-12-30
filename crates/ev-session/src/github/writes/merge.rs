@@ -210,10 +210,7 @@ impl Service {
                 }
                 Outcome::Applied(result)
             }
-            Ok(answer)
-                if super::definitive(&answer)
-                    || matches!(answer.status.as_u16(), 405 | 409 | 422) =>
-            {
+            Ok(answer) if super::definitive(&answer, access, &path) => {
                 let error = super::refusal(&answer, "the merge");
                 Outcome::Rejected(SessionError::new(
                     error.code,
