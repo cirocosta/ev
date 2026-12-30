@@ -229,6 +229,7 @@ impl MessageRecord {
             model::Message::deserialize(&*self.value()).expect("admitted message record")
         };
         message.reasoning_effort = self.1;
+        message.human_attachments = self.has_human_attachments();
         message
     }
     /// The journal line the record decodes from; `None` once changed.
@@ -252,7 +253,7 @@ impl MessageRecord {
     /// Whether `other` is a copy of this record rather than an equal one:
     /// the same journal line, or the same unchanged synthetic value.
     fn same(&self, other: &Self) -> bool {
-        if self.1 != other.1 {
+        if self.1 != other.1 || self.2 != other.2 {
             return false;
         }
         match (&self.0, &other.0) {
