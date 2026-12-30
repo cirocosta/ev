@@ -197,7 +197,7 @@ impl Chat {
             shown.insert(index, built);
         }
         let marks = if breakpoints {
-            marks(&messages, |index| {
+            marks(&messages, !request.instructions.is_empty(), |index| {
                 let message = &messages[index];
                 match shown.get(&index) {
                     Some((built, _)) => text_part(built).is_some(),
@@ -210,7 +210,7 @@ impl Chat {
                 }
             })
         } else {
-            Vec::new()
+            [None; 3]
         };
         json.push(b'[');
         if !request.instructions.is_empty() {
@@ -226,7 +226,7 @@ impl Chat {
             if json.last() != Some(&b'[') {
                 json.push(b',');
             }
-            let marked = marks.contains(&index);
+            let marked = marks.contains(&Some(index));
             let left_out = left_out[index];
             let known = reused(sent, index, &message, left_out);
             if !marked
@@ -453,19 +453,24 @@ fn text_part(message: &Value) -> Option<usize> {
         .as_array()
         .and_then(|parts| parts.iter().rposition(|part| part["type"] == "text"))
 }
-/// The messages where an Anthropic model caches the prompt, besides the
-/// system message, which covers the tools: at the end, and where the
-/// request before ended, just before the newest assistant message. A
-/// cached prefix is read only at a breakpoint, or within 20 content blocks
-/// before one; the last mark keeps a long batch of tool results from
-/// passing beyond that reach. A request may mark four.
-fn marks(messages: &[Arc<Message>], has_text: impl Fn(usize) -> bool) -> Vec<usize> {
+/// mark the first system message, the end, and the text just before
+/// the newest assistant message. the last mark keeps the previous
+/// prefix in reach even after a batch of more than 20 tool results.
+fn marks(
+    messages: &[Arc<Message>],
+    has_instructions: bool,
+    has_text: impl Fn(usize) -> bool,
+) -> [Option<usize>; 3] {
     let before = |end: usize| (0..end).rev().find(|&index| has_text(index));
     let assistant = messages.iter().rposition(|m| m.role == "assistant");
-    before(messages.len())
-        .into_iter()
-        .chain(assistant.and_then(before))
-        .collect()
+    // instructions, when present, already occupy the first system slot.
+    let system =
+        !has_instructions && messages.first().is_some_and(|m| m.role == "system") && has_text(0);
+    [
+        system.then_some(0),
+        before(messages.len()),
+        assistant.and_then(before),
+    ]
 }
 fn mark(message: &mut Value) {
     let part = text_part(message).expect("marked message has a text part");
@@ -1023,6 +1028,33 @@ mod tests {
         .unwrap();
         assert!(marked(&body).len() <= 4);
     }
+    #[test]
+    fn an_explicit_first_system_message_gets_the_system_breakpoint() {
+        let (chat, _) = adapters();
+        let mut request = Request {
+            messages: ["system", "user"]
+                .map(|role| {
+                    Arc::new(Message {
+                        role: role.into(),
+                        text: role.into(),
+                        ..Message::default()
+                    })
+                })
+                .into(),
+            ..Request::default()
+        };
+        // an instruction inserts its own system message. adding or removing
+        // it changes the mark on the otherwise identical first message.
+        for instructions in ["", "instruction", "", ""] {
+            request.instructions = instructions.into();
+            let bytes = chat.encode(&request, true).unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let last = if instructions.is_empty() { 1 } else { 2 };
+            assert_eq!(marked(&body), [0, last]);
+            assert_eq!(bytes, adapters().0.encode(&request, true).unwrap());
+        }
+    }
+
     #[test]
     fn encoding_reuses_only_equal_messages_and_matches_a_first_call() {
         let text = |role: &str, text: &str| Message {
