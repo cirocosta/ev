@@ -111,6 +111,17 @@ import Testing
     await #expect(throws: CancellationError.self) { try await task.value }
 }
 
+@Test func `workspace quick open prefers the full path beyond the row cap`() async throws {
+    let nested = (0 ..< 120).map { "A\($0)/README.md" }
+    let index = WorkspacePaths(files: nested + ["Readme.md", "README.md"], truncated: false)
+    for query in ["/root/README.md:7", "./README.md:7", "README.md#L7"] {
+        let result = try await FileMatches.find(query, in: index, root: "/root")
+        #expect(result.files.first == FileReference("README.md", lines: 7 ... 7))
+        #expect(result.files.count == 100)
+        #expect(result.more)
+    }
+}
+
 @MainActor @Test func `workspace reader keeps position`() async throws {
     let line = String(repeating: "abc def ghi ", count: 6) + "\n"
     let file = try await SourceLines.file("test.txt", content: String(repeating: line, count: 1200), version: "1")

@@ -188,7 +188,7 @@ extension Composer {
                     .accessibilityHidden(voice.dictating)
                     .overlay(alignment: .bottom) {
                         ZStack {
-                            if voice.dictating {
+                            if voice.dictating, workspace?.browsing != true {
                                 DictationBar(voice: voice)
                                     .frame(height: 30).background(.background)
                                     .transition(.opacity)

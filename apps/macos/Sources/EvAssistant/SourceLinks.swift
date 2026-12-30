@@ -12,6 +12,29 @@ enum SourceLinks {
             + #"(?::\d+(?:[-–:]\d+)?|#L\d+(?:-L?\d+)?)(?![\p{L}\p{N}/:_-])"#,
     )
 
+    /// Submission appends one path per line. Only the trailing block in
+    /// a user message can contain filenames outside the prose grammar.
+    static func userMessage(_ text: String) -> AttributedString {
+        var input = AttributedString(text)
+        let prefix = Submission.filePrefix
+        if text.contains(prefix) {
+            var end = text.endIndex
+            for _ in 0 ..< 64 {
+                let before = text[..<end].lastIndex(of: "\n")
+                let start = before.map { text.index(after: $0) } ?? text.startIndex
+                guard text[start ..< end].hasPrefix(prefix) else { break }
+                let path = text.index(start, offsetBy: prefix.count) ..< end
+                let value = String(text[path])
+                guard value.utf8.count <= 4096, FileReference.parse(value, root: "/") != nil,
+                      let range = Range(path, in: input) else { break }
+                input[range].link = FileReference.url(value)
+                guard let before else { break }
+                end = before
+            }
+        }
+        return adding(to: input)
+    }
+
     static func adding(to input: AttributedString) -> AttributedString {
         var result = input
         var remaining = 64

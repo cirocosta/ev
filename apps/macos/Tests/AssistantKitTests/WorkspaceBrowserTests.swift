@@ -266,11 +266,23 @@ import Testing
     }
 }
 
-@MainActor private func draftField(_ view: NSView) -> DraftText? {
-    if let field = view as? DraftText {
-        return field
+@MainActor private func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+    if let match = view as? T {
+        return match
     }
-    return view.subviews.lazy.compactMap(draftField).first
+    return view.subviews.lazy.compactMap { find(type, in: $0) }.first
+}
+
+@MainActor private func hostWindow(_ host: NSView) -> NSWindow {
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 780, height: 640),
+        styleMask: .borderless,
+        backing: .buffered,
+        defer: false,
+    )
+    window.contentView = host
+    window.displayIfNeeded()
+    return window
 }
 
 @Test @MainActor func `workspace does not interrupt dictation`() async throws {
@@ -293,22 +305,15 @@ import Testing
     .environment(voice).environment(\.scenePhase, .inactive)
     let host = NSHostingView(rootView: home)
     host.sizingOptions = []
-    let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 780, height: 640),
-        styleMask: .borderless,
-        backing: .buffered,
-        defer: false,
-    )
+    let window = hostWindow(host)
     defer {
         voice.leave()
         window.contentView = nil
     }
-    window.contentView = host
-    window.displayIfNeeded()
     try await waitForAudio { page.connected && workspace.browser != nil }
     host.layoutSubtreeIfNeeded()
     let insertion = DraftInsertion()
-    let field = try #require(draftField(host))
+    let field = try #require(find(DraftText.self, in: host))
     insertion.field = field
     voice.dictate(.init(
         page: page.id, draft: page.draft, link: CallFixture(), check: {},
@@ -316,11 +321,18 @@ import Testing
     ))
     try await waitForAudio { voice.stage == .recording }
     let result = try #require(speech.updates.first)
-    voice.finishDictating()
-    workspace.browser?.browse()
     host.layoutSubtreeIfNeeded()
-    window.displayIfNeeded()
+    let composerMeter = try #require(find(VoiceMeter.Meter.self, in: host))
+    workspace.browser?.browse()
     #expect(workspace.browsing)
+    // The workspace must present its own recording bar and retire the
+    // one hidden by the overlay, without unmounting the draft field.
+    try await waitForAudio {
+        host.layoutSubtreeIfNeeded()
+        return composerMeter.window == nil && find(VoiceMeter.Meter.self, in: host)?.window === window
+    }
+    #expect(field.window === window)
+    voice.finishDictating()
     result("a recorded draft", true, nil)
     #expect(page.draft.text == "a recorded draft")
     #expect(page.draft.pending == nil)

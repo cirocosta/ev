@@ -144,7 +144,7 @@ struct Bubble: View {
         guard text.utf8.count <= 32 * 1024, text.contains(":") || text.contains("#") else {
             return Text(verbatim: text)
         }
-        return Text(SourceLinks.adding(to: AttributedString(text)))
+        return Text(SourceLinks.userMessage(text))
     }
 }
 
