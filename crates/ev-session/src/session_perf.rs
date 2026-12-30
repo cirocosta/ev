@@ -858,6 +858,70 @@ fn bench_server_request_build() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// compare first and repeated encoding with the real session reader.
+/// both paths open the attachment and verify its hash on each call.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_verified_image_encoding() {
+    use ev_provider::{Message, Request, codex};
+
+    fn measure<T>(provider: &str, make: impl Fn() -> T, encode: impl Fn(&T) -> Vec<u8>) {
+        let kept = make();
+        let expected = encode(&kept);
+        assert!(expected.len() > 1 << 20);
+        for (label, first) in [("first", true), ("repeat", false)] {
+            let samples = perf::repeat(2, 10, Duration::from_secs(1), || {
+                let fresh = first.then(&make);
+                let adapter = fresh.as_ref().unwrap_or(&kept);
+                let timer = Timer::start();
+                let bytes = encode(adapter);
+                let sample = timer.stop();
+                assert_eq!(bytes, expected);
+                sample
+            });
+            perf::report(
+                "request.image",
+                &format!("{provider} {label}"),
+                1,
+                expected.len() as u64,
+                &samples,
+            );
+        }
+    }
+    perf::header("encoding a request with a verified 1 MiB image");
+    let root = perf::scratch("verified-image");
+    let manager = Manager::open(config(&root)).unwrap();
+    let session = create(&manager, &root, 1);
+    let settings = Settings {
+        model: "gpt-5.5".into(),
+        ..Settings::default()
+    };
+    let mut gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;".to_vec();
+    gif.resize(1 << 20, 0);
+    let image = session.put_blob(&gif).unwrap();
+    let request = Request {
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            attachments: vec![serde_json::from_value(image).unwrap()],
+            ..Message::default()
+        })],
+        blobs: session.request(&settings, &session.toolset()).blobs,
+        ..Request::default()
+    };
+    measure(
+        "codex",
+        || codex::Codex::new(codex_config(&root, &settings)).unwrap(),
+        |adapter| adapter.encode(&request, false).unwrap(),
+    );
+    measure(
+        "chat",
+        || chat(&settings),
+        |adapter| adapter.encode(&request, false).unwrap(),
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Short requests isolate fixed costs and the copies of a single large
 /// attachment. Both adapters read the same in-memory blob on every call.
 #[test]

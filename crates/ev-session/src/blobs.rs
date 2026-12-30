@@ -367,7 +367,9 @@ fn read_blob_after_open(
         ));
     }
     after_open();
-    let mut data = Vec::new();
+    // leave room for the EOF probe so a repeated image read doesn't
+    // grow a multi-megabyte buffer just to check its last byte.
+    let mut data = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0) + 1);
     Read::by_ref(&mut file)
         .take((MAX_BLOB + 1) as u64)
         .read_to_end(&mut data)?;

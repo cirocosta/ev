@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub(crate) struct RequestMessages {
     decoded: DecodedMessages,
     notices: Vec<(usize, Arc<Message>)>,
+    pub(crate) blobs: Option<Arc<dyn ev_provider::BlobReader>>,
 }
 
 impl RequestMessages {
@@ -29,7 +30,9 @@ impl RequestMessages {
             return conversation.decode();
         }
         let mut fresh = Self::default();
-        let Self { decoded, notices } = cache.unwrap_or(&mut fresh);
+        let Self {
+            decoded, notices, ..
+        } = cache.unwrap_or(&mut fresh);
         // Never wait on another request's decode. Both paths produce the
         // same original messages before any reminders are substituted.
         let (mut messages, kept, changed) = if !repeated.is_empty()
