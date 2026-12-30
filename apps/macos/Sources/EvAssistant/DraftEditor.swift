@@ -195,7 +195,9 @@ final class DraftText: NSTextView {
     }
 
     func replace(_ text: String) {
-        guard text != string else { return }
+        // Selection and storage ranges count UTF-16 code units. Canonically
+        // equivalent strings can still have different code units and lengths.
+        guard !(text as NSString).isEqual(to: string) else { return }
         // Unmarking can call didChangeText with the old draft.
         reading = nil
         resizeAnchor = nil
