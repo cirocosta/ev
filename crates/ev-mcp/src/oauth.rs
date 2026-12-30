@@ -530,29 +530,40 @@ fn discover(entry: &Entry, cancel: &AtomicBool) -> Result<Metadata> {
     }
     Ok(metadata)
 }
+
+const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource";
+
+fn describes_resource(document: &url::Url, resource: &str, reported: &str) -> bool {
+    if reported == resource {
+        return true;
+    }
+    // Only the root document can describe the whole origin (RFC 9728 section 3.3).
+    if document.path() == RESOURCE_METADATA {
+        return reported.strip_suffix('/').unwrap_or(reported)
+            == document.origin().ascii_serialization();
+    }
+    // Keep the existing exception for Slack's exact endpoint.
+    resource == "https://mcp.slack.com/mcp" && reported == "https://mcp.slack.com"
+}
+
 fn discover_issuer(resource: &str, cancel: &AtomicBool) -> Result<String> {
     let mut url = url::Url::parse(resource).map_err(|_| err("invalid MCP resource"))?;
-    let origin = url.origin().ascii_serialization();
-    let path = format!(
-        "/.well-known/oauth-protected-resource{}",
-        url.path().trim_end_matches('/')
-    );
+    let path = format!("{RESOURCE_METADATA}{}", url.path().trim_end_matches('/'));
     url.set_path(&path);
     url.set_query(None);
-    let value = match http_json("GET", url.as_str(), None, None, cancel) {
-        Err(HttpError::Status(reqwest::StatusCode::NOT_FOUND)) => {
-            url.set_path("/.well-known/oauth-protected-resource");
-            match http_json("GET", url.as_str(), None, None, cancel) {
-                Err(HttpError::Status(reqwest::StatusCode::NOT_FOUND)) => return Ok(origin),
-                result => result?,
+    let value = loop {
+        match http_json("GET", url.as_str(), None, None, cancel) {
+            Err(HttpError::Status(reqwest::StatusCode::NOT_FOUND)) => {
+                if url.path() == RESOURCE_METADATA {
+                    return Ok(url.origin().ascii_serialization());
+                }
+                url.set_path(RESOURCE_METADATA);
             }
+            result => break result?,
         }
-        result => result?,
     };
     let reported = value.get("resource").and_then(Value::as_str).unwrap_or("");
-    // a server can describe its whole origin, as the document at the root
-    // does. both documents come from that origin.
-    if reported != resource && reported.strip_suffix('/').unwrap_or(reported) != origin {
+    if !describes_resource(&url, resource, reported) {
         return Err(err("OAuth resource metadata mismatch"));
     }
     let servers = value
@@ -860,6 +871,46 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
     }
     #[test]
+    fn resource_metadata_rejects_other_resources_at_both_locations() {
+        let endpoint = "https://example.test:8443/mcp";
+        let origin = "https://example.test:8443";
+        for suffix in ["/mcp", ""] {
+            let document =
+                url::Url::parse(&format!("{origin}{RESOURCE_METADATA}{suffix}")).unwrap();
+            for wrong in [
+                "https://example.test:8443/mc",
+                "https://example.test:8443/mcp/x",
+                "https://example.test:8443//",
+                "https://example.test",
+                "http://example.test:8443",
+                "https://other.test:8443",
+                "",
+            ] {
+                assert!(
+                    !describes_resource(&document, endpoint, wrong),
+                    "{document} {wrong}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slack_resource_metadata_exception_is_endpoint_specific() {
+        let origin = "https://mcp.slack.com";
+        let document = url::Url::parse(&format!("{origin}{RESOURCE_METADATA}/mcp")).unwrap();
+        assert!(describes_resource(
+            &document,
+            "https://mcp.slack.com/mcp",
+            origin
+        ));
+        assert!(!describes_resource(
+            &document,
+            "https://mcp.slack.com/other",
+            origin
+        ));
+    }
+
+    #[test]
     fn endpoints_stay_on_issuer_except_exact_slack_roles() {
         assert!(endpoint_url("https://evil.test/token", "https://issuer.test", "token").is_err());
         assert!(
@@ -916,86 +967,115 @@ mod integration_tests {
         stream.read_exact(&mut body).unwrap();
         (head, body)
     }
-    #[test]
-    fn resource_metadata_can_describe_the_endpoint_or_its_origin() {
-        let find = |at_path: Option<&str>, at_root: Option<&str>| {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let origin = format!("http://{}", listener.local_addr().unwrap());
-            // "/mcp" stands for a path on the server, anything else is absolute.
-            let answers = [at_path, at_root].map(|resource| {
-                resource.map(|resource| {
-                    let resource = if resource.starts_with("http") {
-                        resource.to_owned()
-                    } else {
-                        format!("{origin}{resource}")
-                    };
-                    json!({"resource":resource,"authorization_servers":["https://login.test"]})
-                        .to_string()
-                })
-            });
-            let requests = 1 + usize::from(at_path.is_none());
-            let fixture = thread::spawn(move || {
-                for _ in 0..requests {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    let (head, _) = read_request(&mut stream);
-                    let answer = match head.split(' ').nth(1).unwrap() {
-                        "/.well-known/oauth-protected-resource/mcp" => &answers[0],
-                        "/.well-known/oauth-protected-resource" => &answers[1],
-                        other => panic!("unexpected request {other}"),
-                    };
-                    let (status, body) = match answer {
-                        Some(body) => ("200 OK", body.as_str()),
-                        None => ("404 Not Found", ""),
-                    };
-                    write!(stream,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+
+    const PATH: &str = "/.well-known/oauth-protected-resource/mcp";
+    const ROOT: &str = "/.well-known/oauth-protected-resource";
+
+    fn respond_to_discovery(
+        listener: &TcpListener,
+        path: &str,
+        resource: Option<&str>,
+        issuer: &str,
+    ) {
+        let mut stream = accept_request(listener, Instant::now() + Duration::from_secs(5));
+        let (head, _) = read_request(&mut stream);
+        assert_eq!(head.split_whitespace().nth(1), Some(path));
+        let (status, body) = if let Some(name) = resource {
+            let body = json!({"resource":name,"authorization_servers":[issuer]});
+            ("200 OK", body.to_string())
+        } else {
+            ("404 Not Found", String::new())
+        };
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    fn find_issuer(endpoint: &str, replies: &[(&str, Option<&str>)]) -> (Result<String>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let resource = format!("{origin}{endpoint}");
+        let found = thread::scope(|scope| {
+            let site = &origin;
+            scope.spawn(move || {
+                for &(path, answer) in replies {
+                    let reported = answer.map(|suffix| format!("{site}{suffix}"));
+                    respond_to_discovery(
+                        &listener,
+                        path,
+                        reported.as_deref(),
+                        "https://login.test",
+                    );
                 }
             });
-            let found = discover_issuer(&format!("{origin}/mcp"), &AtomicBool::new(false))
-                .map_err(|error| error.to_string());
-            fixture.join().unwrap();
-            (found, origin)
-        };
-        for (at_path, at_root) in [
-            (Some("/mcp"), None),
-            (Some(""), None),
-            (Some("/"), None),
-            (None, Some("/mcp")),
-            (None, Some("")),
-            (None, Some("/")),
-        ] {
-            let (found, _) = find(at_path, at_root);
-            assert_eq!(
-                found.as_deref(),
-                Ok("https://login.test"),
-                "{at_path:?} {at_root:?}"
-            );
-        }
-        for wrong in [
-            "/other",
-            "/mc",
-            "/mcp/x",
-            "//",
-            "http://127.0.0.1:1",
-            "https://other.test",
-        ] {
-            for (at_path, at_root) in [(Some(wrong), None), (None, Some(wrong))] {
-                assert_eq!(
-                    find(at_path, at_root).0.unwrap_err(),
-                    "OAuth resource metadata mismatch",
-                    "{at_path:?} {at_root:?}"
-                );
+            discover_issuer(&resource, &AtomicBool::new(false))
+        });
+        (found, origin)
+    }
+
+    fn accept_request(listener: &TcpListener, deadline: Instant) -> TcpStream {
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => panic!("waiting for OAuth fixture request: {e}"),
             }
         }
-        // without either document the server itself is the issuer.
-        let (found, origin) = find(None, None);
-        assert_eq!(found, Ok(origin));
     }
+
     #[test]
+    fn resource_metadata_matches_the_discovery_location() {
+        let found = find_issuer("/mcp", &[(PATH, Some("/mcp"))]).0.unwrap();
+        assert_eq!(found, "https://login.test");
+        for valid in ["/mcp", "", "/"] {
+            let replies = [(PATH, None), (ROOT, Some(valid))];
+            assert_eq!(
+                find_issuer("/mcp", &replies).0.unwrap(),
+                "https://login.test"
+            );
+        }
+        // A mismatched document at the endpoint must not trigger fallback.
+        for wrong in ["", "/", "/other"] {
+            let err = find_issuer("/mcp", &[(PATH, Some(wrong))]).0.unwrap_err();
+            assert_eq!(err.to_string(), "OAuth resource metadata mismatch");
+        }
+        let err = find_issuer("/mcp", &[(PATH, None), (ROOT, Some("/other"))])
+            .0
+            .unwrap_err();
+        assert_eq!(err.to_string(), "OAuth resource metadata mismatch");
+    }
+
+    #[test]
+    fn missing_resource_metadata_tries_each_location_once() {
+        let (found, origin) = find_issuer("/mcp", &[(PATH, None), (ROOT, None)]);
+        assert_eq!(found.unwrap(), origin);
+        let (found, origin) = find_issuer("/", &[(ROOT, None)]);
+        assert_eq!(found.unwrap(), origin);
+    }
+
+    #[test]
+    fn pkce_login_rotating_refresh_and_logout_use_private_bound_credentials() {
+        exercise_login(true);
+    }
+
+    #[test]
+    fn root_resource_metadata_keeps_the_full_mcp_audience() {
+        exercise_login(false);
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one end-to-end transaction verifies login, rotation, binding and removal"
     )]
-    fn pkce_login_rotating_refresh_and_logout_use_private_bound_credentials() {
+    fn exercise_login(explicit_issuer: bool) {
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
             profile_dir: dir.path().join("profile"),
@@ -1009,17 +1089,13 @@ mod integration_tests {
         let refreshes = Arc::new(AtomicUsize::new(0));
         let observed = refreshes.clone();
         let fixture = thread::spawn(move || {
+            if !explicit_issuer {
+                respond_to_discovery(&listener, PATH, None, &for_fixture);
+                respond_to_discovery(&listener, ROOT, Some(&for_fixture), &for_fixture);
+            }
             let deadline = Instant::now() + Duration::from_secs(5);
-            let mut handled = 0;
-            while handled < 3 && Instant::now() < deadline {
-                let (mut stream, _) = match listener.accept() {
-                    Ok(v) => v,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(e) => panic!("{e}"),
-                };
+            for _ in 0..3 {
+                let mut stream = accept_request(&listener, deadline);
                 let (head, body) = read_request(&mut stream);
                 let payload = if head.starts_with("GET ") {
                     json!({"issuer":for_fixture,"authorization_endpoint":format!("{for_fixture}/authorize"),"token_endpoint":format!("{for_fixture}/token"),"code_challenge_methods_supported":["S256"]})
@@ -1027,6 +1103,7 @@ mod integration_tests {
                     let values = url::form_urlencoded::parse(&body)
                         .into_owned()
                         .collect::<BTreeMap<_, _>>();
+                    assert_eq!(values["resource"], format!("{for_fixture}/mcp"));
                     if values["grant_type"] == "authorization_code" {
                         assert_eq!(values["code"], "fixture-code");
                         assert_eq!(values["code_verifier"].len(), 43);
@@ -1039,16 +1116,18 @@ mod integration_tests {
                 };
                 let body = payload.to_string();
                 write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-                handled += 1;
             }
-            assert_eq!(handled, 3);
         });
         let server = crate::Server {
             transport: "http".into(),
             url: format!("{issuer}/mcp"),
             oauth: Some(crate::OAuthConfig {
                 client_id: "ev-fixture".into(),
-                issuer: issuer.clone(),
+                issuer: if explicit_issuer {
+                    issuer.clone()
+                } else {
+                    String::new()
+                },
                 ..Default::default()
             }),
             ..Default::default()
@@ -1066,6 +1145,7 @@ mod integration_tests {
             |address| {
                 let url = url::Url::parse(address).unwrap();
                 let values = url.query_pairs().into_owned().collect::<BTreeMap<_, _>>();
+                assert_eq!(values["resource"], format!("{issuer}/mcp"));
                 assert_eq!(values["code_challenge_method"], "S256");
                 assert_eq!(values["code_challenge"].len(), 43);
                 let mut redirect = url::Url::parse(&values["redirect_uri"]).unwrap();
