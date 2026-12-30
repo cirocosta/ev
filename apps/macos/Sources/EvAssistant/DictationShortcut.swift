@@ -33,15 +33,12 @@ struct DictationKeys {
             let missedRelease = holding && pending
             space = false
             holding = false
-            if missedRelease {
-                return .cancelAndPass
-            }
             guard !busy || pending, flags.contains([.maskAlternate, Self.left]),
                   flags.isDisjoint(with: [Self.right, .maskCommand, .maskControl, .maskShift, .maskSecondaryFn])
-            else { return nil }
+            else { return missedRelease ? .cancelAndPass : nil }
             space = true
             if pending {
-                return .swallow
+                return missedRelease ? .cancel : .swallow
             }
             holding = true
             return .begin

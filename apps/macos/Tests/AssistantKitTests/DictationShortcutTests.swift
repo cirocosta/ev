@@ -66,6 +66,15 @@ private let right: CGEventFlags = [.maskAlternate, .init(rawValue: UInt64(NX_DEV
     #expect(keys.handle(.flagsChanged, key: kVK_Option) == nil)
 }
 
+@Test func `repeating the shortcut after a lost release cancels without typing into the editor`() {
+    var keys = DictationKeys()
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left) == .begin)
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left, pending: true) == .cancel)
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left, repeated: true) == .swallow)
+    #expect(keys.handle(.keyUp, key: kVK_Space) == .swallow)
+    #expect(keys.handle(.keyDown, key: kVK_Space) == nil)
+}
+
 @Test(arguments: [true, false]) func `pressing Escape cancels a hold or its final without leaking key releases`(
     released: Bool,
 ) {
