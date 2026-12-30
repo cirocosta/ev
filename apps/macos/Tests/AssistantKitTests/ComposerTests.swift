@@ -75,21 +75,108 @@ private struct DraftSurface: View {
 
 @MainActor @Test func `replacing a draft preserves exact Unicode code units`() {
     let editor = DraftText(usingTextLayoutManager: true)
-    let composed = "Caf\u{e9}"
-    let decomposed = "Cafe\u{301}"
-    // Swift equality intentionally ignores canonical spelling differences.
-    #expect(composed == decomposed)
-    #expect(Array(composed.utf16) != Array(decomposed.utf16))
-    editor.replace(composed)
-    let selection = NSRange(location: 1, length: 2)
-    editor.setSelectedRange(selection)
-    editor.replace(composed)
-    #expect(editor.selectedRange() == selection)
-    for text in [decomposed, composed] {
-        editor.replace(text)
-        #expect(Array(editor.string.utf16) == Array(text.utf16))
-        #expect(editor.selectedRange() == NSRange(location: text.utf16.count, length: 0))
+    // Canonically equivalent spellings can have equal or differing UTF-16 lengths.
+    let pairs = [
+        ("Caf\u{e9}", "Cafe\u{301}"),
+        ("\u{212b}", "\u{c5}"),
+        ("a\u{323}\u{301}", "a\u{301}\u{323}"),
+    ]
+    for (left, right) in pairs {
+        for prefix in ["Start ", String(repeating: "Draft ", count: 40)] {
+            let a = prefix + left
+            let b = prefix + right
+            #expect(a == b)
+            #expect(Array(a.utf16) != Array(b.utf16))
+            editor.replace(a)
+            let selection = NSRange(location: 1, length: 0)
+            editor.setSelectedRange(selection)
+            #expect(editor.selectedRange() == selection)
+            editor.replace(a)
+            #expect(editor.selectedRange() == selection)
+            for text in [b, a] {
+                editor.replace(text)
+                #expect(Array(editor.string.utf16) == Array(text.utf16))
+                #expect(editor.selectedRange() == NSRange(location: text.utf16.count, length: 0))
+            }
+        }
     }
+}
+
+@MainActor @Test func `native draft echo preserves literal text selection undo and marked text`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    let editor = try #require(ui.editor as? DraftText)
+    let initial = "Start here"
+    ui.draft.text = initial
+    ui.settle()
+    var changed: String?
+    let publish = editor.changed
+    editor.changed = { value in
+        changed = value
+        publish(value)
+    }
+
+    // Insert in the middle so a replacement that jumps to the end is visible.
+    editor.setSelectedRange(NSRange(location: 2, length: 1))
+    editor.breakUndoCoalescing()
+    editor.insertText("Cafe\u{301} 🦊\r\n", replacementRange: editor.selectedRange())
+    editor.breakUndoCoalescing()
+    let after = editor.string
+    let echo = try #require(changed)
+    let caret = editor.selectedRange()
+    let undo = try #require(editor.undoManager)
+    #expect(after.utf16.elementsEqual(echo.utf16))
+    try #require(caret.location < after.utf16.count)
+    try #require(undo.canUndo)
+    editor.replace(echo)
+    ui.settle()
+    #expect(editor.string.utf16.elementsEqual(after.utf16))
+    #expect(ui.draft.text.utf16.elementsEqual(after.utf16))
+    #expect(editor.selectedRange() == caret)
+    #expect(undo.canUndo)
+    undo.undo()
+    ui.settle()
+    #expect(editor.string.utf16.elementsEqual(initial.utf16))
+    #expect(ui.draft.text.utf16.elementsEqual(initial.utf16))
+    undo.redo()
+    ui.settle()
+    #expect(editor.string.utf16.elementsEqual(after.utf16))
+    #expect(ui.draft.text.utf16.elementsEqual(after.utf16))
+
+    let publishMarked = editor.changed
+    changed = nil
+    editor.changed = { value in
+        changed = value
+        publishMarked(value)
+    }
+    editor.setSelectedRange(NSRange(location: 1, length: 0))
+    editor.setMarkedText(
+        "e\u{301}東京", selectedRange: NSRange(location: 4, length: 0),
+        replacementRange: editor.selectedRange(),
+    )
+    let marked = editor.markedRange()
+    let markedCaret = editor.selectedRange()
+    let markedValue = editor.string
+    let markedEcho = try #require(changed)
+    try #require(editor.hasMarkedText())
+    #expect(markedEcho.utf16.elementsEqual(markedValue.utf16))
+    editor.replace(markedEcho)
+    ui.settle()
+    #expect(editor.markedRange() == marked)
+    #expect(editor.selectedRange() == markedCaret)
+    #expect(editor.string.utf16.elementsEqual(markedValue.utf16))
+
+    // A real external spelling change invalidates native UTF-16 undo and IME ranges.
+    let composed = markedValue.precomposedStringWithCanonicalMapping
+    let replacement = composed.utf16.elementsEqual(markedValue.utf16)
+        ? markedValue.decomposedStringWithCanonicalMapping : composed
+    #expect(markedValue == replacement)
+    try #require(!markedValue.utf16.elementsEqual(replacement.utf16))
+    editor.replace(replacement)
+    #expect(!editor.hasMarkedText())
+    #expect(editor.string.utf16.elementsEqual(replacement.utf16))
+    #expect(editor.selectedRange() == NSRange(location: replacement.utf16.count, length: 0))
+    #expect(!undo.canUndo)
 }
 
 @MainActor @Test func `dictation replaces the current selection as one undoable edit`() throws {
