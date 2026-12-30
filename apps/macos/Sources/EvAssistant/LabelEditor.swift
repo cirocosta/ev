@@ -179,11 +179,13 @@ struct LabelEditor: View {
     private func save() async {
         guard !saving, !changed else { return }
         saving = true
-        defer { saving = false }
         do {
             try await navigation.save(labels, on: item, in: book)
             dismiss()
-        } catch { failure = error.localizedDescription }
+        } catch {
+            saving = false
+            failure = error.localizedDescription
+        }
     }
 }
 

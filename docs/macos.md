@@ -62,6 +62,11 @@ Press Cmd-B. The sidebar shows top-level sessions and assistants on
 this Mac. An assistant has one entry across all its chapters. Use
 **Archived** to read closed sessions and **Back to Active** to return.
 
+The Mac app uses each session's `incarnation` to keep drafts and
+actions tied to the right conversation. If an older session has no
+incarnation, open it in Desk or on iPhone. It won't appear in the
+Mac sidebar or Quick Switch.
+
 1. Click the plus next to **Group by Project**. Enter `ev`.
 2. Drag an assistant and a session into **ev**. Both now have
    `project=ev`. The working folders, other labels and open conversation
