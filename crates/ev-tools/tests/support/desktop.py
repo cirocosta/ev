@@ -29,7 +29,7 @@ def drop_accepted(widget, release):
     if (root / "cancel-drop").exists():
         return False
     try:
-        _, x, y = widget.translate_coordinates(label, release.x, release.y)
+        x, y = widget.translate_coordinates(label, release.x, release.y)
     except (AttributeError, TypeError):
         return False
     allocation = label.get_allocation()
@@ -41,6 +41,8 @@ def drag_event(widget, event):
     global downs, drags, ups, drops
     if event.type == Gdk.EventType.BUTTON_PRESS:
         downs += 1
+        # preserve each waypoint even when the drag fits within one frame.
+        event.window.set_event_compression(False)
     elif event.type == Gdk.EventType.BUTTON_RELEASE:
         ups += 1
         if drop_accepted(widget, event):
@@ -78,6 +80,7 @@ def grow_rows():
 
 if kind == "gtk":
     import gi
+    gi.require_version("Gdk", "3.0")
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gdk, GLib, Gtk
     window = Gtk.Window(title="ev accessible GTK fixture")
@@ -131,8 +134,9 @@ if kind == "gtk":
     GLib.timeout_add(20, tick)
     Gtk.main()
 else:
-    from PyQt6.QtCore import QEvent, QObject, QPoint, QTimer
+    from PyQt6.QtCore import QEvent, QObject, QPoint, QTimer, Qt
     from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QLineEdit, QPushButton, QCheckBox, QLabel, QScrollArea
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_CompressHighFrequencyEvents, False)
     app = QApplication([])
     window = QWidget()
     window.setWindowTitle("ev accessible Qt fixture")
@@ -150,8 +154,8 @@ else:
     box.addWidget(label)
 
     class DragCounter(QObject):
-        # Qt delivers grabbed pointer events through the application filter, so
-        # press/motion/release and the marker-gated drop all stay observable here.
+        # the button holds the mouse grab. an application-wide filter sees
+        # the same gesture on both the window and the button.
         def eventFilter(self, _obj, event):
             global downs, drags, ups, drops, pressed
             kind = event.type()
@@ -173,7 +177,7 @@ else:
             return False
 
     pressed = False
-    app.installEventFilter(DragCounter(app))
+    button.installEventFilter(DragCounter(button))
     pane = QScrollArea()
     pane.setAccessibleName("Scrollable content")
     rows = QWidget()
