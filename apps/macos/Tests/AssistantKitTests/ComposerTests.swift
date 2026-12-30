@@ -73,6 +73,25 @@ private struct DraftSurface: View {
     }
 }
 
+@MainActor @Test func `replacing a draft preserves exact Unicode code units`() {
+    let editor = DraftText(usingTextLayoutManager: true)
+    let composed = "Caf\u{e9}"
+    let decomposed = "Cafe\u{301}"
+    // Swift equality intentionally ignores canonical spelling differences.
+    #expect(composed == decomposed)
+    #expect(Array(composed.utf16) != Array(decomposed.utf16))
+    editor.replace(composed)
+    let selection = NSRange(location: 1, length: 2)
+    editor.setSelectedRange(selection)
+    editor.replace(composed)
+    #expect(editor.selectedRange() == selection)
+    for text in [decomposed, composed] {
+        editor.replace(text)
+        #expect(Array(editor.string.utf16) == Array(text.utf16))
+        #expect(editor.selectedRange() == NSRange(location: text.utf16.count, length: 0))
+    }
+}
+
 @MainActor @Test func `dictation replaces the current selection as one undoable edit`() throws {
     let ui = try DraftWindow(width: 440)
     defer { ui.window.contentView = nil }
