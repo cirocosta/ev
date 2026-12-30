@@ -26,6 +26,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// This process's environment as text. `std::env::vars` panics on a variable
+/// that is not UTF-8, which any program may export; those are left out.
+pub fn environment() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+}
+
 /// Counts the bytes of compact JSON without retaining the encoded value.
 pub fn json_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Error> {
     struct Counter(usize);

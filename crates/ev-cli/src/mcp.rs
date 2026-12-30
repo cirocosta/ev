@@ -71,7 +71,7 @@ impl App {
                 profile_dir: self.paths.config.clone(),
                 workspace: cwd.into(),
             },
-            environment: std::env::vars().collect(),
+            environment: ev_provider::environment().collect(),
         };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         if action == "logout" {

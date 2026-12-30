@@ -1183,6 +1183,25 @@ fn non_utf8_arguments_are_usage_errors() {
     assert!(!dir.path().join("state").exists());
 }
 
+/// Any program may export one, and no command of ev needs to read it.
+#[test]
+fn a_variable_that_is_not_utf8_does_not_stop_the_server() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    local_home(dir.path());
+    let _server = guard(dir.path());
+    let ev = |args: &[&str]| {
+        let mut ev = command(dir.path());
+        ev.stdin(Stdio::null())
+            .env("LATIN1", std::ffi::OsStr::from_bytes(b"caf\xe9"))
+            .args(args);
+        bounded(ev)
+    };
+    checked(ev(&["sessions"]));
+    let missing = ev(&["mcp", "auth", "missing"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+}
+
 #[test]
 fn failures_name_the_path_and_no_http_status() {
     let dir = tempfile::tempdir().unwrap();

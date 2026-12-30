@@ -444,7 +444,10 @@ impl Local {
                 .map_err(|error| Error::Message(format!("{cwd}: {error}")))?,
             None => std::env::current_dir()?,
         };
-        let tools = ToolSet::new(PathBuf::from(&directory), std::env::vars().collect());
+        let tools = ToolSet::new(
+            PathBuf::from(&directory),
+            ev_provider::environment().collect(),
+        );
         let offered = codemode::local_parameters().map(|(name, _)| name).collect();
         Ok(Self {
             tools,

@@ -646,8 +646,7 @@ impl App {
             return Vec::new();
         }
         let path = self.paths.path.as_deref();
-        std::env::vars_os()
-            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        ev_provider::environment()
             // an app launch supplies the PATH it resolved, not the one it has.
             .filter(|(key, _)| path.is_none() || key != "PATH")
             .map(|(key, value)| format!("{key}={value}"))

@@ -88,7 +88,7 @@ impl Manager {
         // a session unloaded while idle keeps its environment.
         let kept = lock(&self.environments).get(id).cloned();
         let environment =
-            kept.unwrap_or_else(|| self.share_environment(std::env::vars().collect()));
+            kept.unwrap_or_else(|| self.share_environment(ev_provider::environment().collect()));
         let session = Session::with_environment(self, journal, environment);
         {
             let mut owner = lock(&session.inner);

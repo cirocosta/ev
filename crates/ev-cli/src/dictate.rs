@@ -12,7 +12,7 @@ fn engine(paths: &Paths) -> Result<ev_voice::dictate::Engine> {
     let policy = ev_provider::dictation::Policy::new(
         paths.config.clone(),
         paths.codex.clone(),
-        std::env::vars().collect(),
+        ev_provider::environment().collect(),
     )
     .map_err(|error| Error::Message(error.to_string()))?;
     Ok(match policy.engine() {

@@ -190,7 +190,7 @@ impl Config {
                 home: config_directory.clone(),
                 codex_home,
                 version: env!("CARGO_PKG_VERSION").into(),
-                environment: std::env::vars().collect(),
+                environment: ev_provider::environment().collect(),
             }),
             runtime: None,
             #[cfg(test)]

@@ -68,7 +68,7 @@ fn list(call: &Call, connect: bool) -> Reply {
             tokio::time::sleep(Duration::from_secs(20)).await;
             deadline.store(true, Ordering::Release);
         });
-        let mut manager = ev_mcp::Manager::new(config, std::env::vars().collect());
+        let mut manager = ev_mcp::Manager::new(config, ev_provider::environment().collect());
         let health = manager.probe(&cancel);
         manager.close();
         timer.abort();
