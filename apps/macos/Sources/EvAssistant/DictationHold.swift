@@ -27,7 +27,7 @@ final class DictationHold {
         self.show = show
     }
 
-    func start() {
+    func start(whileHeld: @escaping () -> Bool = DictationKeys.held) {
         guard phase == .idle, !voice.busy else { return }
         voice.shortcutActive = true
         phase = .preparing
@@ -36,8 +36,9 @@ final class DictationHold {
             do {
                 let caret = try await destination.locate()
                 guard phase == .preparing else { return }
+                guard whileHeld() else { return finish() }
                 show(.preparing(caret))
-                watchDestination()
+                watch(whileHeld)
                 let recognizer = voice.recognizer()
                 speech = recognizer
                 try await recognizer.start { [weak hold = self] text, final, error in
@@ -56,13 +57,25 @@ final class DictationHold {
         }
     }
 
-    private func watchDestination() {
+    private var needsKeys: Bool {
+        phase == .preparing || phase == .listening
+    }
+
+    private func watch(_ held: @escaping () -> Bool) {
         // Only poll while a hold is active. Some editors publish no
         // selection-change notifications. Insertion always checks again.
         monitor = Task {
             do {
                 while !Task.isCancelled {
                     try await Task.sleep(for: .milliseconds(200))
+                    // Secure Event Input can hide both releases. Allow a
+                    // normal key up already in the event queue to finish.
+                    if needsKeys, !held() {
+                        try await Task.sleep(for: .milliseconds(32))
+                        if needsKeys, !held() {
+                            return cancel("Shortcut interrupted. Dictation canceled.")
+                        }
+                    }
                     try await destination.validate()
                 }
             } catch {
@@ -75,7 +88,7 @@ final class DictationHold {
 
     func finish() {
         if phase == .preparing {
-            cancel("Hold until you see Listening, then speak.")
+            cancel("Hold both keys a little longer, then speak.")
             return
         }
         guard phase == .listening else { return }
@@ -110,16 +123,21 @@ final class DictationHold {
             guard !Task.isCancelled else { return }
             do {
                 try await destination.insert(words)
-                cancel()
+                end()
             } catch {
                 if !Task.isCancelled {
-                    cancel(error.localizedDescription)
+                    end(error.localizedDescription)
                 }
             }
         }
     }
 
     func cancel(_ message: String? = nil) {
+        // Once the edit is in flight, the editor may have accepted it.
+        end(phase == .inserting ? FocusedText.Failure.unconfirmed.localizedDescription : message)
+    }
+
+    private func end(_ message: String? = nil) {
         guard phase != .idle, phase != .ended else { return }
         phase = .ended
         work?.cancel()

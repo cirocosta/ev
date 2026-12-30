@@ -14,6 +14,12 @@ struct DictationKeys {
     private static let left = CGEventFlags(rawValue: UInt64(NX_DEVICELALTKEYMASK))
     private static let right = CGEventFlags(rawValue: UInt64(NX_DEVICERALTKEYMASK))
 
+    /// The session state omits Space because the tap consumes it.
+    static func held() -> Bool {
+        CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Option)) &&
+            CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Space))
+    }
+
     mutating func handle(
         _ type: CGEventType, key: Int, flags: CGEventFlags = [], repeated: Bool = false,
         busy: Bool = false, pending: Bool = false,
