@@ -83,21 +83,31 @@ fn count(
         if t < 2 {
             continue;
         }
-        let mut leaves = 1usize;
-        while leaves < south_len {
-            leaves <<= 1;
+        total += inversions(&targets[..t], south_len, tree);
+    }
+    total
+}
+
+/// Count earlier strictly greater targets with a reversed Fenwick tree.
+/// Equal target positions do not cross.
+fn inversions(targets: &[usize], south_len: usize, tree: &mut [i64]) -> i64 {
+    tree[..=south_len].fill(0);
+    let mut total = 0;
+    for &target in targets {
+        // Targets are zero-based in the south rank. Reverse to a
+        // one-based index so a prefix strictly below it counts earlier
+        // greater targets, excluding equal positions.
+        assert!(target < south_len, "target outside south rank");
+        let index = south_len - target;
+        let mut i = index - 1;
+        while i != 0 {
+            total += tree[i];
+            i &= i - 1;
         }
-        tree[..2 * leaves].fill(0);
-        for &target in &targets[..t] {
-            let mut i = target + leaves;
+        let mut i = index;
+        while i <= south_len {
             tree[i] += 1;
-            while i > 1 {
-                if i & 1 == 0 {
-                    total += tree[i + 1];
-                }
-                i >>= 1;
-                tree[i] += 1;
-            }
+            i += i & i.wrapping_neg();
         }
     }
     total
@@ -189,16 +199,12 @@ pub(super) fn reduce_crossings(g: &mut Graph, nodes: &[LNode]) {
         .unwrap_or(0);
     let segments = g.ef.len();
     let mut place = g.offsets.then(|| vec![0usize; segments]);
-    let mut size = 1usize;
     let want = if place.is_some() {
         widest + segments
     } else {
         widest
     };
-    while size < want {
-        size <<= 1;
-    }
-    let mut tree = vec![0i64; 2 * size];
+    let mut tree = vec![0i64; want + 1];
     let mut targets = vec![0usize; segments];
 
     let mut best = count(g, &mut place, &mut tree, &mut targets);
