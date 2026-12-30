@@ -171,7 +171,7 @@ fn shared_rank_geometry(s: &Scene, dir: &str, boxes: &[(f32, f32, f32, f32)]) {
 
 #[test]
 fn repeated_slots_center_each_rank_independently() {
-    for dir in ["TB", "BT"] {
+    for dir in ["TB", "BT", "LR", "RL"] {
         let s = scene(&format!(
             "swimlane-beta {dir}\nsubgraph Shared\na[First]\nb[Much wider second label]\nc[Left]\nd[Right label]\ne[Last]\nend\na --> b\nb --> c\nb --> d\nc --> e\nd --> e"
         ));
@@ -183,7 +183,14 @@ fn repeated_slots_center_each_rank_independently() {
             "Right label",
             "Last",
         ]
-        .map(|label| at(&s, label));
+        .map(|label| {
+            let (x, y) = at(&s, label);
+            if matches!(dir, "LR" | "RL") {
+                (y, x)
+            } else {
+                (x, y)
+            }
+        });
         // Three single-item rows and one two-item row use the same slot.
         // Stale accumulated usage would shift a later row off its center.
         assert_eq!(first.0, wide.0);
