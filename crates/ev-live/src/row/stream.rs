@@ -336,9 +336,7 @@ fn parse_tail<'a>(tail: &'a str, resume: &Resume) -> (Cow<'a, str>, Parsed, usiz
     (src, parsed, prefix_len)
 }
 
-/// The rows of `src` when it is an open code fence of at most
-/// [`MAX_LINES`] lines of code: the one code row the parser would build,
-/// numbered from line `before` + 1, without running the parser.
+/// Read an open fence directly when it still fits in one code row.
 fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     let (opener, lang) = open_fence(src)?;
     // Let the parser decode language labels that may name a visual fence.
@@ -351,8 +349,10 @@ fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     if body.ends_with(' ') && matches!(body.rsplit('\n').next(), Some(" " | "  " | "   ")) {
         return None;
     }
-    let lines = body.split('\n').count() - usize::from(body.ends_with('\n'));
-    if lines > MAX_LINES {
+    // Raw length is an upper bound. If normalization could bring a
+    // longer SVG back within the limit, let the parser decide.
+    let whole_svg = lang == "svg" && before == 0 && body.len() <= markdown::SVG_SOURCE_LIMIT;
+    if !whole_svg && body.split_terminator('\n').nth(MAX_LINES).is_some() {
         return None;
     }
     let indent = opener.len() - opener.trim_start_matches(' ').len();
@@ -988,14 +988,19 @@ mod perf_tests {
         let line = format!("{}\n", "x".repeat(256));
         let mut text = format!("~~~svg\n{}", line.repeat(1024));
         let mut stream = StreamState::default();
+        let half = text.len() - 512 * line.len();
         markdown::work::start();
-        stream.update(RowId(10), 1, &text, &mut || 1);
+        stream.update(RowId(10), 1, &text[..half], &mut || 1);
+        assert_eq!(markdown::work::finish().0, 0);
+        assert_eq!(stream.rows().len(), 1);
+        markdown::work::start();
+        stream.update(RowId(10), 1, &text, &mut || 2);
         let (read, _) = markdown::work::finish();
         assert_eq!(read, text.len());
         assert_eq!(stream.rows().len(), 26);
         text.push_str("next\r");
         markdown::work::start();
-        stream.update(RowId(10), 1, &text, &mut || 2);
+        stream.update(RowId(10), 1, &text, &mut || 3);
         assert_eq!(markdown::work::finish().0, 0);
     }
 
