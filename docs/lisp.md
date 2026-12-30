@@ -199,15 +199,16 @@ within 2 MiB after JSON escaping and the combined replies within
 8 MiB. A failed `resolve` returns no partial result.
 
 Use `(get recipe "data" ...)` in another recipe's arguments to select a
-field from an earlier read without running it yet. A projection carries
-only data, not authority: it cannot expand the permissions the program had
-when it started. Only eligible reads can be deferred. To inspect a whole
-reply, use `resolve`; a bare recipe is not a valid argument to `defer`.
+field from an earlier read without running it yet. A projection cannot grant
+new permissions. The server checks the filled-in arguments just as it
+checks an ordinary deferred read. Use `resolve` to inspect a whole reply.
+Passing a bare recipe to `defer` fails before the read starts.
+
 Resolve only the results you need. The server finds their prerequisites and starts each
 consumer as soon as its own inputs are ready, without waiting for unrelated
 reads. The result preserves the requested shape and omits prerequisites
 unless you request them too. A recipe runs at most once per program,
-including across `resolve` calls; two separate recipes do not share a reply.
+including across `resolve` calls. Separate recipes have separate replies.
 A graph checks demanded argument projections as each source reply arrives,
 without waiting for the consumer's other inputs. It checks cached source
 replies before starting any reads in the graph.
@@ -222,7 +223,8 @@ In this example, `path.txt` contains the target path with no trailing
 newline. After a native editor save, a graph read counts as reading the
 whole file only if the read is complete and the resolved output gives the
 program its exact content (for example, `data.content` above). Metadata-only
-projections and hidden prerequisites do not clear the write guard.
+projections and hidden prerequisites leave the write guard in place.
+Resolving the cached content later counts only if the save is still current.
 
 A recipe can take projections from more than one prerequisite.
 For example, use the path and line number from a search match to read
@@ -302,9 +304,10 @@ rerunning any program that started work.
 ## Limits and source
 
 One program has a 64 KiB source limit, 16 million steps, 1 million
-values, 64 MiB of data, 32 tool calls, 1,000 nested function calls and
-a 1 MiB result. Reduce large results inside the program. Split the
-work when it cannot fit.
+values, 64 MiB of data, 32 tool calls, 8 MiB of encoded call arguments,
+1,000 nested function calls and a 1 MiB result. A deferred read counts
+its filled-in arguments once, when requested. Reduce large results
+inside the program. Split the work when it cannot fit.
 
 See the [language implementation](../crates/ev-lisp/src/compile.rs),
 [limits](../crates/ev-lisp/src/lib.rs), [example programs and

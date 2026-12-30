@@ -34,8 +34,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+// A human save advances the generation in every live tool context.
+pub(crate) static HUMAN_SAVES: Mutex<()> = Mutex::new(());
+
 #[test]
 fn a_single_patch_only_probes_reads_and_diffs_the_selected_record() {
+    let _saves = lock(&HUMAN_SAVES);
     let (root, manager, session) = fixture(&Script::new(vec![]));
     session.claim("editor").unwrap();
     let cwd = root.to_str().unwrap();
@@ -1386,6 +1390,7 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
 }
 #[test]
 fn human_save_during_inference_preserves_active_turn() {
+    let _saves = lock(&HUMAN_SAVES);
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     fs::write(root.join("editable"), "before\n").unwrap();
@@ -1415,6 +1420,7 @@ fn human_save_during_inference_preserves_active_turn() {
 
 #[test]
 fn human_save_blocks_an_inflight_models_stale_write_and_keeps_tool_context_adjacent() {
+    let _saves = lock(&HUMAN_SAVES);
     let script = Script::new(vec![Message {
         role: "assistant".into(),
         tool_calls: vec![ToolCall {
@@ -1470,6 +1476,7 @@ fn human_save_blocks_an_inflight_models_stale_write_and_keeps_tool_context_adjac
 
 #[test]
 fn human_save_uncertain_record_still_invalidates_tools_and_releases_reservation() {
+    let _saves = lock(&HUMAN_SAVES);
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     let tools = session.toolset();
@@ -1514,6 +1521,7 @@ fn human_save_uncertain_record_still_invalidates_tools_and_releases_reservation(
 
 #[test]
 fn human_save_rejects_stale_version_and_records_context() {
+    let _saves = lock(&HUMAN_SAVES);
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     fs::write(root.join("editable"), "before\n").unwrap();
@@ -3530,6 +3538,7 @@ fn computer_sized_png_roundtrips_through_session_storage() {
 
 #[test]
 fn native_accessible_save_preserves_symlink_and_invalidates_alias_tools() {
+    let _saves = lock(&HUMAN_SAVES);
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     fs::write(root.join("editable"), "before").unwrap();
@@ -3591,6 +3600,7 @@ fn native_accessible_save_preserves_symlink_and_invalidates_alias_tools() {
 
 #[test]
 fn skill_save_stays_catalog_scoped_and_rejects_aliases_and_escapes() {
+    let _saves = lock(&HUMAN_SAVES);
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     // discovery lists skills by canonical path, and macOS links the temp dir.

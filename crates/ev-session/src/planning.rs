@@ -1086,6 +1086,7 @@ mod tests {
 
     #[test]
     fn planning_summary_lists_a_presented_plan_until_it_is_revised() {
+        let _saves = lock(&crate::tests::HUMAN_SAVES);
         let f = Fixture::new();
         assert!(f.session.info().get("proposal").is_none());
         let call = f.call(json!({}));
@@ -1114,6 +1115,7 @@ mod tests {
 
     #[test]
     fn planning_human_save_clears_readiness_using_absolute_edit_path() {
+        let _saves = lock(&crate::tests::HUMAN_SAVES);
         let f = Fixture::new();
         f.present();
         let file = f.session.read_file(&f.path).unwrap().0;
@@ -1186,6 +1188,7 @@ mod tests {
 
     #[test]
     fn planning_target_coordination_keeps_concurrent_save_after_final_result_append() {
+        let _saves = lock(&crate::tests::HUMAN_SAVES);
         let f = Fixture::new();
         let version = f.input().implementation.unwrap().version;
         let call = f.call(json!({}));

@@ -2934,6 +2934,77 @@ fn automatic_maps_share_the_call_argument_budget() {
 }
 
 #[test]
+fn explicit_deferred_reads_share_the_call_argument_budget() {
+    // The ordinary call leaves one byte. Even {} needs two.
+    let large = r#"(call "write_file" {"a":(concat s (slice s 0 4194295))})"#;
+    let read = r#"(resolve (defer "read_file" {}))"#;
+    for (first, last, eager) in [(read, large, 0), (large, read, 1)] {
+        let source = format!(
+            r#"(let s (reduce s "x" i (slice (split ",,,,,,,,,,,,,,,,,,,,,," ",") 0 22) (concat s s))
+              (do {first} {last}))"#
+        );
+        let mut host = DeferredFake::default();
+        let error = eval_with(&source, &Limits::default(), &mut host).unwrap_err();
+        assert_eq!(
+            error.message,
+            format!("program exceeds {MAX_CALL_ARGUMENTS} call argument bytes")
+        );
+        assert_eq!(host.eager, eager);
+        assert_eq!(host.calls.len(), 1 - eager);
+    }
+}
+
+#[test]
+fn graph_charges_only_materialized_arguments_once() {
+    struct Chain;
+    impl Host for Chain {
+        fn can_defer(&mut self, name: &str, _: bool) -> Result<bool, String> {
+            Ok(reads(name))
+        }
+        fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+            Ok(Reply::default())
+        }
+        fn resolve_graph(
+            &mut self,
+            nodes: &[GraphNode],
+            _: usize,
+            driver: &mut dyn GraphDriver,
+        ) -> Result<(), String> {
+            for node in nodes {
+                let call = driver.materialize(node.recipe)?;
+                driver.accept(ResolvedReply {
+                    recipe: call.recipe,
+                    reply: Reply {
+                        data: Data::Value(json!({"path":"x"})),
+                        ..Reply::default()
+                    },
+                })?;
+            }
+            Ok(())
+        }
+    }
+
+    // The two demanded calls encode as {} and {"path":"x"}, 14 bytes total.
+    let run = |remaining| {
+        let tail = MAX_CALL_ARGUMENTS / 2 - r#"{"a":""}"#.len() - remaining;
+        let source = format!(
+            r#"(let s (reduce s "x" i (slice (split ",,,,,,,,,,,,,,,,,,,,,," ",") 0 22) (concat s s))
+                    unused (defer "read_file" {{}})
+                    a (defer "read_file" {{}})
+                    b (defer "read_file" {{"path":(get a "data" "path")}})
+                 (do (call "read_file" {{"a":(concat s (slice s 0 {tail}))}})
+                     (resolve b) (resolve (get b "data" "path"))))"#
+        );
+        eval_with(&source, &defaults(), &mut Chain)
+    };
+    assert_eq!(run(14).unwrap(), r#""x""#);
+    assert_eq!(
+        run(13).unwrap_err().message,
+        format!("program exceeds {MAX_CALL_ARGUMENTS} call argument bytes")
+    );
+}
+
+#[test]
 fn automatic_maps_reuse_concrete_items() {
     let source = format!(
         r#"(let item (reduce a 0 i [{}] [a a])

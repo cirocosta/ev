@@ -211,9 +211,10 @@ filter or summarize the replies before returning them.
 `defer` makes an inert recipe for `read_file`, `glob_files`, `grep_files`,
 `skill` (when offered), or selected independent `ev_github` reads (not
 `watch_pull_request` or `get_operation`). `resolve` preserves the requested shape,
-replacing recipes with `{text,data}` replies or selected fields. Local-only batches overlap up to eight reads;
-batches that include GitHub overlap up to four. Shell observations consume
-output: use ordinary `call` with shell `wait` for known handles, not `defer`.
+replacing recipes with `{text,data}` replies or selected fields. Local-only
+batches overlap up to eight reads. Batches that include GitHub overlap up
+to four. Shell observations consume output. Use ordinary `call` with shell
+`wait` for known handles.
 
 `(get recipe "data" ...)` makes an inert projection, not a read. Use it
 inside another `defer` argument object to make that read depend on an earlier

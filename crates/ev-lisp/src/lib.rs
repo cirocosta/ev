@@ -80,6 +80,8 @@ fn calls_exceeded(limit: u32, what: &str) -> String {
 /// Logical work spent by one run.
 #[derive(Clone)]
 pub(crate) struct Budget {
+    /// Remaining encoded arguments across eager, mapped and deferred calls.
+    argument_room: usize,
     values: u64,
     bytes: u64,
     max_values: u64,
@@ -88,6 +90,7 @@ pub(crate) struct Budget {
 impl Budget {
     fn new(limits: &Limits) -> Self {
         Self {
+            argument_room: MAX_CALL_ARGUMENTS,
             values: 0,
             bytes: 0,
             max_values: limits.values,
@@ -96,11 +99,19 @@ impl Budget {
     }
     fn unlimited() -> Self {
         Self {
+            argument_room: MAX_CALL_ARGUMENTS,
             values: 0,
             bytes: 0,
             max_values: u64::MAX,
             max_bytes: u64::MAX,
         }
+    }
+    fn charge_arguments(&mut self, bytes: usize) -> Result<(), String> {
+        self.argument_room = self
+            .argument_room
+            .checked_sub(bytes)
+            .ok_or_else(|| format!("program exceeds {MAX_CALL_ARGUMENTS} call argument bytes"))?;
+        Ok(())
     }
     fn values(&mut self, n: usize) -> Result<(), String> {
         self.values = self.values.saturating_add(n as u64);
@@ -214,8 +225,7 @@ pub trait Host {
 
     /// Runs one dependency-driven demand. Materialize only ready nodes, and
     /// accept each successful reply after durable completion, before starting
-    /// its consumers. Call `finish` before publishing observations. Drain
-    /// owned work before returning, including on error.
+    /// its consumers. Drain owned work before returning, including on error.
     fn resolve_graph(
         &mut self,
         _nodes: &[GraphNode],
@@ -224,6 +234,10 @@ pub trait Host {
     ) -> Result<(), String> {
         Err("this host does not support deferred read dependency graphs".into())
     }
+
+    /// The completed resolve delivered this recipe's envelope, data, or
+    /// data.content to the program. The reply may come from an earlier demand.
+    fn resolved_content(&mut self, _recipe: u32) {}
 }
 
 /// One uncached node in a demand, in recipe construction order. Only other
@@ -238,10 +252,8 @@ pub struct GraphNode {
 /// Run-local callbacks for the owner thread. Values and budgets stay in the VM.
 pub trait GraphDriver {
     fn materialize(&mut self, recipe: u32) -> Result<DeferredCall, String>;
-    /// Validates demanded projections. Returns whether the resolved output
-    /// exposes the plain `read_file` content window, if this reply has one.
-    fn accept(&mut self, result: ResolvedReply) -> Result<bool, String>;
-    fn finish(&mut self) -> Result<(), String>;
+    /// Validates demanded projections as soon as the source reply arrives.
+    fn accept(&mut self, result: ResolvedReply) -> Result<(), String>;
 }
 
 /// An inert run-local read request; identity is independent of its arguments.

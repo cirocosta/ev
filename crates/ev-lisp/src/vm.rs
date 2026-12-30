@@ -40,8 +40,6 @@ struct Vm<'a> {
     frames: Vec<Frame>,
     budget: Budget,
     calls: u32,
-    /// Bytes of call arguments so far; each is journaled verbatim.
-    arguments: usize,
     recipes: Recipes,
     meter: Meter<'a>,
     program: &'a Program,
@@ -231,7 +229,6 @@ impl<'a> Machine<'a> {
                 frames: Vec::new(),
                 budget: Budget::new(limits),
                 calls: 0,
-                arguments: 0,
                 recipes: Recipes::default(),
                 meter: Meter {
                     steps: 0,
@@ -956,7 +953,7 @@ impl Vm<'_> {
                     return Err("cancelled".into());
                 }
                 self.calls += 1;
-                let room = MAX_CALL_ARGUMENTS - self.arguments;
+                let room = budget.argument_room;
                 let mut encoded = String::new();
                 value::encode_within(&arguments, &mut encoded, room.min(budget.room())).map_err(
                     |()| {
@@ -967,7 +964,7 @@ impl Vm<'_> {
                         }
                     },
                 )?;
-                self.arguments += encoded.len();
+                budget.charge_arguments(encoded.len())?;
                 budget.bytes(encoded.len())?;
                 stack.push(match op {
                     Op::DeferCall => self.recipes.register(&name, encoded, true, budget)?,

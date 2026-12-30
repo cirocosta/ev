@@ -211,6 +211,21 @@ fn invalid_projected_output_does_not_observe_a_human_save() {
 }
 
 #[test]
+fn failed_flat_rebuild_does_not_observe_a_human_save() {
+    // The demand fits at depth 128. Substituting a fresh envelope does not.
+    let source = format!(
+        r#"(let p (defer "read_file" {{"path":"a"}})
+                n (get p "data" "total_lines")
+                ignored (resolve n)
+                deep (reduce r [n (defer "read_file" {{"path":"a"}})] i [{}] [r])
+              (resolve deep))"#,
+        "0 ".repeat(127)
+    );
+    let failure = check_resolve_does_not_observe_save(&source, None);
+    assert!(failure.contains("nest deeper than 128 levels"), "{failure}");
+}
+
+#[test]
 fn metadata_only_graph_output_does_not_observe_a_human_save() {
     check_resolve_does_not_observe_save(
         r#"(let a (defer "read_file" {"path":"a"}) (resolve (get a "data" "total_lines")))"#,
@@ -228,7 +243,8 @@ fn hidden_graph_prerequisite_does_not_observe_a_human_save() {
     );
 }
 
-fn check_resolve_does_not_observe_save(source: &str, expected: Option<&str>) {
+fn check_resolve_does_not_observe_save(source: &str, expected: Option<&str>) -> String {
+    let _guard = lock(&crate::tests::HUMAN_SAVES);
     let plain = || Message {
         role: "assistant".into(),
         text: "ok".into(),
@@ -236,7 +252,10 @@ fn check_resolve_does_not_observe_save(source: &str, expected: Option<&str>) {
     };
     let write = r#"(call "write_file" {"path":"a","content":"model"})"#;
     let seen = format!(
-        r#"(do (resolve (get (defer "read_file" {{"path":"a"}}) "data" "content")) {write})"#
+        r#"(let file (defer "read_file" {{"path":"a"}})
+             (do (resolve (get file "data" "total_lines"))
+                 (resolve (get file "data" "content"))
+                 {write}))"#
     );
     let script = Script::new(vec![
         program("before", r#"(call "read_file" {"path":"a"})"#),
@@ -279,6 +298,7 @@ fn check_resolve_does_not_observe_save(source: &str, expected: Option<&str>) {
     assert_eq!(body(&root, "a"), "model");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+    message.to_owned()
 }
 
 #[test]
