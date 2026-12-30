@@ -19,15 +19,18 @@ const HOP_TIMEOUT: Duration = Duration::from_secs(3);
 const RESERVE_REFRESH_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_ANCESTRY: usize = 128;
 
-pub(crate) fn normalize_machine(machine: &str, owner: &str) -> String {
+fn is_local(machine: &str, owner: &str) -> bool {
     let machine = machine.trim();
-    if machine.is_empty()
+    machine.is_empty()
         || machine.eq_ignore_ascii_case("local")
         || (!owner.is_empty() && machine.eq_ignore_ascii_case(owner))
-    {
+}
+
+pub(crate) fn normalize_machine(machine: &str, owner: &str) -> String {
+    if is_local(machine, owner) {
         String::new()
     } else {
-        machine.to_ascii_lowercase()
+        machine.trim().to_ascii_lowercase()
     }
 }
 
@@ -356,9 +359,8 @@ impl<'a> Coordinator<'a> {
         // one unreachable machine can use up the deadline: settle the slots
         // this server can prove alone before asking another.
         held.sort_by_key(|slot| {
-            [&slot.parent, &slot.child]
-                .iter()
-                .any(|address| !normalize_machine(&address.machine, &self.machine).is_empty())
+            !is_local(&slot.parent.machine, &self.machine)
+                || !is_local(&slot.child.machine, &self.machine)
         });
         for slot in &held {
             if self.check().is_err() {
