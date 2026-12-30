@@ -145,7 +145,8 @@ impl StreamState {
             let (keep, line) = match last {
                 Some(top) if top.first > 0 => (
                     top.first,
-                    src[..top.start].rfind('\n').map_or(0, |at| at + 1),
+                    // A closing fence can end with a bare CR before prose.
+                    src[..top.start].rfind(['\n', '\r']).map_or(0, |at| at + 1),
                 ),
                 _ => (0, 0),
             };
@@ -372,6 +373,11 @@ fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     };
     if text.contains('\r') {
         text = Cow::Owned(text.replace("\r\n", "\n"));
+        // A final CR can still become CRLF. Interior CRs need the
+        // parser's line-ending and fence handling.
+        if text.strip_suffix('\r').unwrap_or(&text).contains('\r') {
+            return None;
+        }
     }
     let text = text.strip_suffix('\n').unwrap_or(&text);
     let mut parsed = Parsed::default();
@@ -574,6 +580,18 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_svg_handles_a_bare_cr_like_the_parser() {
+        let prefix = format!("~~~svg\n{}", "x\n".repeat(41));
+        streams_as_parsed(&format!("{prefix}x\r\r\n"), prefix.len());
+    }
+
+    #[test]
+    fn a_bare_cr_can_end_the_closing_fence_before_prose() {
+        let prefix = format!("~~~svg\n{}~~~\r", "x\n".repeat(41));
+        streams_as_parsed(&format!("{prefix}After"), prefix.len() - 1);
+    }
+
+    #[test]
     fn an_oversized_streamed_svg_resumes_numbered_code_rows() {
         for lang in ["svg", "&#115;vg"] {
             let mut text = format!("```{lang}\n");
@@ -688,7 +706,7 @@ mod tests {
                 && top.first > 0
             {
                 self.frozen += top.first;
-                self.from += src[..top.start].rfind('\n').map_or(0, |at| at + 1);
+                self.from += src[..top.start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
             }
             // a tail that is only a definition has no row to be live.
             let live = !parsed.blocks.is_empty();
