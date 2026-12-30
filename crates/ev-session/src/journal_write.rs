@@ -444,11 +444,15 @@ impl Session {
                 json!(end),
                 AppendClass::ArchiveReplayableFinalization,
             ) {
-                if owner.journal.pending() {
-                    owner.shell_ends.extend(ends);
-                    return Err(error);
+                if !owner.journal.pending() {
+                    // A refusal before the write leaves no pending record
+                    // to fence the session. Keep that evidence and the fence.
+                    owner.shell_ends.push(end);
+                    owner.broken.get_or_insert_with(|| error.clone());
+                    self.cancel_work(owner);
                 }
-                owner.shell_ends.push(end);
+                owner.shell_ends.extend(ends);
+                return Err(error);
             }
         }
         Ok(())
