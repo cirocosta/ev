@@ -255,6 +255,36 @@ fn review_acknowledgement_cannot_clear_a_draft_during_or_after_paste() {
 }
 
 #[test]
+fn removing_a_stalled_paste_releases_the_normal_request_lane() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    replay_header(&mut ui, "fixture");
+    ui.paste_image_from(|| Ok((2, 2, vec![255; 16]))).unwrap();
+    // hold the peer open without an answer. the next job must run even
+    // though the server has not finished handling the old paste.
+    let peer = crate::test_http::accept(
+        &listener,
+        "POST /v1/sessions/abc/incarnations/fixture/blobs",
+    );
+    let (done, ran) = mpsc::channel();
+    ui.action(Lane::Normal, move |_, _| {
+        let _ = done.send(());
+        Ok(None)
+    });
+    let token = ui.paint_prompt();
+    let remove =
+        crossterm::event::KeyEvent::new(KeyCode::Char('v'), crossterm::event::KeyModifiers::ALT);
+    ui.key_read(remove, token).unwrap();
+    assert!(!ui.has_images());
+    ran.recv_timeout(Duration::from_secs(3))
+        .expect("request behind removed paste");
+    drop(peer);
+    completed(&mut ui, &updates);
+    assert!(!ui.has_images());
+}
+
+#[test]
 fn review_cancelled_paste_still_reconciles_the_original_draft() {
     for ack_while_pending in [false, true] {
         let app = test_app();

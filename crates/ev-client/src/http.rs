@@ -257,7 +257,7 @@ pub fn post(
         source: Source::Bytes(body),
         progress: &mut |_| {},
     };
-    upload(endpoint, path, client, body, timeout)
+    upload(endpoint, path, client, body, (timeout, timeout), None)
 }
 
 /// Sends a POST with any body, reporting how much of it was written,
@@ -267,16 +267,16 @@ pub fn upload(
     path: &str,
     client: &str,
     body: Body,
-    timeout: Duration,
+    waits: (Duration, Duration),
+    stop: Option<&Stop>,
 ) -> io::Result<Response> {
-    request(
-        endpoint,
-        "POST",
+    let head = Head {
+        method: "POST",
         path,
         client,
-        Some(body),
-        (timeout, timeout),
-    )
+        unless: None,
+    };
+    send(endpoint, &head, Some(body), waits, None, stop)
 }
 
 pub(crate) fn request(
@@ -1360,8 +1360,9 @@ mod pool_tests {
                 source: Source::Bytes(&bytes),
                 progress: &mut |n| reports.push(n),
             };
+            let wait = Duration::from_secs(3);
             assert_eq!(
-                upload(&endpoint, "/fixture", "test", body, Duration::from_secs(3))
+                upload(&endpoint, "/fixture", "test", body, (wait, wait), None)
                     .unwrap()
                     .status,
                 200

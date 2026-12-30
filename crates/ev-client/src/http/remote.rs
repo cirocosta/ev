@@ -249,10 +249,58 @@ mod tests {
         assert_eq!(server.join().unwrap(), data);
     }
 
+    const WATCHDOG: Duration = Duration::from_secs(30);
+
+    fn stall_upload(listener: &TcpListener, start: Instant) -> TcpStream {
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+            }
+            assert!(start.elapsed() < WATCHDOG, "no connection");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(WATCHDOG)).unwrap();
+        // read the head and leave the body stalled.
+        let head = request(&mut BufReader::new(&socket));
+        assert!(head.starts_with("POST /v1/sessions/s/incarnations/i/blobs "));
+        socket
+    }
+
+    #[test]
+    fn stop_reaches_a_guarded_upload_during_a_remote_write() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = crate::Endpoint::Remote {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            token: "test".into(),
+        };
+        let client = crate::Client::new(endpoint, "test");
+        let stop = crate::Stop::new();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let start = Instant::now();
+            scope.spawn(|| {
+                let bytes = vec![7u8; 16 << 20];
+                let reply =
+                    client.upload_guarded_until("s", "i", "image/png", &bytes, &mut |_| {}, &stop);
+                let _ = done.send(reply);
+            });
+            let _peer = stall_upload(&listener, start);
+            stop.stop();
+            let error = result
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .unwrap_err();
+            assert!(
+                matches!(error, crate::Error::Io(e) if e.kind() == io::ErrorKind::ConnectionAborted)
+            );
+        });
+    }
+
     #[test]
     fn a_stalled_body_ends_at_the_wait_the_total_or_the_stop() {
-        // ends the test if a deadline or the stop doesn't.
-        const WATCHDOG: Duration = Duration::from_secs(30);
         let short = Duration::from_millis(500);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -295,18 +343,7 @@ mod tests {
                 // a failure below ends the upload too, before the scope waits for it.
                 let _stop = stop.clone().drop_guard();
                 let uploading = scope.spawn(|| upload(wait, total, &stop));
-                let socket = loop {
-                    match listener.accept() {
-                        Ok((socket, _)) => break socket,
-                        Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
-                    }
-                    assert!(start.elapsed() < WATCHDOG, "{case}: no connection");
-                    std::thread::sleep(Duration::from_millis(5));
-                };
-                socket.set_nonblocking(false).unwrap();
-                socket.set_read_timeout(Some(WATCHDOG)).unwrap();
-                // the head and never the body.
-                let _ = request(&mut BufReader::new(&socket));
+                let _peer = stall_upload(&listener, start);
                 if cancel {
                     stop.cancel();
                 }

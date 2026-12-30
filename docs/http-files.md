@@ -155,6 +155,11 @@ reuses the stored copy.
 * Each dimension must be between 1 and 8,192 pixels.
 * Allow 16 MiB per image, 128 MiB per session and eight images per input.
 
+The server waits 30 seconds for the image body plus one second per
+full 64 KiB in a declared length up to 16 MiB. An unknown or oversized
+length gets 30 seconds. In the terminal, Alt-V cancels a pending paste
+and frees the request queue. The server may already have saved the image.
+
 ## Send the image
 
 Use a model that can read images. This step sends the example chart

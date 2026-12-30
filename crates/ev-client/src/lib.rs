@@ -667,7 +667,25 @@ impl Client {
         progress: &mut dyn FnMut(usize),
     ) -> Result<ev_protocol::Attachment, Error> {
         let path = guarded_upload_path(session, incarnation)?;
-        self.upload_path(&path, mime, bytes, progress)
+        self.upload_path(&path, mime, bytes, progress, None)
+    }
+
+    /// Like [`Self::upload_guarded`], with a fresh [`Stop`] for this upload.
+    /// Stopping ends the wait even during a write. The server may already
+    /// have stored the image.
+    pub fn upload_guarded_until(
+        &self,
+        session: &str,
+        incarnation: &str,
+        mime: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(usize),
+        stop: &Stop,
+    ) -> Result<ev_protocol::Attachment, Error> {
+        let path = guarded_upload_path(session, incarnation)?;
+        let result = self.upload_path(&path, mime, bytes, progress, Some(stop));
+        stop.release();
+        result
     }
 
     fn upload_path(
@@ -676,6 +694,7 @@ impl Client {
         mime: &str,
         bytes: &[u8],
         progress: &mut dyn FnMut(usize),
+        stop: Option<&Stop>,
     ) -> Result<ev_protocol::Attachment, Error> {
         let body = http::Body {
             content_type: mime,
@@ -683,7 +702,7 @@ impl Client {
             progress,
         };
         let waits = (image_wait(&self.endpoint, bytes.len()), HEAD_TIMEOUT);
-        let response = http::request(&self.endpoint, "POST", path, &self.id, Some(body), waits)?;
+        let response = http::upload(&self.endpoint, path, &self.id, body, waits, stop)?;
         decode(path, &answer(response, path)?)
     }
 
