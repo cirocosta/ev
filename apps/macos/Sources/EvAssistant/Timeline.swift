@@ -586,10 +586,25 @@ private final class CappedRowHost<Content: View>: NSView {
 
     override var fittingSize: NSSize { hosting.fittingSize }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
+        guard bounds.width > 0, bounds.height > 0 else { return }
         let width = Timeline.measurementWidth(bounds.width)
-        let frame = NSRect(x: (bounds.width - width) / 2, y: 0, width: width, height: bounds.height)
+        let scale = window?.backingScaleFactor ?? 1
+        // Match SwiftUI's centering on the backing pixel grid, not on
+        // half-points that can blur glyphs on a 1x display.
+        let x = ((bounds.width - width) / 2 * scale).rounded() / scale
+        let frame = NSRect(x: x, y: 0, width: width, height: bounds.height)
         if hosting.frame != frame { hosting.frame = frame }
     }
 }
