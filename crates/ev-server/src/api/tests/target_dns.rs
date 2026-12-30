@@ -137,6 +137,10 @@ fn probes(peers: &[Peer; 2]) -> [usize; 2] {
 
 #[tokio::test]
 async fn cold_dns_resolution_and_fallback() {
+    let mismatch = format!(
+        "same: the remote ev server speaks API 0; this machine speaks API {}. Update ev on the remote machine.",
+        ev_protocol::API
+    );
     for (case, name, first_dns, compatible, counts, message) in [
         (
             1,
@@ -168,7 +172,7 @@ async fn cold_dns_resolution_and_fallback() {
             "same.first.fixture",
             false,
             [0, 1],
-            "selected machine has no reachable ev server",
+            mismatch.as_str(),
         ),
         (
             5,
@@ -182,6 +186,9 @@ async fn cold_dns_resolution_and_fallback() {
         let (_root, app, status, peers) = tailnet(case, first_dns, compatible, None).await;
         let error = pull(app.clone(), name).await;
         assert_eq!(probes(&peers), counts, "{name}");
+        if !compatible {
+            assert!(peers.iter().all(|p| p.volumes.load(Relaxed) == 0));
+        }
         assert!(
             error["message"].as_str().unwrap().contains(message),
             "{error}"
@@ -193,16 +200,17 @@ async fn cold_dns_resolution_and_fallback() {
 
 #[tokio::test]
 async fn local_and_saved_profiles_take_precedence() {
-    let (_root, app, status, peers) = tailnet(6, "self.fixture", true, None).await;
+    let (_root, app, status, peers) = tailnet(6, "self.fixture", false, None).await;
     ev_client::remotes::Profiles {
-        remotes: ["self.fixture", DNS]
+        remotes: ["self.fixture", DNS, "older"]
             .into_iter()
             .map(|name| {
+                let peer = &peers[usize::from(name == "older")];
                 (
                     name.into(),
                     ev_client::remotes::Remote {
-                        url: format!("http://{}", peers[0].addr),
-                        token: String::new(),
+                        url: format!("http://{}", peer.addr),
+                        token: "fixture-secret".into(),
                     },
                 )
             })
@@ -221,8 +229,20 @@ async fn local_and_saved_profiles_take_precedence() {
             .contains("volume missing on peer 1"),
         "{saved}"
     );
+    let older = pull(app.clone(), "older").await;
+    let message = older["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "older: the remote ev server speaks API 0; this machine speaks API {}. Update ev on the remote machine.",
+            ev_protocol::API
+        )),
+        "{older}"
+    );
+    assert!(!message.contains("fixture-secret"));
     assert_eq!(status.calls.load(Relaxed), 0);
-    assert_eq!(probes(&peers), [0, 0]);
+    assert_eq!(probes(&peers), [1, 1]);
+    assert_eq!(peers[0].volumes.load(Relaxed), 1);
+    assert_eq!(peers[1].volumes.load(Relaxed), 0);
     app.sessions.shutdown().unwrap();
 }
 

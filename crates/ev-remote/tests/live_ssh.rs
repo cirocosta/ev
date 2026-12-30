@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 fn wait(mut ready: impl FnMut() -> bool) {
@@ -17,6 +17,7 @@ fn wait(mut ready: impl FnMut() -> bool) {
 }
 
 struct Server {
+    api: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -25,6 +26,8 @@ impl Server {
         let listener = UnixListener::bind(path).unwrap();
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
+        let api = Arc::new(AtomicU32::new(ev_protocol::API - 1));
+        let version = api.clone();
         let stopping = stop.clone();
         let thread = std::thread::spawn(move || {
             while !stopping.load(Ordering::Acquire) {
@@ -43,7 +46,7 @@ impl Server {
                     }
                 }
                 let body =
-                    serde_json::json!({"api": ev_protocol::API, "build": "local-ssh-fixture"})
+                    serde_json::json!({"api": version.load(Ordering::Acquire), "build": "local-ssh-fixture"})
                         .to_string();
                 let _ = write!(
                     connection,
@@ -54,6 +57,7 @@ impl Server {
             }
         });
         Self {
+            api,
             stop,
             thread: Some(thread),
         }
@@ -72,7 +76,7 @@ fn private_worker_reconnect_retains_endpoint_and_shutdown_removes_owned_director
     let config = std::env::var("EV_SSH_TEST_CONFIG").expect("private local SSH fixture config");
     let temporary = tempfile::tempdir().unwrap();
     let remote = temporary.path().join("remote.sock");
-    let _server = Server::start(&remote);
+    let server = Server::start(&remote);
     let settings = temporary.path().join("settings.json");
     let worker = Worker {
         name: "mini".into(),
@@ -86,6 +90,19 @@ fn private_worker_reconnect_retains_endpoint_and_shutdown_removes_owned_director
     )
     .unwrap();
     let pool = WorkerPool::start(settings);
+    let mismatch = |api: u32, side: &str| {
+        wait(|| {
+            pool.snapshot()
+                .first()
+                .is_some_and(|peer| peer.diagnostic.contains(&format!("speaks API {api};")))
+        });
+        let peer = pool.snapshot().remove(0);
+        assert!(!peer.online && peer.unix.is_empty() && peer.build.is_empty());
+        assert!(peer.diagnostic.ends_with(side), "{}", peer.diagnostic);
+        assert!(!peer.diagnostic.contains("local-ssh-fixture"));
+    };
+    mismatch(ev_protocol::API - 1, "Update ev on the remote machine.");
+    server.api.store(ev_protocol::API, Ordering::Release);
     wait(|| pool.snapshot().first().is_some_and(|server| server.online));
     let first = pool.snapshot().remove(0);
     assert_eq!(first.build, "local-ssh-fixture");
@@ -106,6 +123,12 @@ fn private_worker_reconnect_retains_endpoint_and_shutdown_removes_owned_director
     let resumed = pool.snapshot().remove(0);
     assert_eq!(resumed.unix, first.unix);
     assert_eq!(resumed.build, "local-ssh-fixture");
+    // a server can also change behind an already connected tunnel.
+    server.api.store(ev_protocol::API + 1, Ordering::Release);
+    mismatch(ev_protocol::API + 1, "Update ev on this machine.");
+    server.api.store(ev_protocol::API, Ordering::Release);
+    wait(|| pool.snapshot().first().is_some_and(|peer| peer.online));
+    assert_eq!(pool.snapshot()[0].unix, first.unix);
     pool.close();
     assert!(!directory.exists());
 }

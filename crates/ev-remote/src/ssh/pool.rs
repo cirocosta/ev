@@ -159,12 +159,12 @@ fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published
     {
         Ok(directory) => Arc::new(directory),
         Err(error) => {
-            publish_failure(worker, published, &Error(error.to_string()));
+            publish_failure(worker, published, error.into());
             return;
         }
     };
     if let Err(error) = fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)) {
-        publish_failure(worker, published, &Error(error.to_string()));
+        publish_failure(worker, published, error.into());
         return;
     }
     let mut delay = None;
@@ -193,13 +193,13 @@ fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published
                     publish_failure(
                         worker,
                         published,
-                        &mismatch.unwrap_or_else(|| Error("SSH exited".into())),
+                        mismatch.unwrap_or_else(|| Error("SSH exited".into()).into()),
                     );
                 }
                 true
             }
             Err(error) if !cancel.load(Ordering::Acquire) => {
-                publish_failure(worker, published, &error.into_error());
+                publish_failure(worker, published, error);
                 false
             }
             Err(_) => false,
@@ -219,7 +219,7 @@ fn watch(
     cancel: &AtomicBool,
     published: &Mutex<Published>,
     mut running: impl FnMut() -> bool,
-) -> Option<Error> {
+) -> Option<ConnectError> {
     // connecting just probed the remote.
     let mut next = Instant::now() + Duration::from_secs(5);
     while !cancel.load(Ordering::Acquire) && running() {
@@ -239,7 +239,7 @@ fn watch(
                 publish(published, server);
                 next = Instant::now() + Duration::from_secs(5);
             }
-            Err(ConnectError::Mismatch(error)) => return Some(error),
+            Err(error @ ConnectError::Mismatch(_)) => return Some(error),
             Err(ConnectError::Retry(_)) => {
                 publish(
                     published,
@@ -267,17 +267,29 @@ fn next_delay(connected: bool, previous: Option<Duration>) -> Duration {
     }
 }
 
-fn publish_failure(worker: &Worker, published: &Mutex<Published>, error: &Error) {
+fn publish_failure(worker: &Worker, published: &Mutex<Published>, error: ConnectError) {
     if let Ok(mut published) = published.lock() {
+        // only a version mismatch is written for other machines to read.
+        // keep local connection details out of the server list.
+        let diagnostic = match &error {
+            ConnectError::Mismatch(message) => message.to_string(),
+            ConnectError::Retry(_) => {
+                "check SSH authentication, host key and remote ev socket".into()
+            }
+        };
         published.servers.insert(
             format!("ssh:{}", worker.name),
             Server {
                 name: format!("ssh:{}", worker.name),
-                diagnostic: error.to_string(),
+                diagnostic,
                 ..Server::default()
             },
         );
-        published.diagnostic = Some(format!("SSH worker {}: {error}", worker.name));
+        published.diagnostic = Some(format!(
+            "SSH worker {}: {}",
+            worker.name,
+            error.into_error()
+        ));
     }
 }
 
