@@ -170,6 +170,30 @@ fn shared_rank_geometry(s: &Scene, dir: &str, boxes: &[(f32, f32, f32, f32)]) {
 }
 
 #[test]
+fn repeated_slots_center_each_rank_independently() {
+    for dir in ["TB", "BT"] {
+        let s = scene(&format!(
+            "swimlane-beta {dir}\nsubgraph Shared\na[First]\nb[Much wider second label]\nc[Left]\nd[Right label]\ne[Last]\nend\na --> b\nb --> c\nb --> d\nc --> e\nd --> e"
+        ));
+        contained(&s);
+        let [first, wide, left, right, last] = [
+            "First",
+            "Much wider second label",
+            "Left",
+            "Right label",
+            "Last",
+        ]
+        .map(|label| at(&s, label));
+        // Three single-item rows and one two-item row use the same slot.
+        // Stale accumulated usage would shift a later row off its center.
+        assert_eq!(first.0, wide.0);
+        assert_eq!(wide.0, last.0);
+        assert_eq!(left.1, right.1);
+        assert!(left.0 < wide.0 && wide.0 < right.0);
+    }
+}
+
+#[test]
 fn subgraph_directions_are_ignored() {
     let source =
         "swimlane-beta LR\nsubgraph First\na --> b\nend\nsubgraph Second\nc --> d\nend\nb --> c";
