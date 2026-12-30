@@ -427,9 +427,8 @@ extension Composer {
     }
 }
 
-/// The hidden sizing view is capped at ten lines. Keep one extra complete
-/// newline-ended paragraph so the line limit still binds. Long unbroken
-/// paragraphs keep the original text. The editable draft is never changed.
+/// Keep a complete paragraph beyond the hidden view's line limit.
+/// Only the sizing view uses this prefix. The editable draft stays whole.
 enum ComposerSizing {
     static let lineLimit = 10
 
@@ -439,16 +438,18 @@ enum ComposerSizing {
         guard count > 4096 else { return text }
         var lines = 0
         var index = bytes.startIndex
-        for _ in 0..<min(16384, count) {
+        var lineStart = index
+        for _ in 0 ..< min(16384, count) {
             let byte = bytes[index]
             bytes.formIndex(after: &index)
-            if byte == 10 {
-                lines += 1
-                if lines == lineLimit + 1 {
-                    guard let end = String.Index(index, within: text) else { return text }
-                    return String(text[..<end])
-                }
+            guard byte == 10 else { continue }
+            lines += 1
+            // In right-to-left layouts SwiftUI can measure a run of empty
+            // paragraphs one line shorter when the following text is absent.
+            if lines > lineLimit, text[lineStart ..< index].contains(where: { !$0.isNewline }) {
+                return String(text[..<index])
             }
+            lineStart = index
         }
         return text
     }
