@@ -175,7 +175,14 @@ impl Targets {
 /// it can after an outage.
 fn unverified(machine: &str, error: &ev_client::Error) -> ServerError {
     use ev_client::Error;
-    let refused = matches!(error.code(), Some("unauthorized" | "forbidden"));
+    // an intermediary can omit the body or return an unrelated error code.
+    let refused = matches!(
+        error,
+        Error::Refused {
+            status: 401 | 403,
+            ..
+        }
+    );
     let reason = match error {
         Error::Refused { status, .. } if refused => format!("it refused the token ({status})"),
         Error::Refused { status, .. } => format!("it answered with HTTP status {status}"),
@@ -183,7 +190,7 @@ fn unverified(machine: &str, error: &ev_client::Error) -> ServerError {
             "it did not answer in time".into()
         }
         Error::Io(_) => "the connection failed".into(),
-        Error::Decode(_) => "its answer is not an ev server's".into(),
+        Error::Decode(_) => "it returned an invalid response".into(),
         Error::Invalid(_) => "the request could not be made".into(),
     };
     let (status, code) = if refused {
@@ -231,6 +238,16 @@ fn an_unverified_machine_is_reported_without_its_own_words() {
             "it answered with HTTP status 502",
         ),
         (
+            refused(503, "forbidden"),
+            "unavailable",
+            "it answered with HTTP status 503",
+        ),
+        (
+            refused(403, PEER),
+            "forbidden",
+            "it refused the token (403)",
+        ),
+        (
             io(std::io::ErrorKind::TimedOut),
             "unavailable",
             "it did not answer in time",
@@ -243,7 +260,7 @@ fn an_unverified_machine_is_reported_without_its_own_words() {
         (
             ev_client::Error::Decode(PEER.into()),
             "unavailable",
-            "its answer is not an ev server's",
+            "it returned an invalid response",
         ),
         (
             ev_client::Error::Invalid(PEER.into()),

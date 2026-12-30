@@ -3154,6 +3154,87 @@ async fn volume_outputs_stream_out_and_back_in() {
     app.sessions.shutdown().unwrap();
 }
 
+async fn pull_response(app: App, machine: &str) -> Response {
+    request(
+        app,
+        "POST",
+        "/v1/volumes/pull",
+        &json!({"machine":machine,"volume":"a".repeat(32)}).to_string(),
+    )
+    .await
+}
+
+async fn pull(app: App, machine: &str) -> Value {
+    let response = pull_response(app, machine).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let frame: Value =
+        serde_json::from_str(std::str::from_utf8(&bytes).unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!(frame["type"], "error");
+    frame
+}
+
+#[tokio::test]
+async fn an_unverified_saved_machine_says_why() {
+    use tokio::net::TcpListener;
+
+    let (_root, app) = fixture(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refusing = listener.local_addr().unwrap();
+    let router = axum::Router::new().fallback(async || (StatusCode::UNAUTHORIZED, "peer-sentinel"));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    // drop each connection without answering. a closed port can be
+    // claimed by another test or time out on macOS.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let disconnected = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    ev_client::remotes::Profiles {
+        remotes: [("refusing", refusing), ("disconnected", disconnected)]
+            .into_iter()
+            .map(|(name, addr)| {
+                let url = format!("http://{addr}");
+                let token = "fixture-secret".into();
+                (name.into(), ev_client::remotes::Remote { url, token })
+            })
+            .collect(),
+        ..Default::default()
+    }
+    .save(&app.config.state_dir.join("remotes.json"))
+    .unwrap();
+    for (name, reason, code) in [
+        (
+            "refusing",
+            "it refused the token (401)",
+            ev_session::ErrorCode::Forbidden,
+        ),
+        (
+            "disconnected",
+            "the connection failed",
+            ev_session::ErrorCode::Unavailable,
+        ),
+    ] {
+        let error = pull(app.clone(), name).await;
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with(&format!("{name}: could not verify")));
+        assert!(message.contains(reason), "{message}");
+        assert!(!message.contains("fixture-secret") && !message.contains("sentinel"));
+        // a refusal stops retries for an already admitted subagent launch.
+        let targets = app.targets.clone();
+        let refused = tokio::task::spawn_blocking(move || targets.subagent_client(name))
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, code, "{name}");
+        assert_eq!(refused.to_string(), message);
+    }
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn identity_is_shared_and_not_client_attribution() {
     let (_root, app) = fixture(true);

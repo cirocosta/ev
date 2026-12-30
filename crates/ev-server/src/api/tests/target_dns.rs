@@ -111,26 +111,6 @@ fn install_tailnet(root: &tempfile::TempDir, app: &mut App, port: u16, router: R
     });
 }
 
-async fn pull_response(app: App, machine: &str) -> Response {
-    request(
-        app,
-        "POST",
-        "/v1/volumes/pull",
-        &json!({"machine":machine,"volume":"a".repeat(32)}).to_string(),
-    )
-    .await
-}
-
-async fn pull(app: App, machine: &str) -> Value {
-    let response = pull_response(app, machine).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let frame: Value =
-        serde_json::from_str(std::str::from_utf8(&bytes).unwrap().lines().last().unwrap()).unwrap();
-    assert_eq!(frame["type"], "error");
-    frame
-}
-
 fn probes(peers: &[Peer; 2]) -> [usize; 2] {
     peers.each_ref().map(|peer| peer.probes.load(Relaxed))
 }
@@ -243,64 +223,6 @@ async fn local_and_saved_profiles_take_precedence() {
     assert_eq!(probes(&peers), [1, 1]);
     assert_eq!(peers[0].volumes.load(Relaxed), 1);
     assert_eq!(peers[1].volumes.load(Relaxed), 0);
-    app.sessions.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn an_unverified_saved_machine_says_why() {
-    let (_root, app) = fixture(true);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let refusing = listener.local_addr().unwrap();
-    let router = Router::new().fallback(async || {
-        let body = json!({"error":"peer-sentinel","code":"unauthorized"});
-        (StatusCode::UNAUTHORIZED, Json(body))
-    });
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    // the listener goes at the end of its block, so nothing answers there.
-    let stopped = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap()
-    };
-    ev_client::remotes::Profiles {
-        remotes: [("refusing", refusing), ("stopped", stopped)]
-            .into_iter()
-            .map(|(name, addr)| {
-                let url = format!("http://{addr}");
-                let token = "fixture-secret".into();
-                (name.into(), ev_client::remotes::Remote { url, token })
-            })
-            .collect(),
-        ..Default::default()
-    }
-    .save(&app.config.state_dir.join("remotes.json"))
-    .unwrap();
-    for (name, reason, code) in [
-        (
-            "refusing",
-            "it refused the token (401)",
-            ev_session::ErrorCode::Forbidden,
-        ),
-        (
-            "stopped",
-            "the connection failed",
-            ev_session::ErrorCode::Unavailable,
-        ),
-    ] {
-        let error = pull(app.clone(), name).await;
-        let message = error["message"].as_str().unwrap();
-        assert!(message.starts_with(&format!("{name}: could not verify")));
-        assert!(message.contains(reason), "{message}");
-        assert!(!message.contains("fixture-secret") && !message.contains("sentinel"));
-        // a subagent's launch is retried unless the machine refused it.
-        let targets = app.targets.clone();
-        let refused = tokio::task::spawn_blocking(move || targets.subagent_client(name))
-            .await
-            .unwrap()
-            .err()
-            .unwrap();
-        assert_eq!(refused.code, code, "{name}");
-        assert_eq!(refused.to_string(), message);
-    }
     app.sessions.shutdown().unwrap();
 }
 
