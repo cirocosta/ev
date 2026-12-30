@@ -358,7 +358,8 @@ fn number_from(parsed: &mut Parsed, lines: u32) {
 /// numbered from line `before` + 1, without running the parser.
 fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     let (opener, lang) = open_fence(src)?;
-    if lang == "mermaid" {
+    // Let the parser decode language labels that may name a visual fence.
+    if matches!(lang, "mermaid" | "svg") || lang.contains(['&', '\\']) {
         return None;
     }
     let body = &src[opener.len()..];
@@ -409,7 +410,7 @@ fn cut(rows: &[TextBlock], src: &str, resume: &Resume) -> Option<Cut> {
         {
             cut_paragraph(src)
         }
-        BlockKind::Code { .. } => cut_fence(src, resume),
+        BlockKind::Code { lang, .. } if lang.as_ref() != "svg" => cut_fence(src, resume),
         _ => None,
     }
 }
@@ -559,6 +560,21 @@ mod tests {
                 _ => panic!("a text row"),
             });
             assert_eq!(rows.collect::<Vec<_>>(), expected, "{:?}", &text[..end]);
+        }
+    }
+
+    #[test]
+    fn a_streamed_svg_stays_whole_past_the_code_row_limit() {
+        for lang in ["svg", "&#115;vg"] {
+            let source = format!(
+                "<svg viewBox='0 0 10 10'>\n{}<rect width='10' height='10'/>\n</svg>",
+                "\n".repeat(40)
+            );
+            let text = format!("```{lang}\n{source}\n```\n\nAfter the figure.");
+            let parsed = markdown::parse(&text, Role::Answer);
+            assert_eq!(parsed.blocks.len(), 2);
+            assert_eq!(parsed.blocks[0].text.as_ref(), source);
+            streams_as_parsed(&text, 0);
         }
     }
 

@@ -2726,6 +2726,23 @@ fn an_svg_fence_is_a_picture_with_its_label_and_a_source_switch() {
 }
 
 #[test]
+fn a_multiline_svg_fence_renders_past_the_code_row_limit() {
+    let bench = Bench::new();
+    let src = format!(
+        "```svg\n<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'>\n{}<rect width='200' height='100'/>\n</svg>\n```",
+        "\n".repeat(40)
+    );
+    let row = only(&markdown(&src, Role::Answer));
+    let drawn = settled(&bench, &row, 780.0);
+    assert_eq!(drawn.chunk.images().len(), 1);
+    assert!(drawn.can_hit(Hit::ExpandSvg));
+    assert!(drawn.has_text("Source"));
+    let source = bench.paint(&row.showing_source(), 780.0, 2.0);
+    assert!(source.has_text("<svg"));
+    assert!(source.chunk.images().is_empty());
+}
+
+#[test]
 fn svg_rasters_share_source_and_reload_until_the_last_pane_releases_them() {
     use ev_draw::color::Rgba;
     use ev_draw::frame::{Frame, Slot};
