@@ -166,8 +166,7 @@ pub(super) fn fork_events<'a>(
             message.remove("async_answer");
         }
         if kind == "session" {
-            rewrite_fork_header(&mut event, original, &source_id, target, seq)?;
-            organize_fork(&mut event["session"], original, labels);
+            rewrite_fork_header(&mut event, original, &source_id, target, seq, labels)?;
         }
         if kind == "diagram.repair" {
             for field in ["message_seq", "replacement_seq"] {
@@ -307,6 +306,7 @@ fn rewrite_fork_header(
     source_id: &str,
     target: &str,
     seq: u64,
+    labels: Option<&[Label]>,
 ) -> Result<()> {
     let header = &mut event["session"];
     let object = header
@@ -326,7 +326,11 @@ fn rewrite_fork_header(
     object.remove("fork_source_incarnation");
     object.remove("fork_labels_override");
     object.remove("labels_inherited");
-    if let Some(labels) = original.view.explicit_labels() {
+    object.remove("project_id");
+    if let Some(labels) = labels {
+        object.insert("fork_labels_override".into(), json!(labels));
+    }
+    if let Some(labels) = labels.or_else(|| original.view.explicit_labels()) {
         object.insert("labels".into(), json!(labels));
     }
     if let Some(incarnation) = original.session["incarnation"]
@@ -345,21 +349,6 @@ fn rewrite_fork_header(
         object.remove(field);
     }
     Ok(())
-}
-
-/// Give a fork's header the labels asked for, or those of the source at
-/// the selected message. a source without labels of its own keeps the
-/// project it was recorded with, which its labels derive from.
-fn organize_fork(header: &mut Value, original: &AuthoritativeState, labels: Option<&[Label]>) {
-    if let Some(labels) = labels {
-        header["labels"] = json!(labels);
-        header["fork_labels_override"] = json!(labels);
-    }
-    if let Some(id) = original.view.effective_project_id() {
-        header["project_id"] = json!(id);
-    } else if let Some(header) = header.as_object_mut() {
-        header.remove("project_id");
-    }
 }
 
 #[cfg(test)]

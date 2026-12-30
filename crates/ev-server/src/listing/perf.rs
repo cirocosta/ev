@@ -11,32 +11,34 @@ use tower::ServiceExt as _;
 
 #[test]
 #[ignore = "manual scoped performance comparison"]
-fn bench_legacy_label_decoration() {
+fn bench_label_decoration() {
     const ROWS: u64 = 1024;
-    perf::header("listing row decoration, with and without a resolved legacy label");
+    perf::header("listing row decoration, with and without labels");
     let rt = runtime();
     let _context = rt.enter();
     let root = perf::scratch("listing-label");
     let app = app(&root);
     let now = chrono::Utc::now().fixed_offset();
     let started = std::time::Instant::now();
-    let info = serde_json::json!({
+    let mut info = serde_json::json!({
         "id": perf::id(1), "incarnation": perf::id(2), "status": "idle",
         "cwd": root.join("work"), "title": "check the release notes",
         "description": "Review changes and note what remains. ".repeat(12),
-        "legacy_label_project": perf::id(3),
-        "labels": [{"id": format!("project:{}", perf::id(3)), "name": perf::id(3)}],
         "ended": {"time": now, "status": "done", "turn": "t"},
         "settings": {"provider": "fixture", "model": "fixture"}
     });
-    for (case, name) in [
-        ("no override", None),
-        ("legacy override", Some("Release notes")),
+    for (case, labels) in [
+        ("unlabeled", serde_json::json!([])),
+        (
+            "labeled",
+            serde_json::json!([{"key":"project","value":"Release notes"}]),
+        ),
     ] {
+        info["labels"] = labels;
         let samples = perf::repeat(3, 30, Duration::ZERO, || {
             let timer = Timer::start();
             for _ in 0..ROWS {
-                black_box(super::decorate(&app, &info, None, false, now, started, name).unwrap());
+                black_box(super::decorate(&app, &info, None, false, now, started).unwrap());
             }
             timer.stop()
         });

@@ -61,9 +61,11 @@ fn expected(snap: &DirectorySnap, filter: &Filter) -> Vec<String> {
             let labeled = match &filter.label {
                 LabelFilter::Any => true,
                 LabelFilter::Unlabeled => top.labels() == Some(&[]),
-                LabelFilter::Id(id) => top
-                    .labels()
-                    .is_some_and(|labels| labels.iter().any(|label| label.id == **id)),
+                LabelFilter::Pair(pair) => top.labels().is_some_and(|labels| {
+                    labels
+                        .iter()
+                        .any(|label| label.key == pair.key && label.value == pair.value)
+                }),
             };
             let (d, matched) = totals.get(&top.key)?;
             (*matched && labeled).then(|| {
@@ -116,7 +118,10 @@ fn a_search_follows_random_changes_like_a_fresh_build() {
 
 #[test]
 fn sidebar_label_filters_follow_random_changes_like_a_fresh_build() {
-    for label in [LabelFilter::Id("one".into()), LabelFilter::Unlabeled] {
+    for label in [
+        LabelFilter::Pair(Label::parse("team=one").unwrap()),
+        LabelFilter::Unlabeled,
+    ] {
         follow_random_changes(&Filter {
             label,
             hide_closed: true,
@@ -173,10 +178,10 @@ fn follow_random_changes(filter: &Filter) {
                         0 => None,
                         1 => Some(with_labels([])),
                         n => {
-                            let name = if n == 2 { "one" } else { "two" };
+                            let value = if n == 2 { "one" } else { "two" };
                             Some(with_labels([Label {
-                                id: name.into(),
-                                name: name.into(),
+                                key: "team".into(),
+                                value: value.into(),
                             }]))
                         }
                     };
@@ -427,10 +432,7 @@ fn label_filter_combines_with_machine_and_uses_top_session() {
     let mut directory = Directory::new();
     let alpha: Arc<str> = "alpha".into();
     let mut labeled = titled("a1", None, "first", "alpha");
-    labeled.extra = Some(with_labels([Label {
-        id: "one".into(),
-        name: "One".into(),
-    }]));
+    labeled.extra = Some(with_labels([Label::parse("team=one").unwrap()]));
     let mut unlabeled = titled("a2", None, "second", "alpha");
     unlabeled.extra = Some(with_labels([]));
     directory.relist(
@@ -443,7 +445,7 @@ fn label_filter_combines_with_machine_and_uses_top_session() {
         ],
     );
     directory.set_filter(Filter {
-        label: LabelFilter::Id("one".into()),
+        label: LabelFilter::Pair(Label::parse("team=one").unwrap()),
         machine: Some("alpha".into()),
         ..Filter::default()
     });
@@ -457,7 +459,7 @@ fn label_filter_combines_with_machine_and_uses_top_session() {
     });
     assert_eq!(shape(&directory.snapshot().shown), ["a2 0"]);
     directory.set_filter(Filter {
-        label: LabelFilter::Id("one".into()),
+        label: LabelFilter::Pair(Label::parse("team=one").unwrap()),
         machine: Some("beta".into()),
         ..Filter::default()
     });
@@ -478,7 +480,7 @@ fn label_listing_changes_refresh_the_filtered_rows() {
     };
     let mut directory = Directory::new();
     directory.set_filter(Filter {
-        label: LabelFilter::Id("one".into()),
+        label: LabelFilter::Pair(Label::parse("team=one").unwrap()),
         ..Filter::default()
     });
     directory.relist(&machine, &[make(serde_json::json!([]), &mut strings)]);
@@ -486,11 +488,21 @@ fn label_listing_changes_refresh_the_filtered_rows() {
     directory.relist(
         &machine,
         &[make(
-            serde_json::json!([{ "id": "one", "name": "One" }]),
+            serde_json::json!([{ "key": "team", "value": "one" }]),
             &mut strings,
         )],
     );
     assert_eq!(shape(&directory.snapshot().shown), ["abc 0"]);
+    for (key, value) in [("team", "One"), ("Team", "one"), ("area", "one")] {
+        directory.relist(
+            &machine,
+            &[make(
+                serde_json::json!([{ "key": key, "value": value }]),
+                &mut strings,
+            )],
+        );
+        assert!(directory.snapshot().shown.is_empty(), "{key}={value}");
+    }
     directory.relist(&machine, &[make(serde_json::json!([]), &mut strings)]);
     assert!(directory.snapshot().shown.is_empty());
 }

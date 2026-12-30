@@ -1970,6 +1970,7 @@ fn listing_named_assistants_never_opens_a_chapter_or_prints_instructions() {
             name: "Release notes".into(),
             instructions: "private fixture instructions".into(),
             project: Some(root.to_str().unwrap().into()),
+            labels: vec![],
         })
         .unwrap();
     assert_eq!(
@@ -2028,6 +2029,7 @@ fn closing_an_assistant_chapter_leaves_the_controller_in_place() {
             name: "Notes".into(),
             instructions: String::new(),
             project: None,
+            labels: vec![],
         })
         .unwrap();
     let named = server.0.open_assistant(&id).unwrap();

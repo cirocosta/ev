@@ -1591,8 +1591,8 @@ fn filter_menu_with_labels() -> Rig {
     let server = fake_server::FakeServer::start("alpha");
     let mut row = fake_server::session(&"c".repeat(32), "labelled", "idle", "2026-10-18T10:00:03Z");
     row["labels"] = serde_json::json!([
-        {"id": "a".repeat(32), "name": "release"},
-        {"id": "b".repeat(32), "name": "backend"},
+        {"key": "area", "value": "backend"},
+        {"key": "phase", "value": "release"},
     ]);
     server.set_sessions(&[row]);
     let mut setup = ev_desk::app::Setup::new(std::sync::Arc::new(ClientSource::new(
@@ -1605,7 +1605,7 @@ fn filter_menu_with_labels() -> Rig {
     });
     rig.click_label("Filter sessions");
     rig.pump();
-    assert!(rig.center_of("release").is_some(), "the menu is open");
+    assert!(rig.center_of("phase=release").is_some(), "the menu is open");
     rig
 }
 

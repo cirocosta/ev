@@ -11,6 +11,7 @@ struct Timeline: NSViewRepresentable {
     @Binding var following: Bool
     var captions: [VoiceCaption] = []
     var workspace: Workspace?
+    var readings: ReadingPositions?
     var outline = ActivityOutline()
     var disclose: (ChatRow.Key, String?) -> Void = { _, _ in }
 
@@ -29,89 +30,6 @@ struct Timeline: NSViewRepresentable {
     func updateNSView(_ scroll: MessageScroll, context _: Context) {
         scroll.apply(self)
     }
-
-    private static let maximumContentWidth: CGFloat = 740
-    private static let horizontalPadding: CGFloat = 26
-
-    /// Beyond this width the row moves, but its content does not rewrap.
-    fileprivate static func measurementWidth(_ width: CGFloat) -> CGFloat {
-        min(width, maximumContentWidth + 2 * horizontalPadding)
-    }
-
-    fileprivate func row(_ number: Int, width: CGFloat) -> some View {
-        VStack(spacing: 10) {
-            content(number)
-        }
-        .frame(maxWidth: Self.maximumContentWidth)
-        .padding(.horizontal, Self.horizontalPadding)
-        .padding(.vertical, 5)
-        .frame(width: Self.measurementWidth(width))
-    }
-
-    @ViewBuilder private func content(_ number: Int) -> some View {
-        let location = outline.locate(number - start)
-        let index = location.index
-        if index < 0 {
-            Earlier(book: book)
-        } else if index < view.rows.count {
-            let row = view.rows[index]
-            if location.line == nil, let date = stamp(at: index) {
-                Stamp(date: date)
-            }
-            if let run = row.run {
-                let id = row.id
-                ActivityRow(
-                    title: run.title, failures: run.failures,
-                    line: location.line, expanded: location.expanded, preview: preview(location.line),
-                ) { [disclose] section in
-                    disclose(id, section)
-                }
-            } else {
-                Bubble(
-                    row: row, daemon: book.daemon, key: WorkspaceKey(view), workspace: workspace,
-                ) { [selection = $selection] card in
-                    selection.wrappedValue = CardSheet.Selection(card: card)
-                }
-            }
-        } else if let reply = view.reply, index < view.parts {
-            let part = index - view.rows.count
-            Prose(block: reply.blocks[part], streaming: true)
-                .reply(
-                    first: part == 0,
-                    last: part == reply.blocks.count - 1,
-                    workspace: workspace,
-                    key: WorkspaceKey(view),
-                )
-        } else if let caption = caption(at: number) {
-            SpokenBubble(text: caption.text, mine: caption.mine)
-        } else if work {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(view.activity.isEmpty ? "Working…" : view.activity)
-                    .foregroundStyle(.secondary).lineLimit(2)
-                Spacer()
-            }.font(.callout).padding(.horizontal, 10)
-        } else {
-            Greeting(book: book, draft: page.draft)
-        }
-    }
-
-    private func preview(_ line: ActivityRun.Line?) -> (() -> Void)? {
-        guard let file = line?.file, let workspace,
-              let path = FileReference.relative(file, root: view.cwd) else { return nil }
-        let key = WorkspaceKey(view)
-        return { workspace.preview(FileReference(path), for: key) }
-    }
-}
-
-private struct Earlier: View {
-    let book: Notebook
-
-    var body: some View {
-        Button("Show Earlier Messages") { Task { await book.previous() } }
-            .buttonStyle(.link)
-            .disabled(book.opening).padding(.vertical, 6)
-    }
 }
 
 final class MessageScroll: NSScrollView {
@@ -128,6 +46,7 @@ final class MessageScroll: NSScrollView {
     private var measuredBounds = NSRect.zero
     private var measuredGap: CGFloat = 0
     private typealias Anchor = ResizeAnchor.Position
+    private var restoring: Anchor?
     private var resizeAnchor: ResizeAnchor?
     private var width: CGFloat = 0
     private var updating = false
@@ -152,6 +71,9 @@ final class MessageScroll: NSScrollView {
     private var recent = RecentRows()
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, window != nil, let source, !source.book.suspended, let readings = source.readings {
+            readings.save(source, at: pinned ? nil : restoring ?? top())
+        }
         recent = RecentRows()
         super.viewWillMove(toWindow: newWindow)
     }
@@ -199,21 +121,31 @@ final class MessageScroll: NSScrollView {
         )
     }
 
+    private func prepareOutline(_ next: inout Timeline, stable: Int) {
+        if let old = source, next.view.target == old.view.target, next.view.lineage == old.view.lineage {
+            next.outline = old.outline
+            next.outline.update(next.view.rows, from: stable)
+            return
+        }
+        resizeAnchor = nil
+        restoring = nil
+        if source == nil, let place = next.readings?[next.view] {
+            next.outline.restore(place.disclosure, rows: next.view.rows)
+            restoring = place.position(in: next)
+        }
+    }
+
     func apply(_ input: Timeline) {
         var next = input
         next.disclose = { [weak self] id, section in self?.toggle(id, section: section) }
         let old = source
         let stable = old.map { next.view.unchangedRows(from: $0.view) } ?? 0
-        if let old, next.view.target == old.view.target, next.view.lineage == old.view.lineage {
-            next.outline = old.outline
-            next.outline.update(next.view.rows, from: stable)
-        } else {
-            resizeAnchor = nil
-        }
+        prepareOutline(&next, stable: stable)
         let jump = next.following && !pinned
         pinned = next.following
         if pinned {
             resizeAnchor = nil
+            restoring = nil
         }
         source = next
         updating = true
@@ -248,7 +180,7 @@ final class MessageScroll: NSScrollView {
             }
         } else {
             table.reloadData()
-            measure(around: nil)
+            measure(around: restoring)
         }
     }
 
@@ -434,6 +366,10 @@ extension MessageScroll {
         let count = table.numberOfRows
         let viewport = contentView.bounds
         guard width > 0, viewport.height > 0, count > 0, count == source?.count else { return }
+        // SwiftUI may install the view at zero width. Wait for its first
+        // real layout instead of flashing the latest message first.
+        let anchor = restoring ?? anchor
+        restoring = nil
         let hostWindow = window
         let key = prepareMeasurement(in: hostWindow)
         var changes = IndexSet()
@@ -607,9 +543,13 @@ private final class CappedRowHost<Content: View>: NSView {
         addSubview(hosting)
     }
 
-    required init?(coder: NSCoder) { nil }
+    required init?(coder _: NSCoder) {
+        nil
+    }
 
-    override var fittingSize: NSSize { hosting.fittingSize }
+    override var fittingSize: NSSize {
+        hosting.fittingSize
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -630,7 +570,9 @@ private final class CappedRowHost<Content: View>: NSView {
         // half-points that can blur glyphs on a 1x display.
         let x = ((bounds.width - width) / 2 * scale).rounded() / scale
         let frame = NSRect(x: x, y: 0, width: width, height: bounds.height)
-        if hosting.frame != frame { hosting.frame = frame }
+        if hosting.frame != frame {
+            hosting.frame = frame
+        }
     }
 }
 

@@ -7,7 +7,7 @@ extension SessionInfo {
         switch scope {
         case .all: true
         // an assistant is in no such list: it is apart from the sessions.
-        case let .label(label): assistant == nil && labels.contains { $0.id == label.id }
+        case let .label(label): assistant == nil && labels.contains(label)
         case .unlabeled: assistant == nil && labels.isEmpty
         case let .machine(url): server == url
         }
@@ -16,6 +16,7 @@ extension SessionInfo {
     /// Whether a search for `query`, trimmed and not empty, finds it.
     func matches(_ query: String) -> Bool {
         displayTitle.localizedCaseInsensitiveContains(query) || cwd.localizedCaseInsensitiveContains(query)
+            || labels.contains { $0.description.utf8.elementsEqual(query.utf8) }
     }
 }
 
@@ -66,7 +67,7 @@ extension SessionsModel {
     func count(in scope: Scope) -> Int {
         switch scope {
         case .all: sessions.count
-        case let .label(label): labelCounts.first { $0.id == label.id }?.sessions ?? 0
+        case let .label(label): labelCounts.first { $0.label == label }?.sessions ?? 0
         case .unlabeled: unlabeledCount
         case let .machine(url): machineCounts[url] ?? 0
         }

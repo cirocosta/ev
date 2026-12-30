@@ -1,55 +1,81 @@
 //! Session organization, separate from execution and from automatic titles.
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
-pub const CAPABILITY: &str = "session-labels-v1";
+pub const CAPABILITY: &str = "session-labels-v2";
 pub const EVENT: &str = "labels.set";
 pub const PAYLOAD: &str = "labels_set";
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Label {
-    pub id: String,
-    pub name: String,
+    pub key: String,
+    pub value: String,
 }
 
 impl Label {
-    /// The project of a migrated label that has no name yet: a journal
-    /// records only the project's id, which then stands in for the name.
-    pub fn unnamed_project(&self) -> Option<&str> {
-        self.id
-            .strip_prefix("project:")
-            .filter(|project| *project == self.name)
+    pub fn parse(pair: &str) -> Result<Self, &'static str> {
+        let (key, value) = pair.split_once('=').ok_or("label must be key=value")?;
+        check_pair(key, value)?;
+        Ok(Self {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        })
     }
 }
 
-pub fn valid_id(id: &str) -> bool {
-    crate::is_lower_hex(id.strip_prefix("project:").unwrap_or(id), 32)
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}={}", self.key, self.value)
+    }
+}
+
+fn check_pair(key: &str, value: &str) -> Result<(), &'static str> {
+    if key.len() > 128
+        || !key
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || key
+            .bytes()
+            .any(|b| !b.is_ascii_alphanumeric() && !b"._-/".contains(&b))
+    {
+        return Err(
+            "label keys must start with a letter or digit and use at most 128 ASCII letters, digits, dots, underscores, hyphens or slashes",
+        );
+    }
+    if value.is_empty()
+        || value.len() > 256
+        || value.trim() != value
+        || value.contains(',')
+        || value.chars().any(char::is_control)
+    {
+        return Err(
+            "label values must be 1 to 256 bytes without surrounding whitespace, controls or commas",
+        );
+    }
+    Ok(())
 }
 
 pub fn canonicalize(labels: &mut [Label]) -> Result<(), &'static str> {
     check_values(labels)?;
-    labels.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    labels.sort_unstable();
     check_order(labels)
 }
 
 fn check_values(labels: &[Label]) -> Result<(), &'static str> {
     if labels.len() > 32 {
-        return Err("a session may have at most 32 labels");
+        return Err("at most 32 labels are allowed");
     }
-    if labels.iter().any(|label| {
-        !valid_id(&label.id)
-            || label.name.trim().is_empty()
-            || label.name.len() > 256
-            || label.name.chars().any(char::is_control)
-    }) {
-        return Err("labels require a valid id and a nonblank name of at most 256 bytes");
+    for label in labels {
+        check_pair(&label.key, &label.value)?;
     }
     Ok(())
 }
 
 fn check_order(labels: &[Label]) -> Result<(), &'static str> {
-    if labels.windows(2).any(|pair| pair[0].id >= pair[1].id) {
-        return Err("labels must have distinct ids in canonical order");
+    if labels.windows(2).any(|pair| pair[0].key >= pair[1].key) {
+        return Err("labels must have distinct keys in canonical order");
     }
     Ok(())
 }
@@ -66,22 +92,6 @@ pub struct SetLabels {
     pub expected_incarnation: String,
     pub expected_revision: u64,
     pub labels: Vec<Label>,
-}
-
-impl SetLabels {
-    /// Whether `request` asks for this committed edit again. Its sender may
-    /// have had no name for a migrated label, which the owner filled in.
-    pub fn answers(&self, request: &Self) -> bool {
-        self.request_id == request.request_id
-            && self.expected_incarnation == request.expected_incarnation
-            && self.expected_revision == request.expected_revision
-            && self.labels.len() == request.labels.len()
-            && self
-                .labels
-                .iter()
-                .zip(&request.labels)
-                .all(|(a, b)| a.id == b.id && (a.name == b.name || b.unnamed_project().is_some()))
-    }
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]

@@ -27,7 +27,7 @@ private final class PairedServer: URLProtocol, @unchecked Sendable {
         let body = Self.state.withLock { state in
             state.paths.append(url.path)
             if url.path == "/v1/info" {
-                return #"{"api":\#(state.api),"name":"private-name","capabilities":["session-labels-v1"]}"#
+                return #"{"api":\#(state.api),"name":"private-name","capabilities":["session-labels-v2"]}"#
             }
             state.tags.append(request.value(forHTTPHeaderField: "If-None-Match"))
             return #"[{"id":"42","title":"one","status":"idle","updated":"2026-11-21T20:00:00Z"}]"#

@@ -58,7 +58,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// How the session's goal stands, as the server names it (`working`,
     /// `paused`, `blocked`, `complete`, ...); empty with no goal.
     public var goal: String
-    /// The names a person groups it under, in the order they are read, and
+    /// The labels on this session, sorted by key, and
     /// the revision an edit of them is checked against.
     public var labels: [SessionLabel]
     public var labelRevision: UInt64
@@ -204,7 +204,12 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         general = c.lenient(.general, false)
         assistant = c.lenient(.assistant, nil)
         goal = c.lenient(.goal, Standing()).status ?? ""
-        labels = c.lenient(.labels, [SessionLabel]()).byName
+        labels = try c.decodeIfPresent([SessionLabel].self, forKey: .labels)?.sorted() ?? []
+        guard labels.count <= SessionLabel.sessionLimit, Set(labels.map(\.key)).count == labels.count,
+              labels.allSatisfy({ SessionLabel.problem(key: $0.key, value: $0.value) == nil })
+        else {
+            throw DecodingError.dataCorruptedError(forKey: .labels, in: c, debugDescription: "Invalid session labels")
+        }
         labelRevision = c.lenient(.labelRevision, 0)
         struct Volume: Decodable {
             struct Input: Decodable { var name: String }
@@ -262,7 +267,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// nothing.
     public var place: String {
         if !labels.isEmpty {
-            return labels.map(\.name).joined(separator: ", ")
+            return labels.map(\.description).joined(separator: ", ")
         }
         if !repo.isEmpty, let last = repo.split(separator: "/").last {
             return String(last)
@@ -370,7 +375,7 @@ public struct ServerInfo: Decodable, Sendable {
 
     /// Whether the server keeps labels on sessions, and takes edits of them.
     public var hasSessionLabels: Bool {
-        capabilities.contains("session-labels-v1")
+        capabilities.contains("session-labels-v2")
     }
 
     /// Whether guarded session writes are supported by this API version.

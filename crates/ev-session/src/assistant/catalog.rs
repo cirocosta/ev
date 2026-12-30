@@ -1,4 +1,4 @@
-//! The named catalog belongs to the server account, not the project cwd.
+//! Assistant profiles belong to the server account, independent of project cwd.
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -8,9 +8,10 @@ use std::{
 };
 
 use ev_protocol::assistants::{
-    AssistantConfig, AssistantId, CreateAssistant, MAX_ASSISTANT_INSTRUCTIONS, NamedAssistantId,
-    RenameAssistant, SaveAssistantInstructions,
+    AssistantCatalog, AssistantConfig, AssistantId, AssistantLabels, CreateAssistant,
+    MAX_ASSISTANT_INSTRUCTIONS, NamedAssistantId, RenameAssistant, SaveAssistantInstructions,
 };
+use ev_protocol::session_labels::{Label, canonicalize};
 use rustix::fs::{self as at, AtFlags, Dir, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -19,6 +20,7 @@ use super::owner;
 use crate::{ErrorCode, Manager, Result, SessionError, Value, lock, text};
 
 const MANIFEST: &str = "assistant.json";
+const PRIMARY: &str = "primary.json";
 const INSTRUCTIONS: &str = "AGENTS.md";
 const MAX_MANIFEST: usize = 64 << 10;
 
@@ -81,8 +83,10 @@ struct Manifest {
     id: NamedAssistantId,
     name: String,
     project: Option<Project>,
-    // Immutable receipt for the original request, even after either save.
+    // immutable receipt for the original request, even after edits.
     created: String,
+    #[serde(default)]
+    labels: Vec<Label>,
 }
 
 pub(super) struct Stored {
@@ -108,9 +112,8 @@ impl Manager {
         if create {
             fs::create_dir_all(config)?;
         }
-        let home = File::from(
-            at::open(config, directory_flags(), Mode::empty()).map_err(directory_error)?,
-        );
+        let home =
+            File::from(at::open(config, directory_flags(), Mode::empty()).map_err(catalog_error)?);
         if create {
             match at::mkdirat(&home, "assistants", Mode::RWXU) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => (),
@@ -122,21 +125,53 @@ impl Manager {
         private_dir(&home, "assistants")
     }
 
+    fn existing_catalog(&self) -> Result<Option<File>> {
+        match self.catalog_root(false) {
+            Ok(root) => Ok(Some(root)),
+            Err(error) if error.code == ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    // The primary assistant has a profile even on a server with no catalog yet.
+    fn primary_profile(root: Option<&File>) -> Result<AssistantLabels> {
+        let bytes = match root.map(|dir| read_file(dir, PRIMARY, MAX_MANIFEST)) {
+            Some(Ok(bytes)) => bytes,
+            Some(Err(error)) if error.code != ErrorCode::NotFound => return Err(error),
+            _ => b"[]".to_vec(),
+        };
+        let mut labels: Vec<Label> = serde_json::from_slice(&bytes)?;
+        canonicalize(&mut labels).map_err(SessionError::invalid)?;
+        let revision = hash(&bytes, &[]);
+        Ok(AssistantLabels { revision, labels })
+    }
+
     /// Read config and passive chapter rows; never load a session or create a directory.
     /// An assistant that cannot be read is left out with a log line, so that
     /// one damaged directory does not hide the others.
-    pub fn assistant_catalog(&self) -> Result<Vec<CatalogEntry>> {
+    pub fn assistant_catalog(&self) -> Result<AssistantCatalog<CatalogEntry>> {
         let mut unreadable = lock(&self.assistant_catalog);
-        let root = match self.catalog_root(false) {
-            Ok(root) => root,
-            Err(error) if error.code == ErrorCode::NotFound => {
-                unreadable.clear();
-                return Ok(Vec::new());
-            }
-            Err(error) => return Err(error),
-        };
+        let root = self.existing_catalog()?;
         let mut configs = Vec::new();
         let mut failed = HashSet::new();
+        // Clients poll the catalog. Log each failure just once until repaired.
+        let mut record = |id: AssistantId, error: SessionError| {
+            if unreadable.get(&id) != Some(&error.message) {
+                eprintln!("ev: could not read assistant {id:?}: {}", error.message);
+                unreadable.insert(id.clone(), error.message);
+            }
+            failed.insert(id);
+        };
+        let primary = Self::primary_profile(root.as_ref())
+            .map_err(|err| record(AssistantId::Default, err))
+            .ok();
+        let Some(root) = root else {
+            unreadable.clear();
+            return Ok(AssistantCatalog {
+                primary,
+                named: Vec::new(),
+            });
+        };
         for entry in Dir::read_from(&root).map_err(io)? {
             let entry = entry.map_err(io)?;
             let Ok(name) = entry.file_name().to_str() else {
@@ -147,20 +182,16 @@ impl Manager {
             };
             match private_dir(&root, name).and_then(|dir| read_stored(&dir, &id)) {
                 Ok(stored) => configs.push(stored.config),
-                // clients poll the catalog: say each reason only once.
-                Err(error) => {
-                    if unreadable.get(&id) != Some(&error.message) {
-                        eprintln!("ev: could not read assistant {id}: {}", error.message);
-                        unreadable.insert(id.clone(), error.message);
-                    }
-                    failed.insert(id);
-                }
+                Err(error) => record(AssistantId::Named(id), error),
             }
         }
         // forget what was repaired or deleted, once the whole scan says so.
         unreadable.retain(|id, _| failed.contains(id));
         if configs.is_empty() {
-            return Ok(Vec::new());
+            return Ok(AssistantCatalog {
+                primary,
+                named: Vec::new(),
+            });
         }
         let mut latest = HashMap::new();
         for row in self.list_shared()? {
@@ -173,7 +204,7 @@ impl Manager {
             }
         }
         configs.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(configs
+        let named = configs
             .into_iter()
             .map(|config| {
                 let current = latest
@@ -182,14 +213,17 @@ impl Manager {
                     .filter(|row| text(row, "status") != "closed" && row.get("damaged").is_none());
                 CatalogEntry { config, current }
             })
-            .collect())
+            .collect();
+        Ok(AssistantCatalog { primary, named })
     }
 
     pub fn create_assistant(&self, request: &CreateAssistant) -> Result<AssistantConfig> {
-        let _guard = lock(&self.assistant_catalog);
         let name = validate_name(&request.name)?;
         validate_instructions(&request.instructions)?;
-        let created = hash(&serde_json::to_vec(request)?, &[]);
+        let mut request = request.clone();
+        canonicalize(&mut request.labels).map_err(SessionError::invalid)?;
+        let created = hash(&serde_json::to_vec(&request)?, &[]);
+        let _guard = lock(&self.assistant_catalog);
         let root = self.catalog_root(true)?;
         let id = &request.id;
         let reconcile = |dir: &File| {
@@ -216,6 +250,7 @@ impl Manager {
             name,
             project,
             created: created.clone(),
+            labels: request.labels,
         };
         let bytes = serde_json::to_vec(&manifest)?;
         let stage = format!(".create-{}", crate::new_id());
@@ -258,6 +293,37 @@ impl Manager {
         }
     }
 
+    pub fn set_primary_assistant_labels(
+        &self,
+        mut request: AssistantLabels,
+    ) -> Result<AssistantLabels> {
+        canonicalize(&mut request.labels).map_err(SessionError::invalid)?;
+        let _guard = lock(&self.assistant_catalog);
+        let root = self.existing_catalog()?;
+        let primary = Self::primary_profile(root.as_ref())?;
+        check_revision(&primary.revision, &request.revision)?;
+        let root = match root {
+            Some(root) => root,
+            None => self.catalog_root(true)?,
+        };
+        let bytes = serde_json::to_vec(&request.labels)?;
+        replace_file(&root, PRIMARY, &bytes)?;
+        request.revision = hash(&bytes, &[]);
+        Ok(request)
+    }
+
+    pub fn set_assistant_labels(
+        &self,
+        id: &NamedAssistantId,
+        mut request: AssistantLabels,
+    ) -> Result<AssistantConfig> {
+        canonicalize(&mut request.labels).map_err(SessionError::invalid)?;
+        self.edit_assistant(id, &request.revision, |stored| {
+            stored.manifest.labels = request.labels;
+            Ok((MANIFEST, serde_json::to_vec(&stored.manifest)?))
+        })
+    }
+
     pub fn rename_assistant(
         &self,
         id: &NamedAssistantId,
@@ -290,33 +356,9 @@ impl Manager {
         let _guard = lock(&self.assistant_catalog);
         let dir = private_dir(&self.catalog_root(false)?, id.as_str())?;
         let mut stored = read_stored(&dir, id)?;
-        if stored.config.revision != expected {
-            return Err(SessionError {
-                reason: Some("assistant_revision_mismatch"),
-                ..SessionError::conflict("assistant configuration changed; reload before saving")
-            });
-        }
+        check_revision(&stored.config.revision, expected)?;
         let (file, bytes) = edit(&mut stored)?;
-        let temp = format!(".save-{}", crate::new_id());
-        let publish = (|| -> Result<()> {
-            create_file(&dir, &temp, &bytes)?;
-            at::renameat(&dir, &temp, &dir, file).map_err(io)?;
-            dir.sync_all()?;
-            Ok(())
-        })();
-        if let Err(error) = publish {
-            let _ = at::unlinkat(&dir, &temp, AtFlags::empty());
-            // An error after rename does not prove the save failed.
-            if read_file(&dir, file, MAX_MANIFEST.max(MAX_ASSISTANT_INSTRUCTIONS))
-                .as_deref()
-                .ok()
-                != Some(&bytes)
-            {
-                return Err(error);
-            }
-            // seeing the new bytes only proves the rename was visible
-            dir.sync_all()?;
-        }
+        replace_file(&dir, file, &bytes)?;
         Ok(read_stored(&dir, id)?.config)
     }
 
@@ -338,7 +380,7 @@ fn io(error: rustix::io::Errno) -> std::io::Error {
     error.into()
 }
 
-fn directory_error(error: rustix::io::Errno) -> SessionError {
+fn catalog_error(error: rustix::io::Errno) -> SessionError {
     if error == rustix::io::Errno::NOENT {
         SessionError::not_found()
     } else {
@@ -352,7 +394,7 @@ fn directory_flags() -> OFlags {
 
 fn private_dir(parent: &File, name: &str) -> Result<File> {
     let dir = File::from(
-        at::openat(parent, name, directory_flags(), Mode::empty()).map_err(directory_error)?,
+        at::openat(parent, name, directory_flags(), Mode::empty()).map_err(catalog_error)?,
     );
     if dir.metadata()?.mode() & 0o777 != 0o700 {
         return Err(SessionError::invalid(
@@ -364,7 +406,7 @@ fn private_dir(parent: &File, name: &str) -> Result<File> {
 
 fn read_file(dir: &File, name: &str, limit: usize) -> Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = File::from(at::openat(dir, name, flags, Mode::empty()).map_err(io)?);
+    let file = File::from(at::openat(dir, name, flags, Mode::empty()).map_err(catalog_error)?);
     let meta = file.metadata()?;
     if !meta.is_file() || meta.nlink() != 1 || meta.len() > limit as u64 {
         return Err(SessionError::invalid(
@@ -389,11 +431,46 @@ fn create_file(dir: &File, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn check_revision(current: &str, expected: &str) -> Result<()> {
+    if current != expected {
+        return Err(SessionError {
+            reason: Some("assistant_revision_mismatch"),
+            ..SessionError::conflict("assistant configuration changed; reload before saving")
+        });
+    }
+    Ok(())
+}
+
+fn replace_file(dir: &File, file: &str, bytes: &[u8]) -> Result<()> {
+    let temp = format!(".save-{}", crate::new_id());
+    let publish = (|| -> Result<()> {
+        create_file(dir, &temp, bytes)?;
+        at::renameat(dir, &temp, dir, file).map_err(io)?;
+        dir.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        let _ = at::unlinkat(dir, &temp, AtFlags::empty());
+        // an error after rename does not prove the save failed.
+        if read_file(dir, file, MAX_MANIFEST.max(MAX_ASSISTANT_INSTRUCTIONS))
+            .as_deref()
+            .ok()
+            != Some(bytes)
+        {
+            return Err(error);
+        }
+        // seeing the new bytes only proves the rename was visible
+        dir.sync_all()?;
+    }
+    Ok(())
+}
+
 fn read_stored(dir: &File, id: &NamedAssistantId) -> Result<Stored> {
     let bytes = read_file(dir, MANIFEST, MAX_MANIFEST)?;
     let raw = read_file(dir, INSTRUCTIONS, MAX_ASSISTANT_INSTRUCTIONS)?;
     let revision = hash(&bytes, &raw);
-    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    let mut manifest: Manifest = serde_json::from_slice(&bytes)?;
+    canonicalize(&mut manifest.labels).map_err(SessionError::invalid)?;
     if &manifest.id != id {
         return Err(SessionError::invalid(
             "assistant directory does not match its manifest ID",
@@ -408,6 +485,7 @@ fn read_stored(dir: &File, id: &NamedAssistantId) -> Result<Stored> {
             .map(|project| project.path.clone()),
         instructions: String::from_utf8(raw)
             .map_err(|_| SessionError::invalid("assistant instructions are not UTF-8"))?,
+        labels: manifest.labels.clone(),
         revision,
     };
     Ok(Stored { manifest, config })

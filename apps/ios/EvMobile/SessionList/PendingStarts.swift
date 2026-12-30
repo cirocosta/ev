@@ -29,8 +29,6 @@ struct PendingStart: Codable, Equatable {
     /// Empty for a folder of its own.
     let repositories: [EvClient.Repository]
     let issues: [EvClient.GitHubIssueInput]
-    let project: String?
-    let projectID: String?
     /// Nil also for a start kept before there were labels.
     let labels: [SessionLabel]?
     let settings: StartSettings
@@ -50,8 +48,6 @@ struct PendingStart: Codable, Equatable {
         mode = attempt.prompt?.mode?.rawValue
         photos = attempt.photos.map(\.staged)
         repositories = attempt.place.chosen
-        project = attempt.project
-        projectID = attempt.projectID
         labels = attempt.labels
         self.settings = settings
         at = now
@@ -63,15 +59,10 @@ struct PendingStart: Codable, Equatable {
     func attempt(pairing endpoint: Endpoint, previews: [UIImage?] = [], inbox: ShareInbox? = nil) -> Attempt? {
         guard endpoint.pairing == pairing else { return nil }
         let place: Workplace = repositories.isEmpty ? .ownFolder : .repositories(repositories)
-        // The restored page shows the labels sent to this machine.
-        var attempt = Attempt(
-            machine: server, id: session, place: place, project: project,
-            chosenLabelIDs: Set((labels ?? []).map(\.id)), labels: labels
-        )
+        var attempt = Attempt(machine: server, id: session, place: place, labels: labels)
         attempt.firstInput = firstInput
         attempt.issues = issues
         attempt.settings = settings
-        attempt.projectID = projectID
         // revision -1: never the page's draft, which stays as typed.
         attempt.prompt = Draft(text: text, revision: -1, mode: mode.flatMap(Draft.Mode.init(rawValue:)))
         attempt.photos = photos.enumerated().map { i, photo in

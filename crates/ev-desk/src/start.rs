@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use ev_client::{Create, VolumeSessionCreate};
 use ev_live::{Models, RequestError, SessionKey};
+use ev_protocol::session_labels::{Label, SetLabels, canonicalize};
 use ev_ui::surface::{Change, Surface};
 use ev_ui::{Id, PaintCx, SurfaceView, TextFieldState, Ui};
 
@@ -635,45 +636,38 @@ fn base_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// The labels typed on Home, or none when its field is empty.
-fn draft_labels(
-    text: &str,
-    choices: &[ev_protocol::session_labels::Label],
-) -> Result<Option<Vec<ev_protocol::session_labels::Label>>, &'static str> {
+/// An empty field means no initial labels on Home and a full clear in Details.
+fn draft_labels(text: &str) -> Result<Option<Vec<Label>>, &'static str> {
     if text.trim().is_empty() {
         return Ok(None);
     }
-    edit_labels(text, &[], choices).map(Some)
+    let mut labels = Vec::new();
+    for pair in text.split(',') {
+        if labels.len() == 32 {
+            return Err("A session may have at most 32 labels.");
+        }
+        labels.push(Label::parse(pair.trim())?);
+    }
+    // each pair and the count are already checked, leaving only duplicate keys.
+    canonicalize(&mut labels).map_err(|_| "Use each label key only once.")?;
+    Ok(Some(labels))
 }
 
-/// A label edit freezes its observed guards and original labels until submitted.
+/// A label edit freezes the guards observed when the editor opened.
 #[derive(Clone)]
 pub(crate) struct LabelEditDraft {
     request_id: String,
     incarnation: String,
     revision: u64,
-    original: Vec<ev_protocol::session_labels::Label>,
-    /// The labels of other sessions, to reuse by name.
-    choices: std::sync::Arc<[ev_protocol::session_labels::Label]>,
 }
 
 impl LabelEditDraft {
-    /// `original` is the session's labels as the reader sees them.
-    pub(crate) fn new(
-        request_id: String,
-        snap: &ev_live::SessionSnap,
-        original: Vec<ev_protocol::session_labels::Label>,
-        choices: std::sync::Arc<[ev_protocol::session_labels::Label]>,
-    ) -> Option<Self> {
+    pub(crate) fn new(request_id: String, snap: &ev_live::SessionSnap) -> Option<Self> {
         // facts still on their way would guard the edit with old ones.
         (snap.status == ev_live::Status::Live).then(|| {
             // an empty incarnation is what a journal from before them has.
             let incarnation = snap.transcript_owner().map_or("", |(id, _)| id);
-            Self {
-                original,
-                choices,
-                ..Self::from_observation(request_id, incarnation.to_owned(), &snap.facts)
-            }
+            Self::from_observation(request_id, incarnation.to_owned(), &snap.facts)
         })
     }
 
@@ -686,124 +680,64 @@ impl LabelEditDraft {
             request_id,
             incarnation,
             revision: facts.session_labels_revision,
-            original: facts.session_labels.to_vec(),
-            choices: std::sync::Arc::default(),
         }
     }
 
-    pub(crate) fn request(
-        &self,
-        text: &str,
-    ) -> Result<ev_protocol::session_labels::SetLabels, &'static str> {
-        Ok(ev_protocol::session_labels::SetLabels {
+    pub(crate) fn request(&self, text: &str) -> Result<SetLabels, &'static str> {
+        Ok(SetLabels {
             request_id: self.request_id.clone(),
             expected_incarnation: self.incarnation.clone(),
             expected_revision: self.revision,
-            labels: edit_labels(text, &self.original, &self.choices)?,
+            labels: draft_labels(text)?.unwrap_or_default(),
         })
     }
 }
 
-/// The labels `text` names. A name keeps the label the session already has
-/// (`existing`), else takes the one label of another session (`choices`)
-/// that has it, else gets an id made from the name.
-pub(crate) fn edit_labels(
-    text: &str,
-    existing: &[ev_protocol::session_labels::Label],
-    choices: &[ev_protocol::session_labels::Label],
-) -> Result<Vec<ev_protocol::session_labels::Label>, &'static str> {
-    use ev_protocol::session_labels::{Label, canonicalize};
-    use sha2::{Digest as _, Sha256};
-
-    if text.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    // Exact trimmed names have stable IDs across drafts and clients using
-    // this convention. The project namespace remains distinct.
-    let mut labels = Vec::new();
-    for name in text.split(',').map(str::trim) {
-        if labels.len() == 32 {
-            return Err("A session may have at most 32 labels.");
-        }
-        if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
-            return Err("Use nonblank label names of at most 256 bytes, separated by commas.");
-        }
-        let mut matching = existing.iter().filter(|label| label.name == name);
-        if let Some(label) = matching.next() {
-            if matching.next().is_some() {
-                return Err("Multiple labels share this name; a name-only edit is ambiguous.");
-            }
-            labels.push(label.clone());
-            continue;
-        }
-        let mut known = choices.iter().filter(|label| label.name == name);
-        if let (Some(label), None) = (known.next(), known.next()) {
-            labels.push(label.clone());
-            continue;
-        }
-        let mut hash = Sha256::new();
-        hash.update(b"ev session label name\0");
-        hash.update(name.as_bytes());
-        let id = format!("{:x}", hash.finalize())[..32].to_owned();
-        labels.push(Label {
-            id,
-            name: name.into(),
-        });
-    }
-    canonicalize(&mut labels)?;
-    Ok(labels)
-}
-
 #[test]
 fn label_edit_draft_freezes_snapshot_guards() {
-    let label = ev_protocol::session_labels::Label {
-        id: "a".repeat(32),
-        name: "release".into(),
-    };
     let mut facts = ev_live::SessionFacts {
         session_labels_revision: 7,
-        session_labels: vec![label.clone()].into(),
+        session_labels: vec![Label::parse("phase=release").unwrap()].into(),
         ..Default::default()
     };
     let draft =
         LabelEditDraft::from_observation("request-1".into(), "incarnation-1".into(), &facts);
     facts.session_labels_revision = 8;
     facts.session_labels = Vec::new().into();
-    assert!(draft.request("release,").is_err());
-    let request = draft.request("release").unwrap();
+    assert!(draft.request("phase=release,").is_err());
+    let request = draft.request("phase=review").unwrap();
     assert_eq!(facts.session_labels_revision, 8);
     assert_eq!(request.expected_revision, 7);
     assert_eq!(request.expected_incarnation, "incarnation-1");
-    assert_eq!(request.labels, vec![label]);
+    assert_eq!(request.labels, [Label::parse("phase=review").unwrap()]);
     assert_eq!(request.request_id, "request-1");
-    assert_eq!(request, request.clone());
+    assert_eq!(request, draft.request("phase=review").unwrap());
+    assert_eq!(draft.request("").unwrap().labels, [] as [Label; 0]);
 }
 
 #[test]
-fn label_draft_reuses_a_choice_only_when_one_has_the_name() {
-    let label = |id: char| ev_protocol::session_labels::Label {
-        id: id.to_string().repeat(32),
-        name: "release".into(),
-    };
-    let one = edit_labels("release", &[], &[label('a')]).unwrap();
-    assert_eq!(one, [label('a')]);
-    let two = edit_labels("release", &[], &[label('a'), label('b')]).unwrap();
-    assert!(two != [label('a')] && two != [label('b')]);
-    let own = edit_labels("release", &[label('b')], &[label('a')]).unwrap();
-    assert_eq!(own, [label('b')]);
+fn label_drafts_sort_pairs_and_preserve_the_value_after_the_first_equals_sign() {
+    assert_eq!(draft_labels("  ").unwrap(), None);
+    let labels = draft_labels(" team=Research, area=a=b c ")
+        .unwrap()
+        .unwrap();
+    assert_eq!(labels[0].key, "area");
+    assert_eq!(labels[0].value, "a=b c");
+    assert_eq!(labels[1].to_string(), "team=Research");
 }
 
 #[test]
-fn label_draft_preserves_existing_ids() {
-    let existing = ev_protocol::session_labels::Label {
-        id: "a".repeat(32),
-        name: "release".into(),
-    };
-    let labels = edit_labels("release, backend", std::slice::from_ref(&existing), &[]).unwrap();
-    assert!(labels.contains(&existing));
-    assert_eq!(labels.len(), 2);
-    let cleared = edit_labels("", std::slice::from_ref(&existing), &[]).unwrap();
-    assert_eq!(cleared, []);
+fn label_drafts_reject_missing_or_duplicate_keys() {
+    for text in [
+        "release",
+        "=release",
+        "phase=",
+        "phase=release,,area=backend",
+        "phase=release, phase=review",
+        "phase=release, phase=release",
+    ] {
+        assert!(draft_labels(text).is_err(), "{text}");
+    }
 }
 
 /// What a Home start copies into the session: the repository a mention
@@ -1349,8 +1283,7 @@ impl Desk {
             return;
         }
         let context = self.context(start);
-        let choices = &self.sidebar.snapshot().label_choices;
-        let labels = match draft_labels(start.labels.text(), choices) {
+        let labels = match draft_labels(start.labels.text()) {
             Ok(labels) => labels,
             Err(error) => {
                 self.notify(error.into());

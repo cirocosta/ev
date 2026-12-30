@@ -40,7 +40,8 @@ final class WorkspaceBrowser {
     }
 
     var current: Bool {
-        book.page === page && !book.suspended && book.catalog?.host.owner == files.key.target.domain &&
+        book.page === page && !book.suspended && book.item?.archived == false &&
+            book.catalog?.host.owner == files.key.target.domain &&
             page.view.map(WorkspaceKey.init) == files.key
     }
 

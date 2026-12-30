@@ -98,8 +98,7 @@ func aPhotoTheServerWouldRefuseIsNotUploadedAsItIs() async throws {
     var saved = try Attempt(
         machine: #require(URL(string: "http://127.0.0.1:9")),
         id: "saved",
-        place: .ownFolder,
-        project: nil
+        place: .ownFolder
     )
     saved.prompt = savedDraft
     saved.photos = [savedPhoto]

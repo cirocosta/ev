@@ -108,7 +108,7 @@ pub struct SessionFacts {
     pub goal: Option<Arc<Goal>>,
     /// What the label routine last wrote and the server accepted.
     pub label: Option<Arc<Label>>,
-    /// Effective session organization labels, including the project fallback.
+    /// Session organization labels from the journal.
     pub session_labels: Arc<[ev_protocol::session_labels::Label]>,
     /// The revision paired with the observed organization labels.
     pub session_labels_revision: u64,
@@ -174,10 +174,10 @@ impl SessionFacts {
             session_labels: {
                 let labels = state.effective_labels();
                 match prev {
-                    Some(old) if old.session_labels.as_ref() == labels.as_ref() => {
+                    Some(old) if old.session_labels.as_ref() == labels => {
                         Arc::clone(&old.session_labels)
                     }
-                    _ => Arc::from(labels.as_ref()),
+                    _ => Arc::from(labels),
                 }
             },
             session_labels_revision: state.label_revision(),

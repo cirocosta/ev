@@ -17,12 +17,12 @@ private let original = Profile(id: newID(), name: "Notes", instructions: "Before
 private func config(_ profile: Profile) -> Data {
     Data("""
     {"id":"\(profile.id)","name":"\(profile.name)","instructions":"\(profile.instructions)",
-     "revision":"\(profile.revision)"}
+     "revision":"\(profile.revision)","labels":[]}
     """.utf8)
 }
 
 private func list(_ profile: Profile) -> Data {
-    Data(#"[{"config":"#.utf8) + config(profile) + Data("}]".utf8)
+    profileCatalog(Data(#"[{"config":"#.utf8) + config(profile) + Data("}]".utf8))
 }
 
 @Test func `an explicit create retry after an empty catalog keeps the same request`() async throws {
@@ -30,7 +30,7 @@ private func list(_ profile: Profile) -> Data {
     let request = ProfileWrite.create(NewAssistant(name: "Notes", project: nil, instructions: "Before"))
     let saved = Profile(id: request.id, name: "Notes", instructions: "Before", project: nil, revision: "v1")
     let script = ScriptedHTTP(on: owner, [
-        .failure(.unavailable("reply lost")), .success(Data("[]".utf8)),
+        .failure(.unavailable("reply lost")), .success(profileCatalog()),
         .success(config(saved)), .success(list(saved)),
     ])
     let daemon = Daemon(http: script)
@@ -41,13 +41,12 @@ private func list(_ profile: Profile) -> Data {
     #expect(await script.calls == [
         "POST /v1/assistants", "GET /v1/assistants", "POST /v1/assistants", "GET /v1/assistants",
     ])
-    let writes = try await script.bodies.filter { !$0.isEmpty }.map { try JSONDecoder().decode(
-        [String: String].self,
-        from: $0,
-    ) }
+    let writes = try await script.bodies.filter { !$0.isEmpty }.map {
+        try #require(try JSONSerialization.jsonObject(with: $0) as? NSDictionary)
+    }
     #expect(writes.count == 2)
     #expect(writes.first == writes.last)
-    #expect(writes.first?["id"] == request.id)
+    #expect(writes.first?["id"] as? String == request.id)
 }
 
 @Test func `check a lost edit against the current value before offering another write`() async throws {
@@ -70,7 +69,7 @@ private func list(_ profile: Profile) -> Data {
 
 @Test func `a missing profile or wrong account cannot rebase an edit`() async {
     let owner = SampleChapter().domain
-    let script = ScriptedHTTP(on: owner, [.success(Data("[]".utf8))])
+    let script = ScriptedHTTP(on: owner, [.success(profileCatalog())])
     let daemon = Daemon(http: script)
     let edit = ProfileWrite.rename(original, "New")
     await #expect(throws: DaemonError.self) { try await edit.check(via: daemon, on: SampleChapter().domain) }

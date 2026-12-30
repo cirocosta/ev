@@ -9,10 +9,10 @@ struct PendingStartRetirementTests {
     let server = URL(string: "http://127.0.0.1:9")!
 
     func start() throws -> PendingStart {
-        var attempt = Attempt.next(after: nil, place: .ownFolder, project: "p", chosen: nil, target: server)
+        var attempt = Attempt.next(after: nil, place: .ownFolder, chosen: nil, target: server)
         let photo = Composer.Photo(bytes: Data([1]), mime: "image/png")
         _ = attempt.confirms(
-            StartSettings(provider: "codex", model: "model", effort: "low"), projectID: nil,
+            StartSettings(provider: "codex", model: "model", effort: "low"),
             prompt: Draft(text: "hello", revision: 1),
             photos: [StartPhoto(photo: photo)], issues: []
         )

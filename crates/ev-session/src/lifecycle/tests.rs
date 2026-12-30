@@ -777,32 +777,20 @@ fn fork_writes_branch_and_receipt_with_constant_syncs() {
 }
 
 #[test]
-fn a_session_recorded_with_a_project_replays_forks_and_takes_labels() {
-    let mut fixture = Fixture::new();
-    let projects = [new_id(), new_id()];
-    let catalog = fixture
-        .manager
-        .state_directory()
-        .unwrap()
-        .join("project-catalog");
-    ev_store::fs::private_dir(&catalog).unwrap();
-    let names = json!({"projects": {
-        projects[0].clone(): {"id": projects[0], "name": "Alpha"},
-        projects[1].clone(): {"id": projects[1], "name": "Beta"},
-    }});
-    ev_store::fs::replace(&catalog.join("catalog.json"), names.to_string().as_bytes()).unwrap();
-    // creation with a project and the move are gone: record both as
-    // journals from before labels hold them.
+fn old_projects_do_not_set_labels_on_sessions_children_or_forks() {
+    use ev_protocol::session_labels::{Label, SetLabels};
+
+    let fixture = Fixture::new();
     let id = new_id();
     let description = json!({"id":id,"cwd":fixture.root,"settings":settings(),
-        "project_id":projects[0]});
+        "project_id":new_id()});
     let source = fixture.manager.create_raw(description, Vec::new()).unwrap();
     let first_boundary = transcript(&source);
     record(
         &source,
         "project.association",
         "project_association",
-        json!({"request_id":new_id(),"expected_revision":0,"project_id":projects[1]}),
+        json!({"request_id":new_id(),"expected_revision":0,"project_id":new_id()}),
     );
     record(
         &source,
@@ -811,61 +799,83 @@ fn a_session_recorded_with_a_project_replays_forks_and_takes_labels() {
         json!({"role":"assistant","text":"after the move"}),
     );
     let moved_boundary = lock(&source.inner).state.last_seq;
-    let recorded = source.events();
+    assert_eq!(fixture.manager.list().unwrap()[0]["labels"], json!([]));
+    assert_eq!(source.info()["labels"], json!([]));
+    let child = fixture.child(&source);
+    assert!(child.events()[0]["session"].get("labels").is_none());
+    let edit = SetLabels {
+        request_id: new_id(),
+        expected_incarnation: text(&source.info(), "incarnation").to_owned(),
+        expected_revision: 1,
+        labels: vec![Label::parse("project=release").unwrap()],
+    };
+    fixture.manager.set_labels(&id, edit.clone()).unwrap();
+    assert_eq!(source.info()["labels"], json!(edit.labels));
+    assert_eq!(child.info()["labels"], json!([]));
+    for boundary in [first_boundary, moved_boundary] {
+        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
+        assert_eq!(fork.info()["labels"], json!([]));
+        assert!(fork.events()[0]["session"].get("project_id").is_none());
+    }
+}
+
+#[test]
+fn retired_labels_replay_without_rewriting_or_reusing_the_request_id() {
+    use ev_protocol::session_labels::{Label, SetLabels};
+
+    let mut fixture = Fixture::new();
+    let id = new_id();
+    let incarnation = new_id();
+    let request_id = new_id();
+    let old = json!([{"id":new_id(),"name":"Inbox, review"}]);
+    let description = json!({"id":id,"cwd":fixture.root,"settings":settings(),
+        "incarnation":incarnation,"labels":old});
+    assert!(
+        fixture
+            .manager
+            .create_raw(description.clone(), Vec::new())
+            .is_err()
+    );
+    let header = json!({"seq":1,"time":now(),"type":"session","session":description});
+    let event = json!({"seq":2,"time":now(),"type":"labels.set","labels_set":{
+        "request_id":request_id,"expected_incarnation":incarnation,
+        "expected_revision":0,"labels":[{"id":format!("project:{}",new_id()),"name":"release"}]
+    }});
+    let bytes = format!("{header}\n{event}\n");
+    let path = fixture.manager.path(&id);
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(fixture.manager.list().unwrap()[0]["labels"], json!([]));
+    let source = fixture.manager.get(&id).unwrap();
+    assert_eq!(source.info()["labels"], json!([]));
+    assert_eq!(source.info()["label_revision"], 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    let mut change = SetLabels {
+        request_id,
+        expected_incarnation: incarnation,
+        expected_revision: 0,
+        labels: Vec::new(),
+    };
+    let reused = fixture.manager.set_labels(&id, change.clone()).unwrap_err();
+    assert_eq!(reused.code, ErrorCode::Conflict);
+    change.request_id = new_id();
+    change.expected_revision = 1;
+    change.labels = vec![Label::parse("team=core").unwrap()];
+    let receipt = fixture.manager.set_labels(&id, change.clone()).unwrap();
+    assert_eq!(receipt.revision, 2);
+    assert_eq!(source.info()["labels"], json!(change.labels));
+    assert!(fs::read_to_string(&path).unwrap().starts_with(&bytes));
     drop(source);
     let mut config = (*fixture.manager.config).clone();
     config.bugs = None;
     fixture.manager.shutdown().unwrap();
     fixture.manager = Manager::open(config).unwrap();
-
-    let label = |project: &str| json!([{"id":format!("project:{project}"),"name":project}]);
     assert_eq!(
-        fixture.manager.list().unwrap()[0]["labels"],
-        label(&projects[1])
+        fixture.manager.set_labels(&id, change.clone()).unwrap(),
+        receipt
     );
     let source = fixture.manager.get(&id).unwrap();
-    assert!(
-        source.events().starts_with(&recorded),
-        "a journal is never rewritten"
-    );
-    assert_eq!(source.info()["labels"], label(&projects[1]));
-    // a fork takes the project of the message it starts from.
-    for (boundary, project) in [(first_boundary, 0), (moved_boundary, 1)] {
-        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
-        assert_eq!(fork.info()["labels"], label(&projects[project]));
-    }
-    // a child's header is written under the name the catalog still has.
-    let child = fixture.child(&source);
-    assert_eq!(
-        child.events()[0]["session"]["labels"],
-        json!([{"id":format!("project:{}", projects[1]),"name":"Beta"}])
-    );
-    let edit = ev_protocol::session_labels::SetLabels {
-        request_id: new_id(),
-        expected_incarnation: text(&source.info(), "incarnation").to_owned(),
-        expected_revision: 1,
-        labels: Vec::new(),
-    };
-    fixture.manager.set_labels(&id, edit).unwrap();
-    assert_eq!(source.info()["labels"], json!([]));
-    let fork = fixture
-        .manager
-        .fork(&id, &new_id(), moved_boundary)
-        .unwrap();
-    assert_eq!(
-        fork.info()["labels"],
-        label(&projects[1]),
-        "a fork takes the labels of its message, from before the edit"
-    );
-    drop((source, child, fork));
-    let mut config = (*fixture.manager.config).clone();
-    config.bugs = None;
-    fixture.manager.shutdown().unwrap();
-    fixture.manager = Manager::open(config).unwrap();
-    assert_eq!(
-        fixture.manager.get(&id).unwrap().info()["labels"],
-        json!([])
-    );
+    assert_eq!(source.info()["labels"], json!(change.labels));
+    assert_eq!(source.events().len(), 3);
 }
 
 #[test]

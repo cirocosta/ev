@@ -44,12 +44,12 @@ struct PendingStartTests {
 
     func sent(photos: Int, issues: [EvClient.GitHubIssueInput] = []) -> Attempt {
         var attempt = Attempt.next(
-            after: nil, place: .repositories([repository]), project: "p",
-            labels: [SessionLabel(named: "release")], chosen: nil, target: server
+            after: nil, place: .repositories([repository]),
+            labels: [SessionLabel(key: "stage", value: "release")], chosen: nil, target: server
         )
         let photo = Composer.Photo(bytes: Data([1, 2, 3]), mime: "image/png")
         _ = attempt.confirms(
-            StartSettings(provider: "codex", model: "gpt-6.2-sol", effort: "low"), projectID: "pid",
+            StartSettings(provider: "codex", model: "gpt-6.2-sol", effort: "low"),
             prompt: Draft(text: "/plan look", revision: 4),
             photos: Array(repeating: StartPhoto(photo: photo), count: photos), issues: issues
         )
@@ -149,8 +149,8 @@ struct PendingStartTests {
         #expect(resumed.id == original.id && resumed.machine == server)
         #expect(resumed.firstInput == original.firstInput)
         #expect(resumed.issues == original.issues && resumed.issues.map(\.number) == [12, 13])
-        #expect(resumed.place == original.place && resumed.project == "p" && resumed.projectID == "pid")
-        #expect(resumed.labels == [SessionLabel(named: "release")])
+        #expect(resumed.place == original.place)
+        #expect(resumed.labels == [SessionLabel(key: "stage", value: "release")])
         #expect(resumed.settings == original.settings)
         #expect(resumed.prompt?.message == "look" && resumed.prompt?.mode == .plan)
         #expect(resumed.photos.map(\.staged) == [StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")])
@@ -162,20 +162,16 @@ struct PendingStartTests {
 
     @Test func aRestoredStartMatchesTheLabelsItShows() throws {
         var original = sent(photos: 1)
-        let selected = SessionLabel(
-            id: "project:" + String(repeating: "a", count: 32), name: "release"
-        )
-        let other = SessionLabel(
-            id: "project:" + String(repeating: "b", count: 32), name: "release"
-        )
-        original.labels = [selected] // resolved on the receiving machine before sending
+        let selected = SessionLabel(key: "stage", value: "release")
+        let other = SessionLabel(key: "stage", value: "preview")
+        original.labels = [selected]
         let stored = try #require(PendingStart(original))
         let restored = try #require(stored.attempt(pairing: pairing))
         #expect(restored.matches(
-            place: original.place, project: original.project, labels: [selected], live: false, chosen: server
+            place: original.place, labels: [selected], live: false, chosen: server
         ))
         #expect(!restored.matches(
-            place: original.place, project: original.project, labels: [other], live: false, chosen: server
+            place: original.place, labels: [other], live: false, chosen: server
         ))
         #expect(restored.labels == [selected])
     }
@@ -190,7 +186,7 @@ struct PendingStartTests {
             PendingStart.self, from: JSONSerialization.data(withJSONObject: record)
         )
         let resumed = try #require(older.attempt(pairing: pairing))
-        #expect(resumed.labels == nil && resumed.projectID == "pid")
+        #expect(resumed.labels == nil)
     }
 
     /// The same address paired again under another token is another

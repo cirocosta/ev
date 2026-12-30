@@ -56,17 +56,6 @@ fn list_header(state: &AuthoritativeState, object: &mut serde_json::Map<String, 
     }
 }
 
-/// Lists the labels, and marks a migrated one for the listing to name.
-fn list_labels(state: &AuthoritativeState, object: &mut serde_json::Map<String, Value>) {
-    object.insert("labels".into(), json!(state.view.effective_labels()));
-    object.insert("label_revision".into(), json!(state.view.label_revision()));
-    if state.view.explicit_labels().is_none()
-        && let Some(project) = state.view.effective_project_id()
-    {
-        object.insert("legacy_label_project".into(), json!(project));
-    }
-}
-
 pub(super) fn summarize(
     state: &AuthoritativeState,
     controller: &str,
@@ -75,7 +64,8 @@ pub(super) fn summarize(
 ) -> Value {
     let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"]});
     let object = result.as_object_mut().expect("session description");
-    list_labels(state, object);
+    object.insert("labels".into(), json!(state.view.effective_labels()));
+    object.insert("label_revision".into(), json!(state.view.label_revision()));
     list_header(state, object);
     let status = if state.closed {
         "closed"

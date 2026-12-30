@@ -24,11 +24,7 @@ struct SavedSend: OutboxEntry {
 
     var valid: Bool {
         let target = input.target
-        if case let .named(id) = target.assistant, !LinkedStatusRequest.validID(id) {
-            return false
-        }
-        guard [input.id, target.session, target.incarnation].allSatisfy(LinkedStatusRequest.validID),
-              !target.domain.account.isEmpty, !target.domain.server.isEmpty, !input.lineage.isEmpty,
+        guard target.valid, LinkedStatusRequest.validID(input.id), !input.lineage.isEmpty,
               input.text.utf8.count <= 1 << 20, input.attachments.count <= 8, input.draftText != nil,
               !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !input.attachments.isEmpty
         else { return false }

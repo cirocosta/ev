@@ -23,7 +23,7 @@ extension FirstInputTests {
         let firsts = store()
         let a = StartPhoto(photo: Composer.Photo(bytes: Data([1]), mime: "image/png"))
         let b = StartPhoto(photo: Composer.Photo(bytes: Data([2]), mime: "image/png"))
-        var attempt = Attempt(machine: ref.server, id: ref.id, place: .ownFolder, project: nil)
+        var attempt = Attempt(machine: ref.server, id: ref.id, place: .ownFolder)
         attempt.pairing = Endpoint(baseURL: ref.server, token: "", pairing: "")
         attempt.prompt = Draft(text: "A", revision: 1)
         attempt.photos = [a]

@@ -1,6 +1,8 @@
 use super::*;
 use crate::tests::{Script, done, input, wait};
-use ev_protocol::assistants::{CreateAssistant, RenameAssistant, SaveAssistantInstructions};
+use ev_protocol::assistants::{
+    AssistantLabels, CreateAssistant, RenameAssistant, SaveAssistantInstructions,
+};
 use ev_protocol::model::{Message, ToolCall};
 use std::slice;
 use std::sync::atomic::Ordering;
@@ -11,6 +13,7 @@ fn request(name: &str, project: Option<String>) -> CreateAssistant {
         name: name.into(),
         project,
         instructions: format!("{name}-instructions"),
+        labels: vec![],
     }
 }
 
@@ -18,6 +21,153 @@ fn named(manager: &Manager, id: &NamedAssistantId, limit: u64) -> Arc<Session> {
     manager
         .open_assistant_within(SERVER, id, "desk", Vec::new(), settings, limit)
         .unwrap()
+}
+
+fn label_edit(revision: String, value: &str) -> AssistantLabels {
+    AssistantLabels {
+        revision,
+        labels: serde_json::from_value(json!([{"key":"project","value":value}])).unwrap(),
+    }
+}
+
+#[test]
+fn ordinary_session_retries_do_not_open_assistant_chapters() {
+    let fixture = fixture();
+    let manager = &fixture.manager;
+    let chapter = get(manager, CHAPTER_BYTES);
+    let retry = ev_protocol::CreateSession {
+        id: chapter.id().clone(),
+        general: true,
+        ..Default::default()
+    };
+    assert!(manager.existing_create(&retry, "").is_err());
+    assert!(
+        manager
+            .create_general(&retry.id, vec![], settings().unwrap(), None)
+            .is_err()
+    );
+    assert_eq!(get(manager, CHAPTER_BYTES).id(), chapter.id());
+}
+
+#[test]
+fn damaged_primary_labels_do_not_hide_named_assistants() {
+    let fixture = fixture();
+    let manager = &fixture.manager;
+    let profile = manager.create_assistant(&request("A", None)).unwrap();
+    let path = fixture.root.join("config/assistants/primary.json");
+    fs::write(&path, b"{").unwrap();
+    let catalog = manager.assistant_catalog().unwrap();
+    assert_eq!(catalog.named[0].config, profile);
+    assert_eq!(json!(catalog.primary), Value::Null);
+    assert!(
+        manager
+            .set_primary_assistant_labels(label_edit("old".into(), "x"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    fs::remove_file(path).unwrap();
+    assert!(!json!(manager.assistant_catalog().unwrap().primary).is_null());
+}
+
+#[test]
+fn profile_labels_survive_rollover_and_restart_without_changing_workspace_or_control() {
+    let fixture = fixture();
+    let manager = &fixture.manager;
+    let project = fixture.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let create = request("A", Some(project.to_str().unwrap().into()));
+    let named_config = manager.create_assistant(&create).unwrap();
+    let first = named(manager, &create.id, CHAPTER_BYTES);
+    let primary = get(manager, CHAPTER_BYTES);
+    first.claim("other").unwrap();
+    primary.claim("other").unwrap();
+    let before = (first.events(), primary.events());
+    let catalog = manager.assistant_catalog().unwrap();
+    let saved = manager
+        .set_assistant_labels(&create.id, label_edit(named_config.revision, "backend"))
+        .unwrap();
+    let primary_saved = manager
+        .set_primary_assistant_labels(label_edit(catalog.primary.unwrap().revision, "personal"))
+        .unwrap();
+    assert_eq!(saved.project, named_config.project);
+    assert_eq!(saved.instructions, create.instructions);
+    assert_eq!(before, (first.events(), primary.events()));
+    assert_eq!(lock(&first.inner).controller, "other");
+    assert_eq!(lock(&primary.inner).controller, "other");
+
+    let next = named(manager, &create.id, 1);
+    let primary_next = get(manager, 1);
+    assert_eq!(next.info()["assistant"]["previous"], first.id());
+    assert_eq!(primary_next.info()["assistant"]["previous"], primary.id());
+    assert_eq!(next.cwd(), first.cwd());
+    manager.shutdown().unwrap();
+
+    let manager = open(&fixture.root);
+    let catalog = manager.assistant_catalog().unwrap();
+    assert_eq!(catalog.primary, Some(primary_saved));
+    assert_eq!(catalog.named[0].config, saved);
+    assert_eq!(catalog.named[0].current.as_ref().unwrap()["id"], next.id());
+    assert_eq!(manager.loaded_infos(), [] as [Value; 0]);
+    assert_eq!(manager.create_assistant(&create).unwrap(), saved);
+    let mut changed = create;
+    changed.labels = saved.labels;
+    assert!(manager.create_assistant(&changed).is_err());
+    manager.shutdown().unwrap();
+}
+
+fn one_wins<T: Send>(
+    first: impl FnOnce() -> Result<T> + Send,
+    second: impl FnOnce() -> Result<T>,
+) -> T {
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            barrier.wait();
+            first()
+        });
+        barrier.wait();
+        let other = second();
+        match (worker.join().unwrap(), other) {
+            (Ok(saved), Err(stale)) | (Err(stale), Ok(saved)) => {
+                assert_eq!(stale.reason, Some("assistant_revision_mismatch"));
+                saved
+            }
+            _ => panic!("exactly one write must win at a shared revision"),
+        }
+    })
+}
+
+#[test]
+fn profile_labels_share_revision_checks_with_other_edits() {
+    let fixture = fixture();
+    let manager = &fixture.manager;
+    let profile = manager.create_assistant(&request("A", None)).unwrap();
+    let revision = manager
+        .assistant_catalog()
+        .unwrap()
+        .primary
+        .unwrap()
+        .revision;
+    let primary = one_wins(
+        || manager.set_primary_assistant_labels(label_edit(revision.clone(), "a")),
+        || manager.set_primary_assistant_labels(label_edit(revision.clone(), "b")),
+    );
+    let named = one_wins(
+        || manager.set_assistant_labels(&profile.id, label_edit(profile.revision.clone(), "a")),
+        || {
+            manager.rename_assistant(
+                &profile.id,
+                &RenameAssistant {
+                    revision: profile.revision.clone(),
+                    name: "Renamed".into(),
+                },
+            )
+        },
+    );
+    let catalog = manager.assistant_catalog().unwrap();
+    assert_eq!(catalog.primary, Some(primary));
+    assert_eq!(catalog.named[0].config, named);
+    assert_eq!(manager.list_shared().unwrap(), [] as [Arc<Value>; 0]);
 }
 
 #[test]
@@ -363,6 +513,7 @@ fn an_unreadable_assistant_does_not_hide_the_others() {
         manager
             .assistant_catalog()
             .unwrap()
+            .named
             .into_iter()
             .map(|entry| entry.config.id)
             .collect::<Vec<_>>()
@@ -414,6 +565,7 @@ fn an_unreadable_assistant_does_not_hide_the_others() {
 /// The reasons already logged are those of the assistants that still fail.
 #[test]
 fn a_deleted_or_repaired_assistant_leaves_no_logged_reason() {
+    use std::collections::HashSet;
     use std::os::unix::fs::PermissionsExt as _;
     let fixture = fixture();
     let manager = &fixture.manager;
@@ -428,22 +580,30 @@ fn a_deleted_or_repaired_assistant_leaves_no_logged_reason() {
         mode(at, 0o755);
     }
     let logged = || {
-        let listed = manager.assistant_catalog().unwrap().len();
+        let listed = manager.assistant_catalog().unwrap().named.len();
         let reasons = lock(&manager.assistant_catalog);
-        let mut ids: Vec<_> = reasons.keys().cloned().collect();
-        ids.sort();
+        let ids: HashSet<_> = reasons.keys().cloned().collect();
         (listed, ids)
     };
-    let mut all: Vec<_> = requests.iter().map(|request| request.id.clone()).collect();
-    all.sort();
+    let all = HashSet::from(
+        requests
+            .clone()
+            .map(|request| AssistantId::Named(request.id)),
+    );
     assert_eq!(logged(), (0, all.clone()));
     assert_eq!(logged(), (0, all), "a poll keeps them, to log each once");
 
     fs::remove_dir_all(directory(0)).unwrap();
     mode(1, 0o700);
-    assert_eq!(logged(), (1, vec![requests[2].id.clone()]));
+    assert_eq!(
+        logged(),
+        (
+            1,
+            HashSet::from([AssistantId::Named(requests[2].id.clone())])
+        )
+    );
 
     // with no assistants at all, none fails.
     fs::remove_dir_all(&root).unwrap();
-    assert_eq!(logged(), (0, Vec::new()));
+    assert_eq!(logged(), (0, HashSet::new()));
 }

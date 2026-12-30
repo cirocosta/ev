@@ -2,7 +2,8 @@
 
 Use the default assistant for short requests. Create a named assistant
 to give recurring work its own instructions, folder and conversation.
-Use Desk or the terminal for ordinary project sessions.
+Open ordinary sessions from Desk or the terminal alongside your
+assistants. Use a shared label to keep related conversations together.
 
 [Build and run](../apps/macos/README.md) |
 [Server](../README.md) |
@@ -15,7 +16,7 @@ Use Desk or the terminal for ordinary project sessions.
 2. The app selects **Default**. If there is no chapter yet, click
    **Start Conversation**. Opening the window alone starts no
    conversation and takes no control. Use **Show Sidebar** to switch
-   assistants.
+   conversations.
 3. Type a message and press Return. Try this with a configured model.
 
 ```text
@@ -35,16 +36,18 @@ assistant in the window has no effect on the command.
 | Keys | Action |
 | --- | --- |
 | Cmd-N | Create a named assistant |
+| Shift-Cmd-N | Create a regular session |
+| Cmd-K | Find and switch conversations, even with the sidebar closed |
 | Cmd-U | Choose images |
 | Cmd-V | Paste text or a screenshot into the draft |
-| Cmd-B | Show or hide the assistant list on the left |
+| Cmd-B | Show or hide the conversation list on the left |
 | Cmd-R | Show or hide Tasks on the right |
-| Shift-Cmd-R | Refresh the assistant list |
+| Shift-Cmd-R | Refresh the conversation list |
 | Cmd-Period | Stop the current turn, or interrupt speech during a call |
 | Return or Cmd-Return | Send a message or submit an answer |
 | Shift-Return or Option-Return | Insert a line break |
 
-Ctrl-Cmd-S and Cmd-Option-T also toggle the assistant list and Tasks.
+Ctrl-Cmd-S and Cmd-Option-T also toggle the conversation list and Tasks.
 In a narrow window, Tasks opens in a popover.
 
 Sending during a turn queues the message. The composer sends plain
@@ -53,9 +56,45 @@ terminal or Desk to switch Plan mode.
 
 The composer grows as you type. After ten lines, scroll inside it.
 
+### Organize sessions and assistants
+
+Press Cmd-B. The sidebar shows top-level sessions and assistants on
+this Mac. An assistant has one entry across all its chapters. Use
+**Archived** to read closed sessions and **Back to Active** to return.
+
+1. Click the plus next to **Group by Project**. Enter `ev`.
+2. Drag an assistant and a session into **ev**. Both now have
+   `project=ev`. The working folders, other labels and open conversation
+   stay the same. Use **Undo** to reverse the last move.
+3. Right-click a row and choose **Edit Labels**. Add `area` with
+   the value `macOS`. Change **Group by** to `area` to see a different
+   arrangement of the same conversations. **Other Key** accepts a
+   key of your choice.
+
+Drop on **No project** to remove only `project`. Drop on the **New
+project** target above the list to name a group as you move. Empty
+groups last for the window. Once a conversation has the label, the
+server keeps it. The row menu also offers **Move to project**.
+Use the plus on a group heading to create a session or assistant
+with its label already set.
+
+Search by name, folder, or exact `key=value`. For example,
+`project=ev scroll` finds matches for `scroll` in **ev**. Use
+`area=` to find any value of `area` and `team="Mac UI"` for a value
+with spaces. Quote a title fragment such as `"x=y"` to search for
+the text literally. Use `\"` for a quote inside a value. Label keys
+and values are case-sensitive.
+
+In **Quick Switch**, use the arrow keys and Return. Press Escape to
+stay where you are. From a session, the back arrow in the toolbar
+returns to the last assistant. Switching keeps drafts separate and
+remembers where you were reading in recent conversations. If you
+leave a blocking question half answered, your answer stays in this
+window while the same question is still open.
+
 ### Choose the model and effort
 
-1. Click the assistant's name or wave icon in the toolbar.
+1. Click the conversation title or wave icon in the toolbar.
 2. Open **Model**. The current provider's models appear first. Open
    another provider's submenu to switch providers.
 3. Choose a model. If it can't use the current effort, choose an
@@ -341,5 +380,5 @@ question actions when you connect to their chapter. Neither check
 resends anything.
 
 If **Server changed** appears, check which server owns the socket.
-**Reconnect** loads its assistants. A saved request stays with its
+**Reconnect** loads its conversations. A saved request stays with its
 original server, account and chapter.

@@ -1,4 +1,5 @@
-//! Stable named-assistant identity and manual catalog requests.
+//! Assistant identities and manual catalog requests.
+use crate::session_labels::Label;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
@@ -60,12 +61,29 @@ impl AssistantId {
 
 pub const MAX_ASSISTANT_INSTRUCTIONS: usize = 64 << 10;
 
+/// A profile's current labels, or their replacement at the observed revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantLabels {
+    pub revision: String,
+    pub labels: Vec<Label>,
+}
+
+/// The primary profile exists even before the first chapter is opened.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssistantCatalog<Entry> {
+    /// Null when the server cannot read the primary label file.
+    pub primary: Option<AssistantLabels>,
+    pub named: Vec<Entry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantConfig {
     pub id: NamedAssistantId,
     pub name: String,
     pub project: Option<String>,
     pub instructions: String,
+    pub labels: Vec<Label>,
     pub revision: String,
 }
 
@@ -77,6 +95,9 @@ pub struct CreateAssistant {
     pub project: Option<String>,
     #[serde(default)]
     pub instructions: String,
+    // keep the same create receipt for profiles created before labels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<Label>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

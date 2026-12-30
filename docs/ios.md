@@ -96,6 +96,14 @@ has an unconfirmed input. **View newer messages** opens the successor.
 **Show earlier messages** returns to the old chapter and its pending
 input. Changing chapters must never move the pending send.
 
+### Label a session
+
+Open a regular session's details and tap **Labels**. Search the
+server's labels or enter a pair such as `project=ev`. Choosing
+`project=website` replaces the previous value of `project` and keeps
+other keys. The [Mac app](macos.md#organize-sessions-and-assistants)
+groups the same sessions by `project` by default.
+
 ### Reproduce a lost reply
 
 Use a fresh fixture for each run. This example needs no ev server,

@@ -523,15 +523,15 @@ fn directory_label_edit(run: &mut Run) {
     directory_labels(run, true);
 }
 
-/// One changed summary in a labeled catalogue: either activity only or an actual rename.
+/// One changed summary in a labeled catalogue, with or without a new label value.
 fn directory_labels(run: &mut Run, edit: bool) {
     use ev_protocol::session_labels::Label;
 
     let mut listing = directory_listing(30_000);
     for (i, summary) in listing.iter_mut().enumerate() {
-        let labels = [i % 32, i % 32 + 32].map(|id| Label {
-            id: format!("{id:032x}"),
-            name: format!("Label {id}"),
+        let labels = ["area", "team"].map(|key| Label {
+            key: key.into(),
+            value: format!("Label {}", i % 32),
         });
         let extra = summary.extra.get_or_insert_with(Arc::default);
         Arc::make_mut(extra).organization_labels = Some(Arc::from(labels));
@@ -550,9 +550,8 @@ fn directory_labels(run: &mut Run, edit: bool) {
             .expect("labels")
             .to_vec();
         if edit {
-            // Each edit becomes the displayed name, even when the ID repeats.
-            // The earlier name starts with Label, and these decrease lexically.
-            labels[0].name = format!("A {:04}", 300 - round);
+            // Every touched session adds a distinct value for the same key.
+            labels[0].value = format!("Updated {round}");
         }
         extra.organization_labels = Some(Arc::from(labels));
         let changes = [SummaryChange::Upsert(updated)];
@@ -567,7 +566,10 @@ fn directory_labels(run: &mut Run, edit: bool) {
         }
         published = next;
     }
-    assert_eq!(published.label_choices.len(), 64);
+    assert_eq!(
+        published.label_choices.len(),
+        if edit { 64 + 300 } else { 64 }
+    );
     black_box(published);
 }
 

@@ -1,6 +1,12 @@
 import EvKit
 import SwiftUI
 
+extension SessionInfo {
+    var canEditLabels: Bool {
+        assistant == nil && !archived && status != "closed" && !incarnation.isEmpty
+    }
+}
+
 /// Changes a session's labels: the ones in use on its machine, or a new
 /// one. Save replaces the set that was shown when the sheet opened, so a
 /// change made elsewhere meanwhile is not overwritten: the sheet takes it
@@ -29,7 +35,7 @@ struct LabelSheet: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save", action: save)
-                            .disabled(saving || !form.canSave)
+                            .disabled(saving || !form.canSave || model.info?.canEditLabels != true)
                             .accessibilityIdentifier("save-labels")
                     }
                 }
@@ -39,7 +45,7 @@ struct LabelSheet: View {
     }
 
     private func save() {
-        guard !saving, form.canSave else { return }
+        guard !saving, form.canSave, model.info?.canEditLabels == true else { return }
         saving = true
         error = nil
         Task {
@@ -63,14 +69,14 @@ struct StartLabels: View {
         Button { picking = true } label: { Chip(title, symbol: "tag") }
             .buttonStyle(.plain)
             .accessibilityLabel("Labels")
-            .accessibilityValue(labels.isEmpty ? "None" : labels.map(\.name).joined(separator: ", "))
+            .accessibilityValue(labels.isEmpty ? "None" : labels.map(\.description).joined(separator: ", "))
             .accessibilityIdentifier("labels-chip")
             .sheet(isPresented: $picking) { StartLabelSheet(known: known, labels: $labels) }
     }
 
     private var title: String {
         guard let first = labels.first else { return "Labels" }
-        return labels.count == 1 ? first.name : "\(first.name) + \(labels.count - 1)"
+        return labels.count == 1 ? first.description : "\(first.description) + \(labels.count - 1)"
     }
 }
 
@@ -82,25 +88,27 @@ private struct StartLabelSheet: View {
 
     var body: some View {
         NavigationStack {
-            LabelPicker(known: known, chosen: labels) { label in
-                if labels.contains(where: { $0.id == label.id }) {
-                    labels.removeAll { $0.id == label.id }
-                } else {
-                    labels = (labels + [label]).byName
+            LabelPicker(known: known, chosen: labels) { labels.toggleLabel($0) }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
                 }
-            }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
         }
         .presentationDetents([.medium, .large])
     }
 }
 
-/// The labels to pick from, with the chosen ones marked. The field finds
-/// one, and makes the one it does not find.
+extension SessionLabel {
+    /// Split at the first equals sign, including when a value starts with a combining mark.
+    init?(entry: String) {
+        let scalars = entry.unicodeScalars
+        guard let separator = scalars.firstIndex(of: "=") else { return nil }
+        self.init(key: String(scalars[..<separator]), value: String(scalars[scalars.index(after: separator)...]))
+    }
+}
+
+/// Search existing labels or enter an exact key=value pair.
 struct LabelPicker: View {
     let known: [SessionLabel]
     let chosen: [SessionLabel]
@@ -111,8 +119,8 @@ struct LabelPicker: View {
     @State private var made: [SessionLabel] = []
 
     var body: some View {
-        let labels = (known + chosen + made).byName
-        let shown = name.isEmpty ? labels : labels.filter { $0.name.localizedCaseInsensitiveContains(name) }
+        let labels = Set(known + chosen + made).sorted()
+        let shown = query.isEmpty ? labels : labels.filter { $0.description.localizedCaseInsensitiveContains(query) }
         let isFull = chosen.count >= SessionLabel.sessionLimit
         Form {
             if let error {
@@ -128,29 +136,37 @@ struct LabelPicker: View {
             Section {
                 // a field, not the bar's search, which takes the place of
                 // Save while it is in use.
-                TextField("Find or create a label", text: $query)
+                TextField("Find or add key=value", text: $query)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
-                    .onSubmit { choose(from: labels) }
-                    .accessibilityIdentifier("label-name")
+                    .onSubmit { choose() }
+                    .accessibilityIdentifier("label-pair")
             }
             .listRowBackground(Theme.raised)
             Section {
-                // names are told apart by case, as the ids made from them are.
-                if !name.isEmpty, !labels.contains(where: { $0.name == name }) {
-                    create.disabled(isFull)
+                if let label = SessionLabel(entry: query), !labels.contains(label) {
+                    if let problem = SessionLabel.problem(key: label.key, value: label.value) {
+                        Text(problem).font(.footnote).foregroundStyle(Theme.failed)
+                    } else {
+                        Button { choose() } label: {
+                            Label("Set \(label.description)", systemImage: "plus")
+                        }
+                        .accessibilityIdentifier("create-label")
+                        .disabled(!canSelect(label))
+                    }
                 }
-                ForEach(shown) { label in
-                    let isChosen = chosen.contains { $0.id == label.id }
-                    row(label, isChosen: isChosen).disabled(isFull && !isChosen)
+                ForEach(shown, id: \.self) { label in
+                    row(label, isChosen: chosen.contains(label)).disabled(!canSelect(label))
                 }
-                if labels.isEmpty, name.isEmpty {
-                    Text("No labels yet. Type a name to make one.").foregroundStyle(Theme.inkDim)
+                if shown.isEmpty, SessionLabel(entry: query) == nil {
+                    Text("Enter a key and value, like project=ev.").foregroundStyle(Theme.inkDim)
                 }
             } footer: {
                 if isFull {
                     Text("A session may have at most \(SessionLabel.sessionLimit) labels.")
+                } else {
+                    Text("Choosing a new value replaces the current one for that key.")
                 }
             }
             .listRowBackground(Theme.raised)
@@ -166,25 +182,14 @@ struct LabelPicker: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var name: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    @ViewBuilder private var create: some View {
-        if let problem = SessionLabel.problem(with: name) {
-            Text(problem).font(.footnote).foregroundStyle(Theme.failed)
-        } else {
-            Button { make() } label: {
-                Label("Create “\(name)”", systemImage: "plus")
-            }
-            .accessibilityIdentifier("create-label")
-        }
+    private func canSelect(_ label: SessionLabel) -> Bool {
+        chosen.count < SessionLabel.sessionLimit || chosen.contains { $0.key == label.key }
     }
 
     private func row(_ label: SessionLabel, isChosen: Bool) -> some View {
         Button { toggle(label) } label: {
             HStack {
-                Text(label.name).foregroundStyle(Theme.ink)
+                Text(label.description).foregroundStyle(Theme.ink)
                 Spacer(minLength: Space.close)
                 if isChosen {
                     Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
@@ -192,27 +197,19 @@ struct LabelPicker: View {
             }
         }
         .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .accessibilityIdentifier("label-\(label.name)")
+        .accessibilityIdentifier("label-\(label.description)")
     }
 
-    private func make() {
-        let label = SessionLabel(named: name)
-        made.append(label)
-        toggle(label)
-        query = ""
-    }
-
-    /// Return on a name: the label that has it, or a new one.
-    private func choose(from labels: [SessionLabel]) {
-        guard !name.isEmpty, chosen.count < SessionLabel.sessionLimit else { return }
-        if let label = labels.first(where: { $0.name == name }) {
-            if !chosen.contains(where: { $0.id == label.id }) {
-                toggle(label)
+    private func choose() {
+        guard let label = SessionLabel(entry: query), SessionLabel.problem(key: label.key, value: label.value) == nil,
+              canSelect(label) else { return }
+        if !chosen.contains(label) {
+            if !known.contains(label), !made.contains(label) {
+                made.append(label)
             }
-            query = ""
-        } else if SessionLabel.problem(with: name) == nil {
-            make()
+            toggle(label)
         }
+        query = ""
     }
 }
 
@@ -239,7 +236,7 @@ extension SessionModel {
             guard let now = try? await client.session(id), form.moved(to: now) else { return (form, why) }
             await refreshInfo()
             return (form, ErrorText(
-                summary: "The labels changed elsewhere. Your changes are still here: check them and save again.",
+                summary: "The labels changed elsewhere. Review the latest values before saving.",
                 detail: why.detail
             ))
         }

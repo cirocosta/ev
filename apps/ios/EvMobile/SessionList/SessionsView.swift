@@ -237,7 +237,7 @@ struct SessionsView: View {
     private var title: String {
         switch scope {
         case .all: "All Sessions"
-        case let .label(label): label.name
+        case let .label(label): label.description
         case .unlabeled: "Unlabeled"
         case let .machine(url):
             model.machines.firstIndex { $0.id == url }.map(model.label) ?? "Machine"

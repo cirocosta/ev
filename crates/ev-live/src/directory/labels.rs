@@ -1,6 +1,6 @@
 //! Visit each distinct set of session labels once when building the menu.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ev_protocol::session_labels::Label;
@@ -52,21 +52,8 @@ impl Choices {
 
     pub(super) fn snapshot(&mut self) -> Arc<[Label]> {
         Arc::clone(self.snap.get_or_insert_with(|| {
-            let mut choices = BTreeMap::new();
-            for label in self.counts.keys().flat_map(|set| set.iter()) {
-                choices
-                    .entry(label.id.as_str())
-                    .and_modify(|kept: &mut &Label| {
-                        // A server without the project lists its ID.
-                        if (label.unnamed_project().is_some(), &label.name)
-                            < (kept.unnamed_project().is_some(), &kept.name)
-                        {
-                            *kept = label;
-                        }
-                    })
-                    .or_insert(label);
-            }
-            choices.into_values().cloned().collect()
+            let choices: BTreeSet<_> = self.counts.keys().flat_map(|set| set.iter()).collect();
+            choices.into_iter().cloned().collect()
         }))
     }
 }

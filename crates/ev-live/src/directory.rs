@@ -561,9 +561,7 @@ pub struct DirectorySnap {
     /// The assistant of each machine that has started one, by machine
     /// name. Shared between snapshots while unchanged.
     pub assistants: Arc<[Arc<Summary>]>,
-    /// Organization labels from all sessions, sorted by ID. If sessions
-    /// disagree on a name for an ID, a real name wins over a project's ID,
-    /// then the lexicographically first.
+    /// Distinct organization labels from all sessions, sorted by key and value.
     pub label_choices: Arc<[ev_protocol::session_labels::Label]>,
     /// Counts the snapshots built, so a reader can tell two apart.
     pub generation: u64,

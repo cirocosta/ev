@@ -36,8 +36,8 @@ pub struct State {
     pub project_association: Option<crate::ProjectAssociation>,
     pub project_revision: u64,
     pub project_requests: HashMap<String, crate::ProjectAssociation>,
-    label_requests: HashMap<String, Arc<crate::session_labels::SetLabels>>,
-    label_edit: Option<Arc<crate::session_labels::SetLabels>>,
+    label_requests: HashMap<String, Arc<crate::RecordedLabelEdit>>,
+    label_edit: Option<Arc<crate::RecordedLabelEdit>>,
     pub subagent_budget: crate::SubagentBudget,
     /// The start of the first input; `meta.title`, when set, wins.
     pub title: String,
@@ -176,27 +176,18 @@ impl State {
             .or(self.session.project_id.as_deref())
     }
 
-    /// An explicit empty set also supersedes the legacy project.
     pub fn explicit_labels(&self) -> Option<&[crate::session_labels::Label]> {
         self.label_edit
             .as_ref()
-            .map(|edit| edit.labels.as_slice())
+            .map(|record| record.edit.labels.as_slice())
             .or(self.session.labels.as_deref())
     }
 
-    pub fn effective_labels(&self) -> Cow<'_, [crate::session_labels::Label]> {
-        if let Some(labels) = self.explicit_labels() {
-            return Cow::Borrowed(labels);
-        }
-        if let Some(project) = self.effective_project_id() {
-            return Cow::Owned(vec![crate::session_labels::Label {
-                id: format!("project:{project}"),
-                name: project.to_owned(),
-            }]);
-        }
-        Cow::Borrowed(&[])
+    pub fn effective_labels(&self) -> &[crate::session_labels::Label] {
+        self.explicit_labels().unwrap_or_default()
     }
 
+    // earlier journals counted recorded project moves before the first label edit.
     pub fn label_revision(&self) -> u64 {
         self.label_edit.as_ref().map_or_else(
             || {
@@ -206,16 +197,16 @@ impl State {
                     self.project_revision
                 }
             },
-            |edit| edit.expected_revision + 1,
+            |record| record.edit.expected_revision + 1,
         )
     }
 
-    pub fn label_request(&self, id: &str) -> Option<&crate::session_labels::SetLabels> {
+    pub fn label_request(&self, id: &str) -> Option<&crate::RecordedLabelEdit> {
         self.label_requests.get(id).map(AsRef::as_ref)
     }
 
     pub(super) fn check_labels_event(&self, e: &Event) -> Result<(), String> {
-        let edit = e.labels_set.as_deref().ok_or("missing label set")?;
+        let edit = &e.labels_set.as_deref().ok_or("missing label set")?.edit;
         if self.session.companion.is_some()
             || !valid_id(&edit.request_id)
             || self.session.incarnation.as_deref().unwrap_or_default() != edit.expected_incarnation
@@ -416,10 +407,10 @@ impl State {
 
     fn apply_labels(&mut self, e: &Event) -> Result<(), String> {
         self.check_labels_event(e)?;
-        let edit = Arc::new(e.labels_set.as_deref().expect("validated labels").clone());
+        let record = Arc::new(e.labels_set.as_deref().expect("validated labels").clone());
         self.label_requests
-            .insert(edit.request_id.clone(), edit.clone());
-        self.label_edit = Some(edit);
+            .insert(record.edit.request_id.clone(), record.clone());
+        self.label_edit = Some(record);
         Ok(())
     }
 

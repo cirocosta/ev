@@ -43,7 +43,12 @@ fn result<T>(mut reply: AssistantReply<T>) -> Result<T, ev_live::RequestError> {
 #[test]
 fn named_assistants_read_an_empty_catalog_without_opening_a_chapter() {
     let (server, hub) = rig();
-    server.set_route("GET", "/v1/assistants", 200, json!([]));
+    server.set_route(
+        "GET",
+        "/v1/assistants",
+        200,
+        json!({"primary":{"revision":"r1","labels":[{"key":"team","value":"Ops"}]},"named":[]}),
+    );
     let listed = result(hub.assistant_catalog("local", Wakes::new(|| {}))).unwrap();
     assert!(listed.is_empty());
     assert_eq!(server.seen_where("GET", "/v1/assistants").len(), 1);
@@ -52,12 +57,43 @@ fn named_assistants_read_an_empty_catalog_without_opening_a_chapter() {
 }
 
 #[test]
+fn named_assistants_keep_profile_labels_without_opening_a_chapter() {
+    let (server, hub) = rig();
+    let id = ev_client::new_assistant_id();
+    server.set_route(
+        "GET",
+        "/v1/assistants",
+        200,
+        json!({
+            "primary": {"revision":"r1","labels":[]},
+            "named": [{
+                "config": {
+                    "id": id, "name":"Ops", "project":null, "instructions":"", "revision":"r2",
+                    "labels":[{"key":"team","value":"Core"}]
+                },
+                "current": null
+            }]
+        }),
+    );
+    let listed = result(hub.assistant_catalog("local", Wakes::new(|| {}))).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].current.is_none());
+    assert_eq!(listed[0].config.id, id);
+    assert_eq!(listed[0].config.labels[0].to_string(), "team=Core");
+    assert!(
+        server
+            .seen_where("PUT", &format!("/v1/assistants/{id}/open"))
+            .is_empty()
+    );
+    hub.shutdown();
+}
+
+#[test]
 fn named_assistants_send_stable_ids_and_revision_guards() {
     let (server, hub) = rig();
     let id = ev_client::new_assistant_id();
     let wake = Wakes::new(|| {});
-    let config =
-        json!({"id":id,"name":"Ops","project":null,"instructions":"first","revision":"r1"});
+    let config = json!({"id":id,"name":"Ops","project":null,"instructions":"first","labels":[],"revision":"r1"});
     server.set_route("POST", "/v1/assistants", 200, config.clone());
     let created = result(hub.create_assistant(
         "local",
@@ -66,6 +102,7 @@ fn named_assistants_send_stable_ids_and_revision_guards() {
             name: "Ops".into(),
             project: None,
             instructions: "first".into(),
+            labels: Vec::new(),
         },
         wake.clone(),
     ))

@@ -737,6 +737,37 @@ fn scrolling_a_held_sidebar_refreshes_what_is_below_without_a_publication() {
 }
 
 #[test]
+fn the_label_menu_matches_the_exact_key_and_value() {
+    let labeled = |id, pair| {
+        let mut row = summary("alpha", id, SessionStatus::Idle, SEPTEMBER);
+        let label = ev_protocol::session_labels::Label::parse(pair).unwrap();
+        row.extra = Some(Arc::new(ev_live::Extra {
+            organization_labels: Some(Arc::from([label])),
+            ..ev_live::Extra::default()
+        }));
+        row
+    };
+    let (mut rig, _) = rig(vec![listing(
+        "alpha",
+        vec![
+            labeled("a", "team=core"),
+            labeled("b", "team=Core"),
+            labeled("c", "area=core"),
+        ],
+    )]);
+    rig.click_label("Filter sessions");
+    rig.click_control("team=core");
+    rig.settle("only the chosen pair remains", |desk| {
+        desk.sidebar().len() == 1
+    });
+    assert_eq!(ids(&mut rig), ["a"]);
+    assert!(rig.center_of("team=core").is_some());
+    rig.click_label("Filter sessions");
+    rig.click_control("Any label");
+    rig.settle("all sessions are visible", |desk| desk.sidebar().len() == 3);
+}
+
+#[test]
 fn the_search_box_filters_in_the_hub_and_finds_a_parent_by_its_childs_title() {
     let (mut rig, _later) = rig(vec![listing(
         "alpha",

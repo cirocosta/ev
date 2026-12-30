@@ -63,8 +63,10 @@ without this field.
 | `GET /v1/session-page` | client | Page through summaries with an opaque cursor. |
 | `POST /v1/sessions` | client | Create a session. Reusing an ID can return the existing session. |
 | `PUT /v1/assistant` | client | Open the default assistant. Send `{}`. Can create or roll a chapter. |
-| `GET /v1/assistants` | client | List named assistants without opening any. |
-| `POST /v1/assistants` | client | Create a named profile. Opening a chapter is a separate action. |
+| `PUT /v1/assistant/labels` | client | Replace the default assistant's labels at the observed `revision`. |
+| `GET /v1/assistants` | client | Read `primary` label metadata and `named` entries without opening a chapter. |
+| `POST /v1/assistants` | client | Create a named profile with optional `labels`. Opening a chapter is a separate action. |
+| `PUT /v1/assistants/{id}/labels` | client | Replace the named assistant's labels at the observed `revision`. |
 | `PUT /v1/assistants/{id}/open` | client | Open the named assistant. Can create or roll a chapter. |
 | `PUT /v1/assistants/{id}/name` | client | Save `name` at the observed `revision`. |
 | `PUT /v1/assistants/{id}/instructions` | client | Save `instructions` at the observed `revision`. |
@@ -101,6 +103,52 @@ retries. A successful final reply can carry its turn result into the
 copy. The session summary marks a copied result with `ended.inherited`.
 Skip the Finished notification and audit for this result. A turn
 that ends in the new session replaces this summary.
+
+### Conversation labels
+
+Servers with `session-labels-v2` accept a `labels` array on session
+and named assistant creation. A key occurs once per conversation.
+The server sorts the array by key. Send `[]` to clear all labels.
+
+```json
+{"labels":[{"key":"area","value":"macOS"},{"key":"project","value":"ev"}]}
+```
+
+Use at most 32 labels. A key starts with an ASCII letter or digit.
+The remaining characters can also include `.`, `_`, `-` and `/`. The
+limit is 128 bytes. A value takes 1 to 256 UTF-8 bytes, without
+commas, controls, or leading or trailing whitespace. Comparisons
+use the exact bytes, including case.
+
+Filter `GET /v1/session-page` with a URL-encoded pair such as
+`?label=project%3Dev`. Use `?label=unlabeled` for an empty label set.
+Keep the same filter when using the next cursor.
+
+For an open regular session, take `incarnation` and `label_revision`
+from its summary. Send both with a fresh request ID and the full
+set to `PUT /v1/sessions/{id}/labels`.
+
+```json
+{
+  "request_id": "92409166ca484345a1f3266fa4ca159c",
+  "expected_incarnation": "63c7fecf6546465ab1ff4a3db3e3cefb",
+  "expected_revision": 3,
+  "labels": [{"key":"project","value":"ev"}]
+}
+```
+
+Only retry the same body with that ID. The receipt contains
+`request_id`, `labels`, `revision` and `current_revision`. If the two
+revisions differ, another edit followed yours. Read the list again.
+
+Assistant labels belong to the profile across chapters. Use
+`GET /v1/assistants` to read `primary` (the default assistant's
+`revision` and `labels`) or a `config` from the `named` array. Each
+named entry also has a nullable `current` chapter. If `primary` is
+null, its label metadata is unavailable. Send `revision` and the
+complete `labels` to the corresponding assistant labels route. The
+response contains the updated default metadata or named config.
+After a conflict, read the profile again before making another edit.
 
 ## Nonblocking session questions
 

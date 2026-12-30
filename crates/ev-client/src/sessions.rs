@@ -14,6 +14,8 @@ pub struct SessionPageRequest<'a> {
     /// Comma-separated session statuses.
     pub status: Option<&'a str>,
     pub top_level: Option<bool>,
+    /// an exact `key=value` pair, or `unlabeled` for an empty set.
+    pub label: Option<&'a str>,
     pub cursor: Option<&'a str>,
 }
 
@@ -56,6 +58,9 @@ impl SessionPageRequest<'_> {
         }
         if let Some(top_level) = self.top_level {
             add(format_args!("top_level={top_level}"));
+        }
+        if let Some(label) = self.label {
+            add(format_args!("label={}", escape(label)));
         }
         if let Some(cursor) = self.cursor {
             add(format_args!("cursor={}", escape(cursor)));
@@ -118,6 +123,7 @@ impl Client {
                 limit: Some(page_limit),
                 status: (!status.is_empty()).then_some(status),
                 top_level: top_level.then_some(true),
+                label: None,
                 cursor: cursor.as_deref(),
             };
             let page = match self.session_page(&request) {
@@ -205,6 +211,16 @@ mod tests {
     }
 
     #[test]
+    fn session_labels_and_revision_are_available_without_folding_a_journal() {
+        let mut row: serde_json::Value = serde_json::from_str(ROW).unwrap();
+        row["labels"] = serde_json::json!([{"key":"project","value":"ev"}]);
+        row["label_revision"] = serde_json::json!(4);
+        let listed: SessionInfo = serde_json::from_value(row).unwrap();
+        assert_eq!(listed.label_revision, 4);
+        assert_eq!(listed.labels.unwrap()[0].to_string(), "project=ev");
+    }
+
+    #[test]
     fn blocking_page_encodes_filters_and_checks_responses() {
         let body = format!(r#"{{"sessions":[{ROW}],"next_cursor":"next"}}"#);
         let oversized = format!(r#"{{"sessions":[{ROW},{ROW}]}}"#);
@@ -217,6 +233,7 @@ mod tests {
             limit: Some(1),
             status: Some("idle,running"),
             top_level: Some(true),
+            label: Some("team/release=ev + é&ok"),
             cursor: Some("a+b/="),
         };
         let page = client.session_page(&request).unwrap();
@@ -246,7 +263,7 @@ mod tests {
         let requests = server.join().unwrap();
         assert_eq!(
             requests[0].0,
-            "GET /v1/session-page?limit=1&status=idle%2Crunning&top_level=true&cursor=a%2Bb%2F%3D HTTP/1.1\r\n"
+            "GET /v1/session-page?limit=1&status=idle%2Crunning&top_level=true&label=team%2Frelease%3Dev%20%2B%20%C3%A9%26ok&cursor=a%2Bb%2F%3D HTTP/1.1\r\n"
         );
         assert_eq!(
             requests[2].0,

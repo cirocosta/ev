@@ -30,8 +30,8 @@ pub(super) type SessionCatalog = Catalog<Source>;
 type Registry = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
 // version of the durable row and visibility projection, not the cache format.
-// Old rows can name sessions whose ownership the authority now refuses.
-const PROJECTION_VERSION: u32 = 12;
+// cached rows must use the same key/value labels as freshly folded journals.
+const PROJECTION_VERSION: u32 = 13;
 
 pub(super) struct Source {
     directory: PathBuf,

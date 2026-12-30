@@ -13,7 +13,6 @@
 //! section header, the title) starts 8 points to the left of its text,
 //! which is the old viewer's negative margin.
 
-use ev_protocol::session_labels::Label;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -123,22 +122,34 @@ impl Edit {
             .filter(|_| self.node.is_some() && self.node == focused)
     }
 
-    fn save(&mut self) -> FieldSave {
+    fn save(&mut self) -> Option<FieldSave> {
+        let labels = if self.field == Field::Labels {
+            let Some((draft, route)) = &self.label_base else {
+                self.error = Some("Labels are unavailable.".into());
+                return None;
+            };
+            let request = match draft.request(self.state.text()) {
+                Ok(request) => request,
+                Err(error) => {
+                    self.error = Some(error.into());
+                    return None;
+                }
+            };
+            self.label_sent = true;
+            Some((request, route.clone()))
+        } else {
+            None
+        };
         self.saving = true;
         self.error = None;
-        FieldSave {
+        Some(FieldSave {
             field: self.field,
             text: self.state.text().trim().to_owned(),
             generation: self.generation,
             expect_title: self.title_base.clone(),
             goal_base: self.goal_base.clone(),
-            labels: self.label_base.as_ref().and_then(|(draft, route)| {
-                draft
-                    .request(self.state.text())
-                    .ok()
-                    .map(|request| (request, route.clone()))
-            }),
-        }
+            labels,
+        })
     }
 
     /// A save, a changed draft or an active composition may not be lost on quit.
@@ -275,47 +286,6 @@ impl ShownTitle {
     }
 }
 
-/// What can name a migrated label. A journal knows one by its project's id
-/// alone, so the name comes from the listing.
-#[derive(Default)]
-struct Known {
-    /// The labels the session's own server lists for it.
-    listed: Option<Arc<[Label]>>,
-    /// The labels of every listed session.
-    choices: Arc<[Label]>,
-    /// Counts the changes to the above.
-    rev: u64,
-}
-
-impl Known {
-    fn name<'a>(&'a self, label: &'a Label) -> &'a str {
-        if label.unnamed_project().is_none() {
-            return &label.name;
-        }
-        self.listed
-            .iter()
-            .flat_map(|labels| labels.iter())
-            .chain(self.choices.iter())
-            .find(|other| other.id == label.id && other.unnamed_project().is_none())
-            .map_or(&label.name, |other| &other.name)
-    }
-
-    fn line(&self, labels: &[Label]) -> String {
-        let names: Vec<_> = labels.iter().map(|label| self.name(label)).collect();
-        names.join(", ")
-    }
-
-    fn named(&self, labels: &[Label]) -> Vec<Label> {
-        labels
-            .iter()
-            .map(|label| Label {
-                id: label.id.clone(),
-                name: self.name(label).to_owned(),
-            })
-            .collect()
-    }
-}
-
 /// The state of the tab for one session, kept in memory only.
 #[derive(Default)]
 pub struct Details {
@@ -331,7 +301,7 @@ pub struct Details {
     /// The directory listing's `cwd` of the session, and the listing it
     /// was read from: the snapshot of the session does not carry it.
     listed: (u64, Arc<str>),
-    known: Known,
+    listed_labels_read_only: bool,
 }
 
 impl Details {
@@ -471,21 +441,16 @@ impl Details {
             return;
         }
         self.sections.retitle(dir);
-        let cwd = dir
-            .session(key)
-            .map(|s| Arc::clone(&s.cwd))
-            .unwrap_or_default();
+        let session = dir.session(key);
+        let cwd = session.map(|s| Arc::clone(&s.cwd)).unwrap_or_default();
         self.listed = (dir.generation, cwd);
-        let labels = dir
-            .session(key)
-            .and_then(|s| s.extra.as_ref())
-            .and_then(|extra| extra.organization_labels.clone());
-        let same = self.known.listed == labels && self.known.choices == dir.label_choices;
-        if !same {
-            self.known.listed = labels;
-            self.known.choices = Arc::clone(&dir.label_choices);
-            self.known.rev += 1;
-        }
+        self.listed_labels_read_only = session.is_some_and(|s| {
+            s.is_assistant()
+                || s.status == ev_live::SessionStatus::Closed
+                || s.extra
+                    .as_ref()
+                    .is_some_and(|extra| extra.archive.is_some())
+        });
     }
 }
 
@@ -508,8 +473,6 @@ struct Key {
     reason: usize,
     /// The clock in the unit the state line changes by.
     tick: i64,
-    /// [`Known::rev`].
-    names: u64,
 }
 
 /// The formatted text of the tab.
@@ -559,11 +522,10 @@ fn connection_reason(snap: &SessionSnap) -> Option<&Arc<str>> {
 }
 
 /// What `snap` is built from, at `now`.
-fn key_of(snap: &SessionSnap, listed: &Arc<str>, names: u64, now: Time) -> Key {
+fn key_of(snap: &SessionSnap, listed: &Arc<str>, now: Time) -> Key {
     let listed = address(listed);
     let running = snap.facts.can_stop;
     Key {
-        names,
         facts: address(&snap.facts),
         listed,
         model: address(&snap.model),
@@ -681,15 +643,8 @@ impl Texts {
     /// text only the parts whose own source changed: a session that
     /// streams replaces its facts every turn, but its directory and its
     /// start do not change with them.
-    fn update(
-        &mut self,
-        snap: &SessionSnap,
-        id: &str,
-        listed: &Arc<str>,
-        known: &Known,
-        now: Time,
-    ) {
-        let key = key_of(snap, listed, known.rev, now);
+    fn update(&mut self, snap: &SessionSnap, id: &str, listed: &Arc<str>, now: Time) {
+        let key = key_of(snap, listed, now);
         if self.key == Some(key) {
             return;
         }
@@ -734,15 +689,15 @@ impl Texts {
         {
             self.settings = settings_line(&facts.provider, &snap.model, &snap.effort);
         }
-        // a new name matters only to a label that has none.
-        if changed(|o, n| o.session_labels != n.session_labels)
-            || (was.names != key.names
-                && facts
-                    .session_labels
-                    .iter()
-                    .any(|label| label.unnamed_project().is_some()))
-        {
-            self.session_labels = known.line(&facts.session_labels);
+        if changed(|o, n| o.session_labels != n.session_labels) {
+            use std::fmt::Write as _;
+            self.session_labels.clear();
+            for label in &*facts.session_labels {
+                if !self.session_labels.is_empty() {
+                    self.session_labels.push_str(", ");
+                }
+                write!(self.session_labels, "{label}").expect("writing to a string");
+            }
         }
         if first || changed(|o, n| o.created != n.created) {
             self.started = match facts.created {
@@ -911,9 +866,7 @@ pub(crate) fn show(
 ) -> Out {
     let look = Look::new(styles);
     let listed = Arc::clone(&details.listed.1);
-    details
-        .texts
-        .update(snap, &cx.key.id, &listed, &details.known, cx.now);
+    details.texts.update(snap, &cx.key.id, &listed, cx.now);
     let first = marks.len();
     let before = details.shape();
     let mut out = Out::default();
@@ -1025,8 +978,16 @@ fn overview(
 
 fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, out: &mut Out) {
     ui.scope(Id::new("labels"), |ui| {
+        let read_only =
+            details.listed_labels_read_only || snap.closed || snap.facts.assistant.is_some();
         if !details.edit.is(Field::Labels) {
             let text = &details.texts.session_labels;
+            if read_only {
+                if !text.is_empty() {
+                    ui.label(Id::new("text"), text, &look.small, true);
+                }
+                return;
+            }
             let caption = if text.is_empty() {
                 "Add labels"
             } else {
@@ -1044,29 +1005,31 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                 )
                 .clicked()
                 && let Some(route) = snap.image_origin().filter(|route| route.is_current())
-                && let Some(draft) = crate::start::LabelEditDraft::new(
-                    uuid::Uuid::new_v4().to_string(),
-                    snap,
-                    details.known.named(&snap.facts.session_labels),
-                    Arc::clone(&details.known.choices),
-                )
+                && let Some(draft) =
+                    crate::start::LabelEditDraft::new(ev_client::new_input_id(), snap)
                 && let Some(edit) = details.edit.switch(Field::Labels, text, out)
             {
                 edit.label_base = Some((draft, route.clone()));
             }
         }
         if details.edit.is(Field::Labels) {
-            let blocked = details
+            let blocked = if read_only {
+                Some("Labels are read-only.")
+            } else if details
                 .edit
                 .open
                 .as_ref()
                 .is_some_and(|edit| edit.label_sent)
-                .then_some("Close and reopen to edit labels again.");
+            {
+                Some("Close and reopen to edit labels again.")
+            } else {
+                None
+            };
             edit_box(
                 ui,
                 look,
                 &mut details.edit,
-                "Labels separated by commas",
+                super::empty::LABELS_PLACEHOLDER,
                 blocked,
                 out,
             );
@@ -1209,7 +1172,7 @@ fn title_conflict(
             edit.title_base = Some(seen);
             edit.focus =
                 !ui.focus_requests_allowed() || edit.node.is_none_or(|node| !ui.focus_node(node));
-            out.save = Some(edit.save());
+            out.save = edit.save();
             return false;
         }
         if !offer {
@@ -1347,24 +1310,10 @@ pub(super) fn edit_box(
     });
     match done {
         Some(true) => {
-            if edit.field == Field::Labels {
-                match edit
-                    .label_base
-                    .as_ref()
-                    .map(|(draft, _)| draft.request(edit.state.text()))
-                {
-                    Some(Ok(_)) => edit.label_sent = true,
-                    Some(Err(error)) => {
-                        edit.error = Some(error.into());
-                        return;
-                    }
-                    None => {
-                        edit.error = Some("Labels are unavailable.".into());
-                        return;
-                    }
-                }
+            out.save = edit.save();
+            if out.save.is_none() {
+                ui.request_frame();
             }
-            out.save = Some(edit.save());
         }
         Some(false) => {
             out.rename_return = edit.rename_return(ui.focused());
@@ -1630,17 +1579,15 @@ mod tests {
         let listed: Arc<str> = "".into();
         let mut texts = Texts::default();
         let now = at("2026-10-18T10:30:00Z");
-        texts.update(&snap, &snap.id, &listed, &Known::default(), now);
+        texts.update(&snap, &snap.id, &listed, now);
         assert_eq!(texts.session_labels, "");
-        Arc::make_mut(&mut snap.facts).session_labels = vec![ev_protocol::session_labels::Label {
-            id: "one".into(),
-            name: "Work".into(),
-        }]
-        .into();
-        texts.update(&snap, &snap.id, &listed, &Known::default(), now);
-        assert_eq!(texts.session_labels, "Work");
+        Arc::make_mut(&mut snap.facts).session_labels = ["area=Core", "team=Work"]
+            .map(|pair| ev_protocol::session_labels::Label::parse(pair).unwrap())
+            .into();
+        texts.update(&snap, &snap.id, &listed, now);
+        assert_eq!(texts.session_labels, "area=Core, team=Work");
         Arc::make_mut(&mut snap.facts).session_labels = Arc::default();
-        texts.update(&snap, &snap.id, &listed, &Known::default(), now);
+        texts.update(&snap, &snap.id, &listed, now);
         assert_eq!(texts.session_labels, "");
     }
 
@@ -1657,13 +1604,7 @@ mod tests {
         });
         let listed: Arc<str> = "/tmp/work".into();
         let mut texts = Texts::default();
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:00Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         assert_eq!(texts.word, "Idle");
         assert_eq!(texts.detail, "no turns yet");
         assert_eq!(texts.usage, "2 turns \u{b7} 36.9k in \u{b7} 1.8k out");
@@ -1672,13 +1613,7 @@ mod tests {
         // the same facts a minute later keep the same text: nothing is
         // formatted again while the clock stays in its unit
         let built = texts.detail.as_ptr();
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:31:00Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:31:00Z"));
         assert_eq!(texts.detail.as_ptr(), built);
     }
 
@@ -1688,22 +1623,10 @@ mod tests {
         snap.totals.turns = 1;
         let listed: Arc<str> = "/tmp/work".into();
         let mut texts = Texts::default();
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:00Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         assert_eq!(texts.usage, "1 turn");
         snap.totals.input_tokens = 500;
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:00Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         assert_eq!(texts.usage, "1 turn \u{b7} 500 in \u{b7} 0 out");
     }
 
@@ -1718,13 +1641,7 @@ mod tests {
         snap.question = Some(Arc::new(ev_protocol::Question::default()));
         let listed: Arc<str> = "/tmp/work".into();
         let mut texts = Texts::default();
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:00Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         assert_eq!(texts.word, "Waiting for your answer");
         assert_eq!(
             tone_slots(texts.tone.expect("question tone")),
@@ -1734,7 +1651,7 @@ mod tests {
         let built = (texts.detail.as_ptr(), texts.key);
         for seconds in 1..=5 {
             let now = at("2026-10-18T10:30:00Z") + chrono::Duration::seconds(seconds);
-            texts.update(&snap, &snap.id, &listed, &Known::default(), now);
+            texts.update(&snap, &snap.id, &listed, now);
             assert_eq!(
                 (texts.detail.as_ptr(), texts.key),
                 built,
@@ -1743,21 +1660,9 @@ mod tests {
         }
         snap.question = None;
         // while the turn runs, the line counts seconds and is built again
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:00Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         let running = texts.key;
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:01Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:01Z"));
         assert_ne!(texts.key, running, "a running turn ticks");
     }
 
@@ -1770,13 +1675,7 @@ mod tests {
         });
         let listed: Arc<str> = "/work/listing".into();
         let mut texts = Texts::default();
-        texts.update(
-            &snap,
-            &snap.id,
-            &listed,
-            &Known::default(),
-            at("2026-10-18T10:30:00Z"),
-        );
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
         assert_eq!(texts.cwd, "/work/facts", "the listing is the fallback");
     }
 

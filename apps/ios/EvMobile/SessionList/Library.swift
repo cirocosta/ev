@@ -55,7 +55,7 @@ struct Library: View {
                     }
                     ForEach(model.labelCounts) { count in
                         label(.label(count.label), LabelRow(
-                            name: count.label.name, machine: count.machine, sessions: count.sessions
+                            name: count.label.description, sessions: count.sessions
                         ))
                     }
                 }
@@ -209,8 +209,6 @@ func needsYou(_ count: Int) -> String {
 struct LabelRow: View {
     let name: String
     var symbol = "tag"
-    /// Set when another label has this name too.
-    var machine: String?
     /// How many sessions it has.
     let sessions: Int
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -218,14 +216,9 @@ struct LabelRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.block) {
             Label {
-                VStack(alignment: .leading, spacing: Space.hair) {
-                    Text(name)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        .truncationMode(.middle)
-                    if let machine {
-                        Text(machine).font(.footnote).foregroundStyle(Theme.inkDim)
-                    }
-                }
+                Text(name)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.middle)
             } icon: {
                 Image(systemName: symbol)
             }
@@ -237,7 +230,7 @@ struct LabelRow: View {
                 .layoutPriority(1)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([name, machine].compactMap(\.self).joined(separator: ", "))
+        .accessibilityLabel(name)
         .accessibilityValue(sessions == 1 ? "1 session" : "\(sessions) sessions")
     }
 }

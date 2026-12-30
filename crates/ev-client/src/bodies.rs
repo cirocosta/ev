@@ -172,9 +172,12 @@ pub struct SessionInfo {
     pub watchers: u64,
     #[serde(default)]
     pub fork: Option<ev_protocol::Fork>,
-    /// Effective organization labels, absent on older servers.
+    /// current organization labels.
     #[serde(default)]
     pub labels: Option<Vec<ev_protocol::session_labels::Label>>,
+    /// use this revision and the recorded incarnation for a full replacement.
+    #[serde(default)]
+    pub label_revision: u64,
     /// A chat with a server-allocated working directory.
     #[serde(default)]
     pub general: bool,

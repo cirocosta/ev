@@ -148,24 +148,30 @@ fn a_restart_keeps_the_queue_and_goes_on_preparing() {
         ["session", "input"],
         "a stopped server records no failure"
     );
+    fixture
+        .manager
+        .set_labels(
+            &id,
+            ev_protocol::session_labels::SetLabels {
+                request_id: new_id(),
+                expected_incarnation: text(&session.info(), "incarnation").to_owned(),
+                expected_revision: 0,
+                labels: vec![ev_protocol::session_labels::Label::parse("project=app").unwrap()],
+            },
+        )
+        .unwrap();
     drop(session);
     fixture.manager.shutdown().unwrap();
-    // as a server from before labels recorded it, with a work project.
     let path = fixture.manager.path(&id);
     let journal = fs::read_to_string(&path).unwrap();
-    let project = format!("{{\"project_id\":\"{}\",", new_id());
-    let journal = journal.replacen("\"session\":{", &format!("\"session\":{project}"), 1);
-    fs::write(&path, &journal).unwrap();
     reopen(&mut fixture, &script);
     // nobody opens it: a server goes on when it starts.
     fixture.manager.resume_preparations().unwrap();
     let session = fixture.manager.loaded(&id).unwrap();
     settle(&session, ended);
-    assert!(
-        session.info()["labels"][0]["id"]
-            .as_str()
-            .unwrap()
-            .starts_with("project:")
+    assert_eq!(
+        session.info()["labels"],
+        json!([{"key":"project","value":"app"}])
     );
     assert!(fs::read_to_string(&path).unwrap().starts_with(&journal));
     assert!(!kinds(&session).contains(&"discard".to_owned()));

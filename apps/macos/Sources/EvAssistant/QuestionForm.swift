@@ -4,29 +4,31 @@ import SwiftUI
 
 struct QuestionForm: View {
     let view: Conversation
-    let question: Question
+    @Bindable var response: AnswerDraft
     let page: Page
     let book: Notebook
     @FocusState.Binding var focus: ConversationField?
-    @State private var replies: [Int: Reply] = [:]
     @State private var sending = false
     @State private var issue: String?
     @State private var refused = false
     @State private var confirmControl = false
+
+    private var question: Question {
+        response.question
+    }
 
     private var needsControl: Bool {
         refused || !view.controller.isEmpty && view.controller != book.daemon.client
     }
 
     private var current: Bool {
-        book.page === page && book.writable && page.view?.question?.id == question.id
-            && page.view?.turn == view.turn && page.view?.lineage == view.lineage
+        book.page === page && book.writable && page.draft.answer === response && response.matches(view)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             QuestionFields(
-                questions: question.questions, replies: $replies, separateText: false,
+                questions: question.questions, replies: $response.replies, separateText: false,
                 focus: $focus, answer: answer,
             )
             .frame(maxHeight: 158)
@@ -49,7 +51,7 @@ struct QuestionForm: View {
                     Button("Answer", action: answer)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(focus == .message ? nil : KeyboardShortcut(.return, modifiers: .command))
-                        .disabled(!QuestionFields.ready(question.questions, replies: replies))
+                        .disabled(!QuestionFields.ready(question.questions, replies: response.replies))
                 }
             }
         }
@@ -78,8 +80,8 @@ struct QuestionForm: View {
     }
 
     private func answer() {
-        guard QuestionFields.ready(question.questions, replies: replies) else { return }
-        submit(question.questions.indices.compactMap { replies[$0] })
+        guard QuestionFields.ready(question.questions, replies: response.replies) else { return }
+        submit(question.questions.indices.compactMap { response.replies[$0] })
     }
 
     private func submit(_ answers: [Reply]?) {

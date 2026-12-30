@@ -33,7 +33,7 @@ package enum ProfileWrite: Sendable {
     /// a new ID or an unguarded edit.
     package func check(via daemon: Daemon, on owner: DaemonInfo.Owner) async throws -> Review {
         try await daemon.verify(owner)
-        let latest = try await daemon.profiles().first { $0.config.id == id }?.config
+        let latest = try await daemon.profiles().named.first { $0.config.id == id }?.config
         try await daemon.verify(owner)
         guard let latest else {
             if case .create = self {

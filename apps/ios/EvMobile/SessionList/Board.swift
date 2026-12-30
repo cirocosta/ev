@@ -5,7 +5,6 @@ import SwiftUI
 /// with none, or the ones on one machine.
 enum Scope: Hashable {
     case all
-    /// By the label's id; the name it had is the list's title.
     case label(SessionLabel)
     case unlabeled
     case machine(URL)

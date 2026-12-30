@@ -23,8 +23,35 @@ struct ActivityOutline {
     private var groups: [Group] = []
     private var folded = Set<String>()
 
-    func position(_ index: Int) -> Int {
-        index + (groups.last { $0.index < index }?.shift ?? 0)
+    /// Save identifiers only. Retaining the lines would retain their text.
+    struct Disclosure {
+        fileprivate let runs: [(Int, ChatRow.Key)]
+        fileprivate let folded: Set<String>
+        var empty: Bool {
+            runs.isEmpty
+        }
+    }
+
+    var disclosure: Disclosure {
+        Disclosure(runs: groups.map { ($0.index, $0.key) }, folded: folded)
+    }
+
+    mutating func restore(_ state: Disclosure, rows: [ChatRow]) {
+        groups.removeAll()
+        folded = state.folded
+        for (index, id) in state.runs {
+            guard rows.indices.contains(index), rows[index].id == id, let run = rows[index].run else { continue }
+            groups.append(group(id, index: index, run: run))
+        }
+    }
+
+    func position(_ index: Int, line: String? = nil) -> Int {
+        if let line, let group = groups.first(where: { $0.index == index }),
+           let child = group.lines.firstIndex(where: { $0.id == line })
+        {
+            return group.header + 1 + child
+        }
+        return index + (groups.last { $0.index < index }?.shift ?? 0)
     }
 
     func locate(_ position: Int) -> Location {

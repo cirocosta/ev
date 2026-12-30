@@ -47,10 +47,18 @@ struct SessionSheet: View {
                     }
                     LinkedSessionsSection(model: model, observe: linkedObserve, verify: linkedVerify)
                     if let sessions, sessions.keepsLabels(model.client.endpoint.baseURL), let info = model.info {
-                        labels(info)
-                            .sheet(isPresented: $labelling) {
-                                LabelSheet(model: model, known: sessions.labels(on: model.client.endpoint.baseURL))
+                        if info.canEditLabels {
+                            labels(info)
+                                .sheet(isPresented: $labelling) {
+                                    LabelSheet(model: model, known: sessions.labels(on: model.client.endpoint.baseURL))
+                                }
+                        } else if !info.labels.isEmpty {
+                            part("Labels") {
+                                Text(info.labels.map(\.description).joined(separator: ", "))
+                                    .font(.callout)
+                                    .textSelection(.enabled)
                             }
+                        }
                     }
                     let facts = Self.facts(of: model, in: sessions)
                     if !facts.isEmpty {
@@ -91,7 +99,7 @@ struct SessionSheet: View {
 
     /// The labels, a tap away from changing them.
     private func labels(_ info: SessionInfo) -> some View {
-        let names = info.labels.map(\.name).joined(separator: ", ")
+        let names = info.labels.map(\.description).joined(separator: ", ")
         return Button { labelling = true } label: {
             HStack(spacing: Space.close) {
                 part("Labels") {

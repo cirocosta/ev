@@ -95,13 +95,7 @@ struct Attempt: Equatable {
     var machine: URL
     var id: String
     var place: Workplace
-    /// The project as the person chose it, by name: the same on any machine.
-    var project: String?
-    /// The labels the person chose, before resolving their IDs on the
-    /// machine. Distinct labels can have the same name.
-    var chosenLabelIDs: Set<String> = []
-    /// The labels sent to the machine, nil for none. Once sent, retries
-    /// keep this exact payload rather than resolving the labels again.
+    /// The exact pairs sent on the first try, nil for none.
     var labels: [SessionLabel]?
     /// A voice start sends no words.
     var live = false
@@ -110,9 +104,7 @@ struct Attempt: Equatable {
     /// every try of this attempt sends these, not what the menu shows by
     /// then.
     var settings: StartSettings?
-    /// The rest of the first request: the project as that machine names
-    /// it and the words, nil for a voice start.
-    var projectID: String?
+    /// The first words, nil for a voice start.
     var prompt: Draft?
     /// The photos the words were sent with, frozen with them (#1568).
     var photos: [StartPhoto] = []
@@ -152,64 +144,27 @@ struct Attempt: Equatable {
     /// `target` is the machine a new attempt would go to, which for "any
     /// machine" changes as machines get busy.
     static func next(
-        after last: Attempt?, place: Workplace, project: String?, labels: [SessionLabel] = [],
-        live: Bool = false, chosen: URL?, target: URL, resolveLabels: (Attempt) -> [SessionLabel]? = { _ in nil }
+        after last: Attempt?, place: Workplace, labels: [SessionLabel] = [],
+        live: Bool = false, chosen: URL?, target: URL
     ) -> Attempt {
-        if let last, last.match(
-            place: place, project: project, labels: labels, live: live, chosen: chosen, resolveLabels: resolveLabels
-        ) != .different {
+        if let last, last.matches(place: place, labels: labels, live: live, chosen: chosen) {
             return last
         }
         return Attempt(
-            machine: target, id: EvID.make(), place: place, project: project,
-            chosenLabelIDs: Set(labels.map(\.id)), labels: labels.isEmpty ? nil : labels, live: live
+            machine: target, id: EvID.make(), place: place, labels: labels.isEmpty ? nil : labels.sorted(), live: live
         )
     }
 
-    enum Match: Equatable {
-        case same, different, unresolved
-    }
-
-    /// Whether a start asks for the same place, project, label identity
-    /// and kind, without picking another machine. A changed same-name
-    /// selection may resolve to the same IDs on the original owner.
-    func match(
-        place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?,
-        resolveLabels: (Attempt) -> [SessionLabel]? = { _ in nil }
-    ) -> Match {
-        guard self.place == place, self.project == project, self.live == live, chosen == nil || chosen == machine
-        else { return .different }
-        let selected = Set(labels.map(\.id))
-        if chosenLabelIDs == selected {
-            return .same
-        }
-        let sent = self.labels ?? []
-        let sentIDs = Set(sent.map(\.id))
-        if sentIDs == selected {
-            return .same
-        }
-        guard Set(sent.map(\.name)) == Set(labels.map(\.name)) else { return .different }
-        // Losing the owner is not evidence that the changed representative
-        // identifies another label, or that the first create did not land.
-        guard let resolved = resolveLabels(self) else {
-            return pairing == nil && !uncertain ? .different : .unresolved
-        }
-        return sentIDs == Set(resolved.map(\.id)) ? .same : .different
-    }
-
-    func matches(
-        place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?,
-        resolveLabels: (Attempt) -> [SessionLabel]? = { _ in nil }
-    ) -> Bool {
-        match(
-            place: place, project: project, labels: labels, live: live, chosen: chosen, resolveLabels: resolveLabels
-        ) == .same
+    /// Label identity is independent of which machine supplied the suggestions.
+    func matches(place: Workplace, labels: [SessionLabel] = [], live: Bool, chosen: URL?) -> Bool {
+        self.place == place && self.live == live && (chosen == nil || chosen == machine)
+            && (self.labels ?? []) == labels.sorted()
     }
 
     static func next(
-        after last: Attempt?, repositories: [EvClient.Repository], project: String?, chosen: URL?, target: URL
+        after last: Attempt?, repositories: [EvClient.Repository], chosen: URL?, target: URL
     ) -> Attempt {
-        next(after: last, place: .repositories(repositories), project: project, chosen: chosen, target: target)
+        next(after: last, place: .repositories(repositories), chosen: chosen, target: target)
     }
 
     /// Whether the attempt may go now, when the menu says `now`. A new
@@ -220,11 +175,11 @@ struct Attempt: Equatable {
     /// once, and the next try goes. A new one also keeps the rest of its
     /// request: retries never take what the page shows by then.
     mutating func confirms(
-        _ now: StartSettings, projectID: String?, prompt: Draft?, photos: [StartPhoto] = [],
+        _ now: StartSettings, prompt: Draft?, photos: [StartPhoto] = [],
         issues: [EvClient.GitHubIssueInput] = []
     ) -> Bool {
         guard let settings else {
-            (settings, self.projectID, self.prompt) = (now, projectID, prompt)
+            (settings, self.prompt) = (now, prompt)
             (self.photos, self.issues) = (photos, issues)
             return true
         }
@@ -245,7 +200,7 @@ struct Attempt: Equatable {
     }
 
     mutating func confirms(_ now: StartSettings) -> Bool {
-        confirms(now, projectID: projectID, prompt: prompt, photos: photos, issues: issues)
+        confirms(now, prompt: prompt, photos: photos, issues: issues)
     }
 
     /// The first request as the person can check it, for the warning that
@@ -489,12 +444,12 @@ extension Attempt {
         guard let settings else { throw URLError(.badServerResponse) }
         if case .ownFolder = place, issues.isEmpty {
             return try await client.createSession(
-                id: id, place: .ownFolder, project: projectID, labels: labels,
+                id: id, place: .ownFolder, labels: labels,
                 provider: settings.provider, model: settings.model, effort: settings.effort
             )
         }
         let steps = client.createSession(
-            id: id, from: place.chosen, issues: issues, project: projectID, labels: labels,
+            id: id, from: place.chosen, issues: issues, labels: labels,
             provider: settings.provider, model: settings.model, effort: settings.effort
         )
         for try await step in steps {

@@ -244,7 +244,7 @@ pub struct Event {
     #[serde(default)]
     pub project_association: Option<Box<ProjectAssociation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub labels_set: Option<Box<crate::session_labels::SetLabels>>,
+    pub labels_set: Option<Box<RecordedLabelEdit>>,
     #[serde(default)]
     pub delegation: Option<Box<DelegationChange>>,
     #[serde(default)]
@@ -518,6 +518,66 @@ pub struct InstructionSource {
     pub text: String,
 }
 
+/// a journal can still contain retired id/name labels. preserve its revision
+/// and reserve the request id without treating the old edit as a clear.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct RecordedLabelEdit {
+    pub(crate) edit: crate::session_labels::SetLabels,
+    #[serde(skip)]
+    retired: bool,
+}
+
+impl RecordedLabelEdit {
+    pub fn answers(&self, request: &crate::session_labels::SetLabels) -> bool {
+        !self.retired && self.edit == *request
+    }
+}
+
+impl<'de> Deserialize<'de> for RecordedLabelEdit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut raw = serde_json::Value::deserialize(d)?;
+        let retired = retired_labels(&raw["labels"]);
+        if retired {
+            raw["labels"] = serde_json::Value::Array(Vec::new());
+        }
+        let edit =
+            crate::session_labels::SetLabels::deserialize(raw).map_err(serde::de::Error::custom)?;
+        Ok(Self { edit, retired })
+    }
+}
+
+fn recorded_labels<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<crate::session_labels::Label>>, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    if retired_labels(&raw) {
+        return Ok(Some(Vec::new()));
+    }
+    Option::deserialize(raw).map_err(serde::de::Error::custom)
+}
+
+fn retired_labels(raw: &serde_json::Value) -> bool {
+    raw.as_array().is_some_and(|labels| {
+        !labels.is_empty()
+            && labels.len() <= 32
+            && labels.iter().all(|label| {
+                label.as_object().is_some_and(|fields| fields.len() == 2)
+                    && label["id"].as_str().is_some_and(|id| {
+                        crate::is_lower_hex(id.strip_prefix("project:").unwrap_or(id), 32)
+                    })
+                    && label["name"].as_str().is_some_and(|name| {
+                        name.len() <= 256
+                            && !name.trim().is_empty()
+                            && !name.chars().any(char::is_control)
+                    })
+            })
+            && labels
+                .windows(2)
+                .all(|pair| pair[0]["id"].as_str() < pair[1]["id"].as_str())
+    })
+}
+
 /// a move between work projects, as journals from before labels record it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProjectAssociation {
@@ -541,7 +601,11 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     /// Creation-time labels, including a deliberately empty set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "recorded_labels",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub labels: Option<Vec<crate::session_labels::Label>>,
     /// The server allocated this session's directory.
     #[serde(default)]

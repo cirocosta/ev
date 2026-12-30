@@ -5,8 +5,8 @@ import Observation
 import os
 import Testing
 
-private let app = SessionLabel(named: "App")
-private let lib = SessionLabel(named: "Lib")
+private let app = SessionLabel(key: "area", value: "App")
+private let lib = SessionLabel(key: "team", value: "Lib")
 
 private func row(
     _ id: String, _ labels: [SessionLabel], title: String = "t", status: String = "idle", _ more: String = ""
@@ -77,7 +77,7 @@ func labelsAreCountedOnceForEachChangeOfTheSessions() async throws {
         ],
         info: info
     )
-    let counts = { model.labelCounts.map { "\($0.label.name) \($0.sessions)" } }
+    let counts = { model.labelCounts.map { "\($0.label.description) \($0.sessions)" } }
     // A refresh where a answers as ever and b with `sessions`, or fails.
     func poll(a answers: Bool = true, b sessions: [SessionInfo]) async -> Bool {
         await publishes(model) {
@@ -88,14 +88,14 @@ func labelsAreCountedOnceForEachChangeOfTheSessions() async throws {
     }
     let first = try [row("5", [app, lib]), row("6", [lib])]
     #expect(await poll(b: first))
-    #expect(counts() == ["App 2", "Lib 2"] && model.unlabeledCount == 1)
+    #expect(counts() == ["area=App 2", "team=Lib 2"] && model.unlabeledCount == 1)
     #expect(model.count(in: .label(app)) == 2 && model.count(in: .unlabeled) == 1)
     let arranged = model.arranges
 
     // the same again, then a machine that fails: nothing is counted.
     #expect(await !poll(b: first))
     #expect(await !poll(a: false, b: first))
-    #expect(model.arranges == arranged && counts() == ["App 2", "Lib 2"])
+    #expect(model.arranges == arranged && counts() == ["area=App 2", "team=Lib 2"])
 
     // a new title is a change of the sessions and of no count.
     #expect(try await !poll(b: [row("5", [app, lib], title: "renamed"), row("6", [lib])]))
@@ -104,34 +104,29 @@ func labelsAreCountedOnceForEachChangeOfTheSessions() async throws {
     // as many sessions as before, one of them with another label.
     #expect(try await poll(b: [row("5", [lib], title: "renamed"), row("6", [lib])]))
     #expect(model.sessions.count == 4)
-    #expect(counts() == ["App 1", "Lib 2"])
+    #expect(counts() == ["area=App 1", "team=Lib 2"])
 
     // a new order alone publishes nothing.
     let reordered = await publishes(model) {
         model.holdingOrder = true
         model.holdingOrder = false
     }
-    #expect(!reordered && counts() == ["App 1", "Lib 2"])
+    #expect(!reordered && counts() == ["area=App 1", "team=Lib 2"])
 }
 
-/// A label is its id. Two that share a name, as one old project on two
-/// machines does, are listed apart, each with its machine, and each one's
-/// list has its own sessions only. A name of one label needs no machine.
-@Test func labelsThatShareANameAreToldApart() throws {
-    let ids = ["a", "b"].map { "project:" + String(repeating: $0, count: 32) }
-    var rows = try [
-        row("1", [SessionLabel(id: ids[0], name: "ev"), app]), row("2", [SessionLabel(id: ids[1], name: "ev")]),
-        row("3", []),
+@Test func countsAndFiltersCompareBothKeyAndValueByBytes() throws {
+    let composed = SessionLabel(key: "area", value: "é")
+    let decomposed = SessionLabel(key: "area", value: "e\u{301}")
+    let team = SessionLabel(key: "team", value: "é")
+    let rows = try [
+        row("1", [composed, team]), row("2", [decomposed]), row("3", []), row("4", [team]),
     ]
-    (rows[0].machine, rows[1].machine) = ("mini", "xps")
-    let counts = rows.labelCounts
-    #expect(counts.map(\.id) == [app.id] + ids)
-    #expect(counts.map(\.machine) == [nil, "mini", "xps"])
-    #expect(rows.sections(in: .label(counts[2].label), query: "").rest.map(\.id) == ["2"])
+    #expect(rows.labelCounts.map(\.id) == [decomposed, composed, team])
+    #expect(rows.labelCounts.map(\.sessions) == [1, 1, 2])
+    #expect(rows.sections(in: .label(composed), query: "").rest.map(\.id) == ["1"])
+    #expect(rows.sections(in: .label(decomposed), query: "").rest.map(\.id) == ["2"])
     #expect(rows.sections(in: .unlabeled, query: "").rest.map(\.id) == ["3"])
-    // by id, whatever the label was called when its list was opened.
-    let renamed = SessionLabel(id: app.id, name: "Application")
-    #expect(rows.sections(in: .label(renamed), query: "").rest.map(\.id) == ["1"])
+    #expect(rows.sections(in: .all, query: "area=é").rest.map(\.id) == ["1"])
 }
 
 /// A row says where a session belongs by its labels, else as it did
@@ -140,7 +135,7 @@ func labelsAreCountedOnceForEachChangeOfTheSessions() async throws {
     var session = try row("1", [], #","repo":"cirocosta/ev""#)
     #expect(session.place == "ev")
     session.labels = [app, lib]
-    #expect(session.place == "App, Lib")
+    #expect(session.place == "area=App, team=Lib")
 }
 
 /// A session archived from its own page leaves the rows and its

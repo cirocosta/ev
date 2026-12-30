@@ -213,6 +213,7 @@ impl Desk {
                         name,
                         project: (!project.is_empty()).then(|| project.to_owned()),
                         instructions: instructions(),
+                        labels: Vec::new(),
                     },
                     wake,
                 )
