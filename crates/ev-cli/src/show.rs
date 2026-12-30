@@ -215,6 +215,9 @@ impl<'a> ShownTurn<'a> {
 }
 
 fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Option<i64> {
+    if tool.call.name == "shell" && tool.call.arguments["action"] == "wait" {
+        return transcript.shells.wait_failure(transcript.source(seq)?);
+    }
     if tool.call.name != "shell"
         || !matches!(
             tool.call.arguments["action"].as_str(),
@@ -239,12 +242,16 @@ fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Opti
     if shell.process.origin != observation.at {
         return None;
     }
-    let exit = shell.exit()?;
-    if exit.code == 0 || (exit.stop_requested && exit.code < 0) {
+    let exit = shell.exit();
+    let code = exit
+        .as_ref()
+        .map(|end| end.code)
+        .or_else(|| shell.wait_exit(transcript)?.exit_code)?;
+    if code == 0 || (code < 0 && exit.is_some_and(|end| end.stop_requested)) {
         return None;
     }
     // only the originating row looks ahead. a poll that reported the exit owns it.
-    (!shell.reported_later(transcript, exit.code, false)).then_some(exit.code)
+    (!shell.reported_later(transcript, code, false)).then_some(code)
 }
 
 impl<'a> Tool<'a> {

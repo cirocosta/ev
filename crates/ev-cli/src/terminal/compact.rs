@@ -324,6 +324,44 @@ impl Summary {
         }
     }
 
+    fn wait_summary(&mut self, rows: &[serde_json::Value]) {
+        let pending = rows
+            .iter()
+            .filter(|row| row["running"] == true || row["output_end"] == "pending")
+            .count();
+        let failed = rows
+            .iter()
+            .filter(|row| row["exit_code"].as_i64().is_some_and(|code| code != 0))
+            .count();
+        self.detail = format!(
+            "{} command{}",
+            rows.len(),
+            if rows.len() == 1 { "" } else { "s" }
+        );
+        if pending > 0 {
+            append(&mut self.status, &format!("{pending} pending"));
+        }
+        if failed > 0 {
+            append(&mut self.status, &format!("{failed} nonzero"));
+            self.attention = true;
+            self.failed = true;
+        }
+        if rows
+            .iter()
+            .any(|row| row["warning"].as_str().is_some_and(|w| !w.is_empty()))
+        {
+            append(&mut self.status, "check output");
+            self.attention = true;
+        }
+        if rows
+            .iter()
+            .any(|row| row["truncated"] == true || row["output_end"] == "aborted")
+        {
+            append(&mut self.status, "incomplete output");
+            self.attention = true;
+        }
+    }
+
     fn shell(
         &mut self,
         result: &Outcome<'_>,
@@ -340,30 +378,7 @@ impl Summary {
         }
         if action == "wait" {
             if let Some(rows) = value.and_then(|value| value["results"].as_array()) {
-                let pending = rows
-                    .iter()
-                    .filter(|row| row["running"] == true || row["output_end"] == "pending")
-                    .count();
-                let failed = rows
-                    .iter()
-                    .filter(|row| row["exit_code"].as_i64().is_some_and(|code| code != 0))
-                    .count();
-                self.detail = format!("{} commands", rows.len());
-                if pending > 0 {
-                    append(&mut self.status, &format!("{pending} pending"));
-                }
-                if failed > 0 {
-                    append(&mut self.status, &format!("{failed} nonzero"));
-                    self.attention = true;
-                    self.failed = true;
-                }
-                if rows
-                    .iter()
-                    .any(|row| row["truncated"] == true || row["output_end"] == "aborted")
-                {
-                    append(&mut self.status, "incomplete output");
-                    self.attention = true;
-                }
+                self.wait_summary(rows);
             }
             return None;
         }

@@ -546,11 +546,7 @@ impl ToolSet {
                 let rows =
                     self.shells
                         .wait(a.ids.as_deref().unwrap_or_default(), wait, cancelled)?;
-                return Ok(ToolResult::text(cap::shell_wait(
-                    &rows,
-                    requested,
-                    a.yield_time_ms.is_some(),
-                )?));
+                return cap::shell_wait(&rows, requested, a.yield_time_ms.is_some(), returns);
             }
             ShellAction::Poll => self.shells.poll(&a.id, wait, cancelled)?,
             ShellAction::Stop => self.shells.stop(&a.id, a.force, cancelled)?,
@@ -577,17 +573,7 @@ impl ToolSet {
                 "yield_ms":waited.clamp(10_000, MAX_YIELD_MS),
             });
         }
-        if !observation.running
-            && observation.exit_code == Some(0)
-            && observation.failure_like_output
-        {
-            value["warning"] = json!(
-                "possible output/status mismatch: the command exited 0 after failure-like text; \
-                 fixtures or expected panics can also produce that text, so verify the outcome. \
-                 For pipelines use `set -o pipefail`; for command lists run commands directly, \
-                 check their statuses, or chain them with `&&`"
-            );
-        }
+        shell_warning(&observation, &mut value);
         // a caller that asked to wait longer should know it did not.
         if requested > MAX_YIELD_MS {
             value["requested_yield_ms"] = json!(requested);
@@ -616,6 +602,17 @@ impl ToolSet {
 impl Drop for ToolSet {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+fn shell_warning(observation: &shell::Observation, value: &mut Value) {
+    if !observation.running && observation.exit_code == Some(0) && observation.failure_like_output {
+        value["warning"] = json!(
+            "possible output/status mismatch: the command exited 0 after failure-like text; \
+                 fixtures or expected panics can also produce that text, so verify the outcome. \
+                 For pipelines use `set -o pipefail`; for command lists run commands directly, \
+                 check their statuses, or chain them with `&&`"
+        );
     }
 }
 
@@ -1873,7 +1870,7 @@ mod tests {
                         let command = format!("while [ ! -f release ]; do sleep .01; done; printf job-{index}; exit {index}");
                         let result = run(&tools, "shell", json!({"command":command,"yield_ms":0}));
                         let row = observation(&result);
-                        assert!(row["output"].as_str().unwrap().is_empty());
+                        assert_eq!(row["output"].as_str().unwrap(), "");
                         row["id"].as_str().unwrap().to_owned()
                     })
                     .collect();
@@ -1997,15 +1994,66 @@ mod tests {
         let quiet = start("while [ ! -f release ]; do sleep .01; done; printf 'done'; exit 3");
         std::fs::write(dir.path().join("release"), "").unwrap();
         let request = call("shell", json!({"action":"wait","ids":[noisy,quiet]}));
-        let (result, _) = tools.execute_structured(&request, &AtomicBool::new(false));
+        let (result, data) = tools.execute_structured(&request, &AtomicBool::new(false));
         assert!(result.text.len() <= MAX_OUTPUT);
+        let codemode::Data::Value(data) = data else {
+            panic!("wait lost program data")
+        };
+        assert_eq!(
+            data["results"][0]["output"].as_str().unwrap().len(),
+            200_000
+        );
+        assert_eq!(data["results"][0]["truncated"], false);
+        assert_eq!(data["results"][1]["exit_code"], 3);
         let reply = observation(&result);
         assert_eq!(reply["complete"], true);
         assert_eq!(reply["results"][0]["truncated"], true);
-        assert_eq!(reply["results"][0]["output_bytes"], 200000);
+        assert_eq!(reply["results"][0]["output_bytes"], 200_000);
         assert_eq!(reply["results"][1]["output"], "done");
         assert_eq!(reply["results"][1]["exit_code"], 3);
         assert_eq!(reply["results"][1]["truncated"], false);
+    }
+
+    #[test]
+    fn shell_wait_bounds_four_escaped_outputs_without_losing_a_status() {
+        let rows: Vec<_> = (0..4)
+            .map(|n| {
+                let mut row = shell::Observation::default();
+                row.id = format!("sh{n}");
+                row.exit_code = Some(n);
+                row.output_end = shell::OutputEnd::Eof;
+                row.output = format!("head{n}{}tail{n}", "\0".repeat(100_000));
+                row
+            })
+            .collect();
+        let result = cap::shell_wait(&rows, 60000, true, Returns::Data).unwrap();
+        assert!(result.text.len() <= MAX_OUTPUT);
+        let display = observation(&result);
+        let data = result.data.unwrap();
+        assert!(serde_json::to_string(&data).unwrap().len() <= codemode::MAX_DATA);
+        for reply in [&display, &data] {
+            assert_eq!(reply["complete"], true);
+            assert_eq!(reply["requested_yield_ms"], 60000);
+            assert_eq!(reply["effective_yield_ms"], MAX_YIELD_MS);
+            for n in 0..4 {
+                let row = &reply["results"][n];
+                assert_eq!(row["id"], format!("sh{n}"));
+                assert_eq!(row["exit_code"], n);
+                assert!(
+                    row["output"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(&format!("head{n}"))
+                );
+                assert!(
+                    row["output"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with(&format!("tail{n}"))
+                );
+                assert!(row["truncated"] == true || row["output"] == rows[n].output);
+            }
+        }
     }
 
     #[test]
@@ -2263,9 +2311,10 @@ mod tests {
 
     #[test]
     fn a_failure_advisory_survives_partial_observations() {
-        for (prefix, suffix) in [
-            ("error[E0308]: mismatch\\n", ""),
-            ("test result: FAI", "LED\\n"),
+        for (prefix, suffix, wait) in [
+            ("error[E0308]: mismatch\\n", "", false),
+            ("test result: FAI", "LED\\n", false),
+            ("test result: FAI", "LED\\n", true),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let tools = set(directory.path());
@@ -2291,11 +2340,20 @@ mod tests {
             assert_eq!(started["running"], true);
             assert_eq!(started["output"], prefix.replace("\\n", "\n"));
             fs::write(directory.path().join("continue"), "").unwrap();
-            let ended = observation(&run(
-                &tools,
-                "shell",
-                json!({"action":"poll", "id":started["id"], "yield_ms":2000}),
-            ));
+            let ended = if wait {
+                observation(&run(
+                    &tools,
+                    "shell",
+                    json!({"action":"wait", "ids":[started["id"]], "yield_ms":2000}),
+                ))["results"][0]
+                    .take()
+            } else {
+                observation(&run(
+                    &tools,
+                    "shell",
+                    json!({"action":"poll", "id":started["id"], "yield_ms":2000}),
+                ))
+            };
             assert_eq!(ended["running"], false);
             assert_eq!(ended["exit_code"], 0);
             assert_eq!(ended["output"], suffix.replace("\\n", "\n"));

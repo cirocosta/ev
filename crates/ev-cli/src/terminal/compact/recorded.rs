@@ -146,6 +146,9 @@ impl Summary {
     ) {
         let observed = shell.observation;
         let measured = shell.exit();
+        let joined = matches!(action, "" | "run")
+            .then(|| shell.wait_exit(transcript))
+            .flatten();
         let mut exit = observed
             .exit_code
             .filter(|_| observed.running != Some(true));
@@ -154,10 +157,13 @@ impl Summary {
         if exit.is_none()
             && observed.running == Some(true)
             && matches!(action, "" | "run")
-            && let Some(end) = &measured
-            && !shell.reported_later(transcript, end.code, true)
+            && let Some(code) = measured
+                .as_ref()
+                .map(|end| end.code)
+                .or_else(|| joined?.exit_code)
+            && !shell.reported_later(transcript, code, true)
         {
-            exit = Some(end.code);
+            exit = Some(code);
         }
         let facts = result.facts.and_then(|f| f.shell.as_ref());
         if let Some(code) = exit {
@@ -175,7 +181,11 @@ impl Summary {
             }
             if requested {
                 append(&mut self.status, "stop requested");
-            } else if observed.output_warning && !result.failed && action != "stop" {
+            } else if (observed.output_warning
+                || (code == 0 && joined.is_some_and(|row| row.output_warning)))
+                && !result.failed
+                && action != "stop"
+            {
                 self.output_warning();
             }
             self.attention |= code != 0 && !(code < 0 && (requested || action == "stop"));

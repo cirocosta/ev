@@ -7,17 +7,21 @@ pub(crate) fn shell_wait(
     rows: &[crate::shell::Observation],
     requested: u64,
     alias: bool,
-) -> crate::Result<String> {
+    returns: crate::Returns,
+) -> crate::Result<ToolResult> {
     let complete = rows
         .iter()
         .all(|row| !row.running && row.output_end != crate::shell::OutputEnd::Pending);
-    let mut results: Vec<_> = rows.iter().map(|row| {
-        json!({"id":row.id,"running":row.running,"exit_code":row.exit_code,
-               "output":row.output,"output_end":row.output_end,"output_encoding":row.output_encoding,
-               "output_bytes":row.facts().output_bytes,"truncated":row.truncated})
-    }).collect();
-    let mut budgets: Vec<_> = rows.iter().map(|row| row.output.len()).collect();
+    let mut results = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut value = json!({"id":row.id,"running":row.running,"exit_code":row.exit_code,
+               "output":"","output_end":row.output_end,"output_encoding":row.output_encoding,
+               "output_bytes":row.facts().output_bytes,"truncated":row.truncated});
+        crate::shell_warning(row, &mut value);
+        results.push(value);
+    }
     let mut envelope = json!({"complete":complete});
+    envelope["results"] = Value::Array(results);
     if requested > crate::MAX_YIELD_MS {
         envelope["requested_yield_ms"] = json!(requested);
         envelope["effective_yield_ms"] = json!(crate::MAX_YIELD_MS);
@@ -25,28 +29,64 @@ pub(crate) fn shell_wait(
     if alias {
         envelope["notice"] = json!("yield_time_ms was read as yield_ms; the field is yield_ms");
     }
-    loop {
-        envelope["results"] = Value::Array(results);
-        let text = serde_json::to_string(&envelope)?;
-        if text.len() <= MAX_OUTPUT {
-            return Ok(text);
-        }
-        let Value::Array(previous) = envelope["results"].take() else {
-            unreachable!("wait result rows");
+
+    // Reserve metadata once. Fit small siblings first, then share the
+    // remaining bytes among noisy commands. A clipped row only shortens
+    // the reserved boolean from false to true.
+    let overhead = serde_json::to_string(&envelope)?.len();
+    let structured = returns == crate::Returns::Data;
+    let limit = if structured {
+        crate::codemode::MAX_DATA
+    } else {
+        MAX_OUTPUT
+    };
+    let mut sizes = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let size = if row.output.len() > limit {
+            usize::MAX
+        } else {
+            serde_json::to_string(&row.output)?.len() - 2
         };
-        results = previous;
-        let (index, budget) = budgets
-            .iter_mut()
-            .enumerate()
-            .max_by_key(|(_, budget)| **budget)
-            .expect("validated wait has rows");
-        assert!(*budget > 0, "resolved shell ids and status fit the reply");
-        *budget /= 2;
-        let row = &rows[index];
-        results[index]["output"] =
-            json!(cap_output(&row.output, *budget, row.facts().output_bytes));
-        results[index]["truncated"] = json!(true);
+        sizes.push((size, index));
     }
+    sizes.sort_unstable();
+    let fit = |limit: usize| -> crate::Result<Value> {
+        let mut reply = envelope.clone();
+        let mut free = limit.saturating_sub(overhead);
+        for (i, &(size, index)) in sizes.iter().enumerate() {
+            let row = &rows[index];
+            let result = &mut reply["results"][index];
+            let share = free / (rows.len() - i);
+            if size <= share {
+                result["output"] = Value::String(row.output.clone());
+                free -= size;
+                continue;
+            }
+            let mut budget = share.min(row.output.len());
+            loop {
+                let text = cap_output(&row.output, budget, row.facts().output_bytes);
+                let encoded = serde_json::to_string(&text)?.len() - 2;
+                if encoded <= share {
+                    result["output"] = Value::String(text);
+                    result["truncated"] = json!(true);
+                    free -= encoded;
+                    break;
+                }
+                budget /= 2;
+            }
+        }
+        Ok(reply)
+    };
+    let mut result = ToolResult::text(serde_json::to_string(&fit(MAX_OUTPUT)?)?);
+    if structured
+        && sizes
+            .iter()
+            .fold(overhead, |total, (size, _)| total.saturating_add(*size))
+            > MAX_OUTPUT
+    {
+        result.data = Some(fit(limit)?);
+    }
+    Ok(result)
 }
 
 /// A shell observation within [`MAX_OUTPUT`], its output cut rather than its
@@ -124,12 +164,19 @@ fn cap_output(text: &str, limit: usize, written: u64) -> String {
     if text.len() <= limit || limit < 64 {
         return cap_at(text, limit);
     }
-    let half = (limit - 64) / 2;
-    let mut head = cut(text, half);
+    // A second cut must straddle the gap already marked by the shell.
+    // A structured wait can retain much more than the display preview.
+    let retained = limit.min(crate::shell::MAX_BUFFERED) - 64;
+    let prefix = if written > crate::shell::MAX_BUFFERED as u64 {
+        (retained / 2).min(crate::shell::HEAD)
+    } else {
+        retained / 2
+    };
+    let mut head = cut(text, prefix);
     if let Some(end) = head.rfind('\n').filter(|end| *end >= head.len() / 2) {
         head = &head[..=end];
     }
-    let mut tail = &text[text.ceil_char_boundary(text.len() - half)..];
+    let mut tail = &text[text.ceil_char_boundary(text.len() - (retained - prefix))..];
     if let Some(end) = tail.find('\n').filter(|end| *end < tail.len() / 2) {
         tail = &tail[end + 1..];
     }

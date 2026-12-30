@@ -261,6 +261,62 @@ fn a_report_in_a_later_turn_updates_the_starting_call_and_has_no_row() {
 }
 
 #[test]
+fn shell_wait_reports_a_failed_inherited_process_on_the_wait() {
+    let mut journal = Journal::new();
+    journal.turn("t1");
+    journal.start("run", "worker");
+    journal.observe("run", "sh1", true, None, "");
+    journal.call("join", &json!({"action":"wait","ids":["sh1","1:sh1"]}));
+    journal.push(
+        "message",
+        json!({"role":"tool","tool_call_id":"join","text":json!({
+        "complete":true,"results":[
+            {"id":"sh1","running":false,"exit_code":0,"output":"ok"},
+            {"id":"1:sh1","running":false,"exit_code":7,"output":"failed"}
+        ]
+    }).to_string()}),
+    );
+    let snap = journal.snap();
+    assert_eq!(tools(&snap)[0].1.state, ToolState::Done);
+    assert_eq!(tools(&snap)[1].1.state, ToolState::Failed);
+}
+
+#[test]
+fn shell_wait_updates_all_earlier_processes_like_cold_replay() {
+    let mut journal = Journal::new();
+    journal.turn("t1");
+    for id in ["sh1", "sh2"] {
+        journal.start(id, "worker");
+        journal.observe(id, id, true, None, "started\n");
+    }
+    journal.end("t1");
+    journal.turn("t2");
+    assert!(
+        tools(&journal.snap())
+            .iter()
+            .all(|(_, line)| line.process == Some(ProcessStatus::Running))
+    );
+    journal.call("join", &json!({"action":"wait","ids":["sh1","sh2"]}));
+    journal.push(
+        "message",
+        json!({"role":"tool","tool_call_id":"join","text":json!({
+        "complete":true,"results":[
+            {"id":"sh1","running":false,"exit_code":0,"output":"finished\n"},
+            {"id":"sh2","running":false,"exit_code":7,"output":"failed\n"}
+        ]
+    }).to_string()}),
+    );
+    let warm = journal.snap();
+    let mut reopened = Folder::new("s".into());
+    reopened.apply(journal.history);
+    let cold = reopened.snapshot(Duration::ZERO);
+    assert_eq!(tools(&warm)[0].1.process, Some(ProcessStatus::Completed));
+    assert_eq!(tools(&warm)[1].1.process, Some(ProcessStatus::Failed(7)));
+    assert_eq!(kept(&warm), "started\nfinished");
+    assert_eq!(dumped(&warm), dumped(&cold));
+}
+
+#[test]
 fn a_process_preview_reopens_and_drops_its_old_epoch_on_reset() {
     let replay = |text: &str| {
         let mut journal = Journal::new();

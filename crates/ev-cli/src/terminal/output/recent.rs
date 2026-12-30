@@ -16,6 +16,7 @@ pub(in crate::terminal) fn process_id(id: &str) -> bool {
 pub(in crate::terminal) enum Source {
     Run,
     Poll(String),
+    Wait(Vec<String>),
     Stop(String),
 }
 
@@ -37,6 +38,21 @@ impl Source {
         {
             "" | "run" if !args["command"].as_str()?.is_empty() => Some(Self::Run),
             "poll" => target().map(Self::Poll),
+            "wait" => {
+                let requested = args["ids"].as_array()?;
+                if !(1..=4).contains(&requested.len()) {
+                    return None;
+                }
+                let mut ids = Vec::with_capacity(requested.len());
+                for arg in requested {
+                    let id = arg.as_str()?;
+                    if id.len() > 64 || id.is_empty() || ids.iter().any(|seen| seen == id) {
+                        return None;
+                    }
+                    ids.push(id.to_owned());
+                }
+                Some(Self::Wait(ids))
+            }
             "stop" => target().map(Self::Stop),
             _ => None,
         }
@@ -132,8 +148,15 @@ impl Recent {
         if result.skipped || result.interrupted {
             return None;
         }
-        let facts = result.facts.and_then(|f| f.shell.as_ref())?;
         let source = tools.shell_source(parent, result.id)?;
+        if let Source::Wait(ids) = source {
+            if !result.failed {
+                self.record_wait(ids, result.shell_value()?);
+            }
+            // This updates the named tails but has no single preview target.
+            return None;
+        }
+        let facts = result.facts.and_then(|f| f.shell.as_ref())?;
         let value = result.shell_value()?;
         let (id, body) = super::feed::shell_body(value)?;
         let exit = value["exit_code"].as_i64();
@@ -153,10 +176,9 @@ impl Recent {
             (false, Some(code)) => Status::Exited(code),
             _ => return None,
         };
-        let index = self.0.iter().position(|entry| entry.id == id);
         match source {
             Source::Run => {
-                if index.is_some()
+                if self.0.iter().any(|entry| entry.id == id)
                     || state
                         .shell_processes
                         .get(id)
@@ -168,12 +190,61 @@ impl Recent {
             Source::Poll(target) | Source::Stop(target) if id != target => return None,
             _ => {}
         }
-        let mut entry = index
+        self.append(
+            id,
+            body,
+            status,
+            !matches!(source, Source::Run),
+            facts.truncated || value["truncated"] == true,
+        );
+        Some(&facts.id)
+    }
+
+    fn record_wait(&mut self, ids: &[String], value: &serde_json::Value) {
+        let Some(rows) = value["results"].as_array() else {
+            return;
+        };
+        if rows.len() != ids.len()
+            || !rows
+                .iter()
+                .zip(ids)
+                .all(|(row, id)| row["id"].as_str() == Some(id))
+        {
+            return;
+        }
+        for row in rows {
+            let Some((id, body)) = super::feed::shell_body(row) else {
+                continue;
+            };
+            if !process_id(id) {
+                continue;
+            }
+            let status = match (row["running"] == true, row["exit_code"].as_i64()) {
+                (true, None) if row["exit_code"].is_null() => Status::Running,
+                (false, Some(code)) => Status::Exited(code),
+                _ => continue,
+            };
+            self.append(id, body, status, true, row["truncated"] == true);
+        }
+    }
+
+    fn append(
+        &mut self,
+        id: &str,
+        body: &str,
+        status: Status,
+        missing_start: bool,
+        truncated: bool,
+    ) {
+        let mut entry = self
+            .0
+            .iter()
+            .position(|entry| entry.id == id)
             .and_then(|i| self.0.remove(i))
             .unwrap_or_else(|| Entry {
                 id: id.to_owned(),
                 tail: Tail {
-                    missing_start: !matches!(source, Source::Run),
+                    missing_start,
                     ..Tail::default()
                 },
                 status,
@@ -184,10 +255,9 @@ impl Recent {
         if matches!(entry.status, Status::Running) {
             entry.status = status;
         }
-        entry.tail.owner_cut |= facts.truncated || value["truncated"] == true;
+        entry.tail.owner_cut |= truncated;
         entry.tail.append(body);
         self.0.push_back(entry);
-        Some(&facts.id)
     }
 
     pub(super) fn display(&mut self, id: &str, state: &State, live: bool) -> String {
