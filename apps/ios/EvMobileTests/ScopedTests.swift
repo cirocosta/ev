@@ -48,6 +48,17 @@ private func placeholder(_ model: SessionsModel, _ scope: Scope, _ query: String
     #expect(rows.sections(in: .all, query: "area=docs").isEmpty)
 }
 
+@Test func searchingForALabelAlsoFindsLiteralTextInTitles() throws {
+    let pair = SessionLabel(key: "area", value: "App UI=Mac")
+    let rows = try [
+        row("a", title: "Without a label: area=App UI=Mac"),
+        row("b", title: "Release", label: pair),
+        row("c", title: "Other", label: app),
+    ]
+    #expect(rows.sections(in: .all, query: "area=App UI=Mac").rest.map(\.id) == ["a", "b"])
+    #expect(rows.sections(in: .all, query: "area=app UI=Mac").rest.map(\.id) == ["a"])
+}
+
 /// Two machines, a and b, and a refresh that answers each with `answer`'s
 /// rows for it, or fails it for nil.
 @MainActor
