@@ -782,7 +782,9 @@ impl Desk {
                 self.voice_ui.receipt = Some(r);
             }
         }
-        if state.phase == Phase::Off
+        // A failed admission or lost media can finish in Error or
+        // Interrupted after the server confirms release.
+        if !attached(state.phase)
             && let Some(next) = self.voice_ui.next.take()
         {
             if next.release == state.attempt && self.current_destination(&next.start, &next.room.1)
