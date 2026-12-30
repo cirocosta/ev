@@ -550,9 +550,9 @@ fn discover_issuer(resource: &str, cancel: &AtomicBool) -> Result<String> {
         result => result?,
     };
     let reported = value.get("resource").and_then(Value::as_str).unwrap_or("");
-    if reported != resource
-        && !(resource == "https://mcp.slack.com/mcp" && reported == "https://mcp.slack.com")
-    {
+    // a server can describe its whole origin, as the document at the root
+    // does. both documents come from that origin.
+    if reported != resource && reported.strip_suffix('/').unwrap_or(reported) != origin {
         return Err(err("OAuth resource metadata mismatch"));
     }
     let servers = value
@@ -915,6 +915,80 @@ mod integration_tests {
         let mut body = vec![0; length];
         stream.read_exact(&mut body).unwrap();
         (head, body)
+    }
+    #[test]
+    fn resource_metadata_can_describe_the_endpoint_or_its_origin() {
+        let find = |at_path: Option<&str>, at_root: Option<&str>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            // "/mcp" stands for a path on the server, anything else is absolute.
+            let answers = [at_path, at_root].map(|resource| {
+                resource.map(|resource| {
+                    let resource = if resource.starts_with("http") {
+                        resource.to_owned()
+                    } else {
+                        format!("{origin}{resource}")
+                    };
+                    json!({"resource":resource,"authorization_servers":["https://login.test"]})
+                        .to_string()
+                })
+            });
+            let requests = 1 + usize::from(at_path.is_none());
+            let fixture = thread::spawn(move || {
+                for _ in 0..requests {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (head, _) = read_request(&mut stream);
+                    let answer = match head.split(' ').nth(1).unwrap() {
+                        "/.well-known/oauth-protected-resource/mcp" => &answers[0],
+                        "/.well-known/oauth-protected-resource" => &answers[1],
+                        other => panic!("unexpected request {other}"),
+                    };
+                    let (status, body) = match answer {
+                        Some(body) => ("200 OK", body.as_str()),
+                        None => ("404 Not Found", ""),
+                    };
+                    write!(stream,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                }
+            });
+            let found = discover_issuer(&format!("{origin}/mcp"), &AtomicBool::new(false))
+                .map_err(|error| error.to_string());
+            fixture.join().unwrap();
+            (found, origin)
+        };
+        for (at_path, at_root) in [
+            (Some("/mcp"), None),
+            (Some(""), None),
+            (Some("/"), None),
+            (None, Some("/mcp")),
+            (None, Some("")),
+            (None, Some("/")),
+        ] {
+            let (found, _) = find(at_path, at_root);
+            assert_eq!(
+                found.as_deref(),
+                Ok("https://login.test"),
+                "{at_path:?} {at_root:?}"
+            );
+        }
+        for wrong in [
+            "/other",
+            "/mc",
+            "/mcp/x",
+            "//",
+            "http://127.0.0.1:1",
+            "https://other.test",
+        ] {
+            for (at_path, at_root) in [(Some(wrong), None), (None, Some(wrong))] {
+                assert_eq!(
+                    find(at_path, at_root).0.unwrap_err(),
+                    "OAuth resource metadata mismatch",
+                    "{at_path:?} {at_root:?}"
+                );
+            }
+        }
+        // without either document the server itself is the issuer.
+        let (found, origin) = find(None, None);
+        assert_eq!(found, Ok(origin));
     }
     #[test]
     #[expect(
