@@ -116,6 +116,9 @@ impl Session {
         }
         if owner.cancel.is_some() {
             self.cancel_work(&owner);
+        } else if owner.broken.is_some() && owner.state.turn.is_some() {
+            // a failed write stopped the worker, and only a repair ends its turn.
+            self.repair_storage(&mut owner)?;
         }
         Ok(())
     }

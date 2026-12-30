@@ -313,6 +313,20 @@ impl Session {
         }
         // a turn that another path ends must not inherit this worker's note.
         owner.missing_key = None;
+        // the turn stays open without a worker until the journal is repaired:
+        // say so, for nothing else will.
+        if let Some(error) = &owner.broken
+            && owner.state.turn.is_some()
+        {
+            let activity = format!("stopped: {error}; interrupt or send a message to recover");
+            owner.activity.clone_from(&activity);
+            owner.provider_retry = None;
+            self.summary_changed();
+            self.broadcast(
+                owner,
+                frame("status", "status", json!({"activity":activity})),
+            );
+        }
     }
     fn deliver(&self, owner: &mut Inner, input: &Input) -> Result<()> {
         self.append(
