@@ -983,6 +983,7 @@ fn unresolved_recipes_never_become_json_or_eager_arguments() {
         "r",
         "(str [r])",
         "(get r \"data\")",
+        "(call \"read_file\" {\"path\":(get r \"data\" \"content\")})",
         "(+ r 1)",
         "(= r r)",
         "(contains [r] 1)",
@@ -1204,7 +1205,7 @@ fn sort_and_group_diagnose_swapped_item_and_array() {
 }
 
 #[test]
-fn deferred_forms_reject_effect_tools_and_keep_refs_unsupported() {
+fn deferred_forms_reject_effect_tools_and_have_no_json_reference_syntax() {
     for source in [
         r#"(defer "shell" {})"#,
         r#"(defer "subagent" {})"#,
@@ -1216,6 +1217,28 @@ fn deferred_forms_reject_effect_tools_and_keep_refs_unsupported() {
     assert!(err(r#"(defer "read_file" [])"#).contains("argument object"));
     assert!(err("(ref 1)").contains("unknown form"));
     assert!(err("(resolve 1 2)").contains("got 2 arguments"));
+}
+
+#[test]
+fn graph_templates_are_inert_and_do_not_fall_back_to_flat_resolve() {
+    let source = r#"(let a (defer "read_file" {"path":"pointer"})
+        b (defer "read_file" {"path":(get a "data" "content")})
+        7)"#;
+    let mut host = DeferredFake::default();
+    assert_eq!(eval_with(source, &defaults(), &mut host).unwrap(), "7");
+    assert_eq!(host.calls, []);
+    let source = source.replace("7)", "(resolve b))");
+    let error = eval_with(&source, &defaults(), &mut host).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("does not support deferred read dependency graphs")
+    );
+    assert_eq!(host.batches, Vec::<Vec<u32>>::new());
+
+    let source = r#"(resolve (defer "read_file" {"path":{"recipe":0 "path":["data"]}}))"#;
+    eval_with(source, &defaults(), &mut host).unwrap();
+    assert_eq!(host.calls[0].2, r#"{"path":{"path":["data"],"recipe":0}}"#);
 }
 
 #[test]

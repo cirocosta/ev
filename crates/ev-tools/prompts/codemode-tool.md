@@ -210,14 +210,29 @@ filter or summarize the replies before returning them.
 
 `defer` makes an inert recipe for `read_file`, `glob_files`, `grep_files`,
 `skill` (when offered), or selected independent `ev_github` reads (not
-`watch_pull_request` or `get_operation`). `resolve` returns `{text,data}`
-replies in input order. Local-only batches overlap up to eight reads;
+`watch_pull_request` or `get_operation`). `resolve` preserves the requested shape,
+replacing recipes with `{text,data}` replies or selected fields. Local-only batches overlap up to eight reads;
 batches that include GitHub overlap up to four. Shell observations consume
 output: use ordinary `call` with shell `wait` for known handles, not `defer`.
 
-Unresolved recipes cannot be inspected or returned. A failed `resolve` returns
-no partial aggregate. A deferred read over 2 MiB after JSON escaping fails.
-Runner-backed sessions reject `defer`.
+`(get recipe "data" ...)` makes an inert projection, not a read. Use it
+inside another `defer` argument object to make that read depend on an earlier
+recipe. Resolve only the results you want; prerequisites run automatically.
+A consumer can start as soon as its own prerequisites finish, while unrelated
+reads are still running. Reusing a recipe, even in a later `resolve`, runs it
+only once per program. Identical calls in separate recipes are separate reads.
+
+```lisp
+(let pointer (defer "read_file" {"path":"path.txt"})
+     target (defer "read_file" {"path":(get pointer "data" "content")})
+     (resolve (get target "data" "content")))
+```
+
+Here `path.txt` contains exactly the target path. To compute with a reply
+instead of selecting a field, resolve it first. Unresolved recipes and
+projections cannot be passed to `call` or returned. A failed `resolve`
+returns no partial aggregate. Deferred replies are limited to 2 MiB each
+and 8 MiB combined after JSON escaping. Runner-backed sessions reject `defer`.
 
 ## Limits
 

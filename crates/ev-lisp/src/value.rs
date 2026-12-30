@@ -25,9 +25,24 @@ pub enum Value {
     Str(Rc<str>),
     Arr(Rc<Array>),
     Obj(Rc<Object>),
-    Recipe(u32),
+    Recipe(Reference),
     /// A dead local marked during debugging, never an operand.
     Released,
+}
+
+#[derive(Clone, Debug)]
+pub enum Reference {
+    Envelope(u32),
+    Projection(Rc<(u32, Vec<Value>)>),
+}
+
+impl Reference {
+    pub fn parts(&self) -> (u32, &[Value]) {
+        match self {
+            Self::Envelope(id) => (*id, &[]),
+            Self::Projection(projection) => (projection.0, &projection.1),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -109,13 +124,13 @@ impl Value {
             Value::Str(_) => "string",
             Value::Arr(_) => "array",
             Value::Obj(_) => "object",
-            Value::Recipe(_) => "unresolved recipe",
+            Value::Recipe(..) => "unresolved recipe",
             Value::Released => "released variable",
         }
     }
     pub fn unresolved(&self) -> bool {
         match self {
-            Self::Recipe(_) => true,
+            Self::Recipe(..) => true,
             Self::Arr(array) => array.unresolved,
             Self::Obj(object) => object.unresolved,
             _ => false,
@@ -183,8 +198,18 @@ fn nesting_error() -> String {
 /// share structure, so their encoding can be exponentially larger than
 /// their memory; the bound keeps a short program from exhausting memory.
 pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<(), ()> {
+    encode(value, out, limit, false)
+}
+
+/// Measures a typed template without serializing references for tools.
+pub fn encode_template(value: &Value, out: &mut String, limit: usize) -> Result<(), ()> {
+    encode(value, out, limit, true)
+}
+
+fn encode(value: &Value, out: &mut String, limit: usize, template: bool) -> Result<(), ()> {
     match value {
-        Value::Recipe(_) | Value::Released => return Err(()),
+        Value::Recipe(..) if template => out.push_str("null"),
+        Value::Recipe(..) | Value::Released => return Err(()),
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
@@ -197,7 +222,7 @@ pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<()
                 if i > 0 {
                     out.push(',');
                 }
-                encode_within(item, out, limit)?;
+                encode(item, out, limit, template)?;
             }
             out.push(']');
         }
@@ -209,7 +234,7 @@ pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<()
                 }
                 string(key, out, limit)?;
                 out.push(':');
-                encode_within(item, out, limit)?;
+                encode(item, out, limit, template)?;
             }
             out.push('}');
         }
@@ -224,7 +249,7 @@ pub fn show(value: &Value, limit: usize) -> String {
     }
     if value.unresolved() {
         return match value {
-            Value::Recipe(id) => format!("<unresolved recipe {id}>"),
+            Value::Recipe(reference) => format!("<unresolved recipe {}>", reference.parts().0),
             _ => "<holds unresolved recipes>".into(),
         };
     }
@@ -283,7 +308,7 @@ fn string(s: &str, out: &mut String, limit: usize) -> Result<(), ()> {
 #[expect(clippy::match_same_arms, reason = "each arm compares a different type")]
 pub fn equal(left: &Value, right: &Value) -> Option<bool> {
     Some(match (left, right) {
-        (Value::Recipe(_), _) | (_, Value::Recipe(_)) => return None,
+        (Value::Recipe(..), _) | (_, Value::Recipe(..)) => return None,
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Num(x), Value::Num(y)) => x == y,

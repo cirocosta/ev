@@ -425,7 +425,21 @@ impl<'a> Machine<'a> {
                     Op::Get(n) => {
                         let base = stack.len() - n as usize - 1;
                         let mut current = &stack[base];
+                        let projected;
                         for (segment, key) in stack[base + 1..].iter().enumerate() {
+                            if let Value::Recipe(reference) = current {
+                                let (id, path) = reference.parts();
+                                projected = super::recipe::project(
+                                    id,
+                                    path,
+                                    &stack[base + 1 + segment..],
+                                    &mut vm.budget,
+                                    &mut vm.meter,
+                                )
+                                .map_err(|e| (e, Some(pc)))?;
+                                current = &projected;
+                                break;
+                            }
                             vm.meter.charge(cost(key)).map_err(|e| (e, Some(pc)))?;
                             current = get(current, key, segment + 1).map_err(|e| (e, Some(pc)))?;
                         }
@@ -1180,7 +1194,11 @@ impl std::fmt::Write for LookupDiagnostic {
     }
 }
 
-fn get<'a>(container: &'a Value, key: &Value, segment: usize) -> Result<&'a Value, String> {
+pub(super) fn get<'a>(
+    container: &'a Value,
+    key: &Value,
+    segment: usize,
+) -> Result<&'a Value, String> {
     match (container, key) {
         (Value::Obj(o), Value::Str(k)) => {
             if let Some(value) = o.get(k) {

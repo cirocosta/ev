@@ -1,10 +1,10 @@
-//! Turn-owned scheduling for prepared local reads. Workers never journal.
+//! Turn-owned scheduling for deferred reads. Workers never journal.
 
 use crate::read_budget::{Permit, ReadBudget};
 use ev_protocol::model::ToolCall;
 use ev_protocol::{DeferredExecution, DeferredRead, Run, Time};
 use ev_tools::ToolResult;
-use ev_tools::codemode::{Data, Reply, ResolvedReply};
+use ev_tools::codemode::{Data, DeferredCall, GraphDriver, GraphNode, Reply, ResolvedReply};
 use ev_tools::files::coordination::Seen;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -210,22 +210,52 @@ impl Demand {
     }
 }
 
-fn budget_kind(request: &Request) -> usize {
-    usize::from(!ev_protocol::deferred_local_read(&request.call.name))
+fn budget_kind(name: &str) -> usize {
+    usize::from(!ev_protocol::deferred_local_read(name))
+}
+
+pub(super) struct Graph<'a> {
+    pub blocked: Vec<GraphNode>,
+    pub driver: &'a mut dyn GraphDriver,
+    pub prepare: &'a mut dyn FnMut(DeferredCall) -> Result<Request, String>,
+}
+
+impl Graph<'_> {
+    fn promote(&mut self, completed: u32, pending: &mut Vec<Request>) -> Result<(), String> {
+        self.blocked
+            .extract_if(.., |node| {
+                node.dependencies
+                    .iter()
+                    .all(|id| completed & (1 << id) != 0)
+            })
+            .try_for_each(|node| {
+                let call = self.driver.materialize(node.recipe)?;
+                pending.push((self.prepare)(call)?);
+                Ok::<_, String>(())
+            })?;
+        pending.sort_by_key(|request| request.recipe);
+        Ok(())
+    }
+}
+
+pub(super) struct Schedule<'a> {
+    pub ready: Vec<Request>,
+    pub graph: Option<Graph<'a>>,
+}
+
+impl From<Vec<Request>> for Schedule<'_> {
+    fn from(ready: Vec<Request>) -> Self {
+        Self { ready, graph: None }
+    }
 }
 
 pub(super) fn run(
     owner: &mut impl Owner,
     budgets: [&Arc<ReadBudget>; 2],
-    requests: Vec<Request>,
+    schedule: Schedule<'_>,
     demand: Demand,
 ) -> Result<Vec<ResolvedReply>, String> {
-    let width = if requests.iter().all(|request| budget_kind(request) == 0) {
-        8
-    } else {
-        4
-    };
-    run_with(owner, budgets, requests, demand, width, |task| {
+    run_with(owner, budgets, schedule, demand, 8, |task| {
         thread::Builder::new().name("ev-read".into()).spawn(task)
     })
 }
@@ -234,10 +264,10 @@ pub(super) fn run(
     clippy::too_many_lines,
     reason = "one owner scope keeps admission, drain and unwind cleanup ordered"
 )]
-fn run_with(
+fn run_with<'a>(
     owner: &mut impl Owner,
     budgets: [&Arc<ReadBudget>; 2],
-    requests: Vec<Request>,
+    schedule: impl Into<Schedule<'a>>,
     demand: Demand,
     per_program: usize,
     mut spawn: impl FnMut(Task) -> std::io::Result<JoinHandle<Observation>>,
@@ -249,15 +279,31 @@ fn run_with(
         clock: demanded,
         at: demanded_at,
     } = demand;
-    if requests.len() > 32 || stage >= 32 || per_program == 0 {
+    let Schedule {
+        ready: mut pending,
+        mut graph,
+    } = schedule.into();
+    let mut counts = [0; 2];
+    for request in &pending {
+        counts[budget_kind(&request.call.name)] += 1;
+    }
+    if let Some(graph) = &graph {
+        for node in &graph.blocked {
+            counts[budget_kind(&node.name)] += 1;
+        }
+    }
+    // A blocked GitHub read still makes this a mixed or remote batch.
+    let per_program = if counts[1] == 0 {
+        per_program
+    } else {
+        per_program.min(4)
+    };
+    let total = counts.iter().sum();
+    if total > 32 || stage >= 32 || per_program == 0 {
         return Err("invalid deferred read batch bounds".into());
     }
-    if requests.is_empty() {
+    if total == 0 {
         return Ok(Vec::new());
-    }
-    let mut counts = [0; 2];
-    for request in &requests {
-        counts[budget_kind(request)] += 1;
     }
     let mut reservations = [None, None];
     for (kind, count) in counts.into_iter().enumerate() {
@@ -270,10 +316,10 @@ fn run_with(
     let (send, receive) = mpsc::channel();
     let mut jobs = Jobs {
         cancel: Arc::new(AtomicBool::new(false)),
-        jobs: Vec::with_capacity(requests.len()),
+        jobs: Vec::with_capacity(total),
     };
-    let mut pending = requests;
-    let mut admissions = Vec::with_capacity(pending.len());
+    let mut admissions = Vec::with_capacity(total);
+    let mut completed = 0u32;
     let mut active = 0;
     let mut stop: Option<String> = None;
     let mut failure: Option<(u32, String)> = None;
@@ -287,7 +333,9 @@ fn run_with(
     };
     loop {
         // Wait on pending capacity, or on a completion if all reads are admitted.
-        let budget = budgets[pending.first().map_or(primary, budget_kind)];
+        let budget = budgets[pending
+            .first()
+            .map_or(primary, |request| budget_kind(&request.call.name))];
         let generation = budget.generation();
         while let Ok(index) = receive.try_recv() {
             let mut observation = jobs.join(index);
@@ -328,10 +376,25 @@ fn run_with(
                 match bytes {
                     Ok(bytes) => {
                         captured += bytes;
-                        replies.push(ResolvedReply {
+                        let result = ResolvedReply {
                             recipe: admission.recipe,
                             reply,
-                        });
+                        };
+                        if let Some(graph) = &mut graph {
+                            let accepted = if observation.result.cancelled {
+                                Err("deferred graph read cancelled".into())
+                            } else {
+                                graph.driver.accept(result)
+                            };
+                            if let Err(error) = accepted {
+                                stop = Some(error);
+                                jobs.cancel();
+                                continue;
+                            }
+                            completed |= 1 << admission.recipe;
+                        } else {
+                            replies.push(result);
+                        }
                         seen.extend(observation.seen);
                     }
                     Err(error) => {
@@ -348,6 +411,14 @@ fn run_with(
             stop = Some(error);
             jobs.cancel();
         }
+        if stop.is_none()
+            && failure.is_none()
+            && let Some(graph) = &mut graph
+            && let Err(error) = graph.promote(completed, &mut pending)
+        {
+            stop = Some(error);
+            jobs.cancel();
+        }
         if stop.is_some() || failure.is_some() {
             replies.clear();
             seen.clear();
@@ -357,7 +428,7 @@ fn run_with(
         } else if active < per_program
             && let Some((position, kind, permit)) =
                 pending.iter().enumerate().find_map(|(i, request)| {
-                    let kind = budget_kind(request);
+                    let kind = budget_kind(&request.call.name);
                     budgets[kind].try_start().map(|permit| (i, kind, permit))
                 })
         {
@@ -423,6 +494,12 @@ fn run_with(
             continue;
         }
         if pending.is_empty() && active == 0 {
+            if graph
+                .as_ref()
+                .is_some_and(|graph| !graph.blocked.is_empty())
+            {
+                stop = Some("deferred graph has unresolved dependencies".into());
+            }
             break;
         }
         // The existing timed wait also rechecks the other pool for mixed demands.
@@ -433,6 +510,9 @@ fn run_with(
     }
     if let Some(error) = stop {
         return Err(error);
+    }
+    if let Some(graph) = &mut graph {
+        graph.driver.finish()?;
     }
     // the program gets these replies, so only now did these reads show it anything.
     for read in seen {
@@ -597,7 +677,7 @@ mod tests {
             let worker = thread::spawn(move || {
                 let demand = Demand::new(0, 1024);
                 if label == "candidate" {
-                    run(&mut owner, [&budget, &budget], requests, demand)
+                    run(&mut owner, [&budget, &budget], requests.into(), demand)
                 } else {
                     run_with(
                         &mut owner,
@@ -1053,7 +1133,7 @@ mod call_reply_tests {
     #[test]
     fn automatic_replies_spend_the_supplied_data_budget() {
         for (limit, succeeds) in [(10 << 20, true), (8 << 20, false)] {
-            let requests = (0..32)
+            let requests: Vec<_> = (0..32)
                 .map(|recipe| Request {
                     recipe,
                     call: ToolCall {
@@ -1077,7 +1157,7 @@ mod call_reply_tests {
             let result = run(
                 &mut Sink,
                 [&budget, &budget],
-                requests,
+                requests.into(),
                 Demand::new(0, limit).with_call_origin(true),
             );
             assert_eq!(result.is_ok(), succeeds, "{result:?}");
