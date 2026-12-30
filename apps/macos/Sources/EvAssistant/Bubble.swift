@@ -274,6 +274,7 @@ struct Questions: View {
 }
 
 struct Prose: View {
+    @Environment(\.layoutDirection) private var layoutDirection
     let block: MarkdownBlock
     var streaming = false
 
@@ -291,12 +292,21 @@ struct Prose: View {
                 }
         case .rule: Divider()
         case let .list(items):
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(items.indices, id: \.self) { i in
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+            if !streaming, layoutDirection == .leftToRight, items.count >= 64 {
+                ListPairs(indents: items.map { CGFloat(min(6, $0.depth)) * 13 }) {
+                    ForEach(items.indices, id: \.self) { i in
                         Text(items[i].marker)
                         inline(items[i].text)
-                    }.padding(.leading, CGFloat(min(6, items[i].depth)) * 13)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(items.indices, id: \.self) { i in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text(items[i].marker)
+                            inline(items[i].text)
+                        }.padding(.leading, CGFloat(min(6, items[i].depth)) * 13)
+                    }
                 }
             }
         case let .code(language, text), let .visual(language, text, _):
@@ -381,4 +391,112 @@ struct Prose: View {
         }
         return Text(text)
     }
+}
+
+/// Fast baseline-aligned placement when a marker can keep its ideal
+/// width, otherwise defer its row to SwiftUI's exact native HStack.
+private struct ListPairs: Layout {
+    var indents: [CGFloat]
+    private var pairLayout: HStackLayout { HStackLayout(alignment: .firstTextBaseline, spacing: 7) }
+    private var fallbackLayout: VStackLayout { VStackLayout(alignment: .leading, spacing: 6) }
+
+    enum Entry {
+        case measured(marker: CGPoint, body: CGPoint, proposal: ProposedViewSize)
+        case native(frame: CGRect, proposal: ProposedViewSize)
+    }
+
+    struct Cache {
+        var rows: [HStackLayout.Cache?]
+        var fallback: VStackLayout.Cache?
+        var entries: [Entry] = []
+        var width: CGFloat?
+        var size: CGSize = .zero
+        var valid = false
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(rows: Array(repeating: nil, count: indents.count))
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = makeCache(subviews: subviews)
+    }
+
+    private func measure(_ width: CGFloat?, subviews: Subviews, cache: inout Cache) {
+        if cache.valid, cache.width == width { return }
+        let layout = pairLayout
+        cache.width = width
+        cache.entries.removeAll(keepingCapacity: true)
+        cache.entries.reserveCapacity(indents.count)
+        var y: CGFloat = 0
+        var widest: CGFloat = 0
+        for i in indents.indices {
+            let indent = indents[i]
+            let marker = subviews[i * 2].dimensions(in: .unspecified)
+            let available = width.map { max(0, $0 - indent) }
+            if let available, marker.width > (available - 7) / 2 {
+                let pair = subviews[(i * 2) ..< (i * 2 + 2)]
+                if cache.rows[i] == nil { cache.rows[i] = nativeCache(layout, subviews: pair) }
+                let proposal = ProposedViewSize(width: available, height: nil)
+                let size = nativeSize(layout, proposal: proposal, subviews: pair, cache: &cache.rows[i]!)
+                cache.entries.append(.native(frame: CGRect(origin: CGPoint(x: indent, y: y), size: size), proposal: proposal))
+                widest = max(widest, indent + size.width)
+                y += size.height + 6
+            } else {
+                let proposal = ProposedViewSize(width: available.map { max(0, $0 - marker.width - 7) }, height: nil)
+                let body = subviews[i * 2 + 1].dimensions(in: proposal)
+                let ma = marker[.firstTextBaseline]
+                let ba = body[.firstTextBaseline]
+                let ascent = max(ma, ba)
+                let descent = max(marker.height - ma, body.height - ba)
+                cache.entries.append(.measured(marker: CGPoint(x: indent, y: y + ascent - ma),
+                                               body: CGPoint(x: indent + marker.width + 7, y: y + ascent - ba),
+                                               proposal: proposal))
+                widest = max(widest, indent + marker.width + 7 + body.width)
+                y += ascent + descent + 6
+            }
+        }
+        cache.size = CGSize(width: widest, height: max(0, y - 6))
+        cache.valid = true
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard subviews.count == indents.count * 2 else {
+            let layout = fallbackLayout
+            if cache.fallback == nil { cache.fallback = nativeCache(layout, subviews: subviews) }
+            return nativeSize(layout, proposal: proposal, subviews: subviews, cache: &cache.fallback!)
+        }
+        measure(proposal.width, subviews: subviews, cache: &cache)
+        return cache.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        guard subviews.count == indents.count * 2 else {
+            let layout = fallbackLayout
+            if cache.fallback == nil { cache.fallback = nativeCache(layout, subviews: subviews) }
+            nativePlace(layout, in: bounds, proposal: proposal, subviews: subviews, cache: &cache.fallback!)
+            return
+        }
+        measure(proposal.width, subviews: subviews, cache: &cache)
+        let layout = pairLayout
+        for i in cache.entries.indices {
+            switch cache.entries[i] {
+            case let .measured(marker, body, proposal):
+                subviews[i * 2].place(at: CGPoint(x: bounds.minX + marker.x, y: bounds.minY + marker.y), anchor: .topLeading, proposal: .unspecified)
+                subviews[i * 2 + 1].place(at: CGPoint(x: bounds.minX + body.x, y: bounds.minY + body.y), anchor: .topLeading, proposal: proposal)
+            case let .native(frame, proposal):
+                nativePlace(layout, in: frame.offsetBy(dx: bounds.minX, dy: bounds.minY), proposal: proposal,
+                            subviews: subviews[(i * 2) ..< (i * 2 + 2)], cache: &cache.rows[i]!)
+            }
+        }
+    }
+}
+private func nativeCache<L: Layout>(_ layout: L, subviews: LayoutSubviews) -> L.Cache {
+    layout.makeCache(subviews: subviews)
+}
+private func nativeSize<L: Layout>(_ layout: L, proposal: ProposedViewSize, subviews: LayoutSubviews, cache: inout L.Cache) -> CGSize {
+    layout.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache)
+}
+private func nativePlace<L: Layout>(_ layout: L, in bounds: CGRect, proposal: ProposedViewSize, subviews: LayoutSubviews, cache: inout L.Cache) {
+    layout.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &cache)
 }
