@@ -357,3 +357,74 @@ pub fn assign_tracks(pieces: &mut Pieces, track_count: &mut [i32], room: &[f64],
         track_count[r] = members.iter().map(|&k| levels[k]).max().unwrap_or(0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn membership_is_independent_for_interleaved_ranks() {
+        let mut pieces = Pieces::default();
+        // Interleave rank IDs and include pieces skipped by the clearance
+        // pass. Membership in the first gap must not affect the second.
+        for (from, to, rank, wide) in [
+            (0., 100., 1, true),
+            (0., 100., 0, false),
+            (12., 112., 1, true),
+            (2., 102., 0, false),
+            (30., 30., 1, false),
+            (100., 0., 0, false),
+            (110., 10., 1, true),
+            (30., 130., 0, false),
+        ] {
+            pieces.push(from, to, rank, None);
+            pieces.wide.push(wide);
+        }
+        let mut counts = [0; 2];
+        let mut tall = [0.; 2];
+        assign_tracks(&mut pieces, &mut counts, &[80.; 2], &mut tall);
+        assert_eq!(pieces.track, [-1, 3, -1, 2, -1, 0, -1, 1]);
+        assert_eq!(pieces.levels, [0, 4, 0, 4, 0, 4, 0, 4]);
+        assert_eq!(counts, [4, 0]);
+        assert_eq!(tall.map(f64::to_bits), [0., 50.].map(f64::to_bits));
+    }
+
+    #[test]
+    fn skipped_gap_does_not_affect_later_membership() {
+        let mut pieces = Pieces::default();
+        for i in 0..=MAX_WEIGHED {
+            pieces.push(i as f64, i as f64 + 100., 0, None);
+            pieces.wide.push(true);
+        }
+        let skipped = pieces.from.len();
+        let mut isolated = Pieces::default();
+        for (from, to) in [(0., 100.), (10., 110.), (20., 120.)] {
+            pieces.push(from, to, 1, None);
+            pieces.wide.push(true);
+            isolated.push(from, to, 0, None);
+            isolated.wide.push(true);
+        }
+        let mut counts = [0; 2];
+        let mut tall = [0.; 2];
+        assign_tracks(&mut pieces, &mut counts, &[80.; 2], &mut tall);
+        let mut isolated_count = [0];
+        let mut isolated_tall = [0.];
+        assign_tracks(
+            &mut isolated,
+            &mut isolated_count,
+            &[80.],
+            &mut isolated_tall,
+        );
+
+        assert!(pieces.track[..skipped].iter().all(|&t| t == -1));
+        assert!(pieces.levels[..skipped].iter().all(|&n| n == 0));
+        assert_eq!(pieces.track[skipped..], isolated.track);
+        assert_eq!(pieces.levels[skipped..], isolated.levels);
+        assert_eq!(counts, [0, isolated_count[0]]);
+        assert_eq!(
+            tall.map(f64::to_bits),
+            [0., isolated_tall[0]].map(f64::to_bits)
+        );
+        assert!(isolated_count[0] > 1);
+    }
+}
