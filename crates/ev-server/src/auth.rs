@@ -52,14 +52,16 @@ pub(crate) async fn authenticate(
     let (Some(owners), Some(remote)) = (app.admission.clone(), remote) else {
         return Err(unauthorized("missing or wrong token"));
     };
-    // no token shows that the device's owner meant this request. a page
-    // whose name was pointed at this address reads from it as from its own
-    // site, and only the name the browser asked for tells.
-    if !headers
-        .get_all("Host")
-        .iter()
-        .all(|host| host.to_str().is_ok_and(|host| owners.addressed(host)))
-    {
+    // check the requested name even when the device is cached.
+    let mut hosts = headers.get_all("Host").iter();
+    let first = hosts
+        .next()
+        .and_then(|host| host.to_str().ok())
+        .filter(|host| !host.is_empty());
+    let (Some(host), None) = (first, hosts.next()) else {
+        return Err(ServerError::invalid("expected one nonempty Host header"));
+    };
+    if !owners.addressed(host) {
         return Err(ServerError::forbidden(
             "ask for this machine by its address or its Tailscale name, or send the server's token",
         ));
