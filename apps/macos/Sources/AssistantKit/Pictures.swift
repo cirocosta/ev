@@ -105,8 +105,10 @@ struct PasteImage {
               width * height <= 8192 * 8192
         else { throw DaemonError.invalid("Try a smaller screenshot.") }
         suffix = "png"
-        // At 2048 the fallback uses exactly the same encoder settings.
-        if type == "public.tiff", edge <= 8192, edge != 2048 {
+        // Only a TIFF larger than the fallback has a distinct full-size
+        // attempt. Keep the original full-size settings for smaller TIFFs.
+        let fallback = 2048
+        if type == "public.tiff", edge > fallback, edge <= 8192 {
             let png = try Self.encode(source, limit: edge)
             if png.length <= blobLimit {
                 bytes = png as Data
@@ -114,12 +116,13 @@ struct PasteImage {
                 return
             }
         }
-        let png = try Self.encode(source, limit: 2048)
+        let limit = type == "public.tiff" ? min(edge, fallback) : fallback
+        let png = try Self.encode(source, limit: limit)
         guard png.length <= blobLimit else {
             throw DaemonError.invalid("Choose a PNG, JPEG or GIF up to 16 MiB.")
         }
         bytes = png as Data
-        resized = edge > 2048
+        resized = edge > fallback
     }
 
     private static func encode(_ source: CGImageSource, limit: Int) throws -> NSMutableData {
