@@ -119,6 +119,17 @@ impl<'a> Budget<'a> {
         self.skip -= count;
         count
     }
+    pub(crate) fn reader(
+        &self,
+        message: &Message,
+        left_out: usize,
+        vision: Option<bool>,
+    ) -> Option<std::sync::Weak<dyn crate::BlobReader>> {
+        if left_out == message.attachments.len() || vision == Some(false) {
+            return None;
+        }
+        self.request.blobs.as_ref().map(Arc::downgrade)
+    }
     pub(crate) fn parts(
         &self,
         message: &Message,
@@ -446,34 +457,54 @@ mod tests {
         );
     }
 
-    /// Both adapters read an image for the first request that shows it, and
-    /// again only while it cannot be read.
+    #[derive(Default)]
+    struct Images {
+        prefix: u8,
+        reads: std::sync::Mutex<Vec<String>>,
+        missing: std::sync::Mutex<String>,
+    }
+    impl crate::BlobReader for Images {
+        fn read(&self, id: &str) -> Result<Vec<u8>, Error> {
+            self.reads.lock().unwrap().push(id.to_owned());
+            if !self.can_reuse(id) {
+                return Err(Error::Protocol("missing".into()));
+            }
+            let mut bytes = vec![self.prefix];
+            bytes.extend_from_slice(id.as_bytes());
+            Ok(bytes)
+        }
+        fn can_reuse(&self, id: &str) -> bool {
+            *self.missing.lock().unwrap() != id
+        }
+    }
+
+    type Encode = Box<dyn Fn(&Request) -> Vec<u8>>;
+    fn chat(vision: Option<bool>) -> Encode {
+        let mut config = crate::chat::Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/images".into(),
+            Arc::new(|| Ok(String::new())),
+        );
+        config.vision = vision;
+        let chat = crate::chat::Chat::new(config).unwrap();
+        Box::new(move |request| chat.encode(request, false).unwrap())
+    }
+    fn codex() -> Encode {
+        let codex = crate::codex::Codex::new(crate::codex::Config {
+            model: "gpt-test".into(),
+            effort: "high".into(),
+            home: "/none".into(),
+            codex_home: "/none".into(),
+            version: "test".into(),
+        });
+        let codex = codex.unwrap();
+        Box::new(move |request| codex.encode(request, false).unwrap())
+    }
+
+    /// a reader can authorize reuse, lose access or be replaced entirely.
     #[test]
     fn a_later_call_reads_only_new_and_missing_images() {
-        use std::sync::Mutex;
-        type Encode = Box<dyn Fn(&Request) -> Vec<u8>>;
-        let chat = |vision| -> Encode {
-            let mut config = crate::chat::Config::new(
-                "router".into(),
-                "claude-sonnet-5".into(),
-                "https://example.com/images".into(),
-                Arc::new(|| Ok(String::new())),
-            );
-            config.vision = vision;
-            let chat = crate::chat::Chat::new(config).unwrap();
-            Box::new(move |request| chat.encode(request, false).unwrap())
-        };
-        let codex = || -> Encode {
-            let codex = crate::codex::Codex::new(crate::codex::Config {
-                model: "gpt-test".into(),
-                effort: "high".into(),
-                home: "/none".into(),
-                codex_home: "/none".into(),
-                version: "test".into(),
-            });
-            let codex = codex.unwrap();
-            Box::new(move |request| codex.encode(request, false).unwrap())
-        };
         let text = |role: &str, text: &str| Message {
             role: role.into(),
             text: text.into(),
@@ -486,17 +517,13 @@ mod tests {
             (true, &codex),
         ] {
             let kept = new();
-            let reads = Arc::new(Mutex::new(Vec::new()));
-            let missing = Arc::new(Mutex::new("1".to_owned()));
-            let (log, gone) = (reads.clone(), missing.clone());
+            let images = Arc::new(Images {
+                missing: "1".to_owned().into(),
+                ..Images::default()
+            });
+            let Images { reads, missing, .. } = images.as_ref();
             let mut request = Request {
-                blobs: Some(Arc::new(move |id: &str| {
-                    log.lock().unwrap().push(id.to_owned());
-                    if *gone.lock().unwrap() == id {
-                        return Err(Error::Protocol("missing".into()));
-                    }
-                    Ok(id.as_bytes().to_vec())
-                })),
+                blobs: Some(images.clone()),
                 ..Request::default()
             };
             let call = |request: &Request, expected: &[&str]| {
@@ -552,6 +579,26 @@ mod tests {
             // another image at the same place never gets the old bytes.
             Arc::make_mut(&mut request.messages[0]).attachments[1] = image(9);
             call(&request, &["0", "9", "2"]);
+            // the same message in another context may have no reader,
+            // different bytes, or a reader that no longer allows access.
+            let original = request.blobs.replace(Arc::new(Images {
+                prefix: 1,
+                ..Images::default()
+            }));
+            call(&request, &[]);
+            request.blobs = None;
+            call(&request, &[]);
+            request.blobs = Some(Arc::new(|_: &str| Ok(vec![42])));
+            call(&request, &[]);
+            request.blobs = Some(Arc::new(|_: &str| Err(Error::Protocol("denied".into()))));
+            call(&request, &[]);
+            request.blobs = original;
+            call(&request, &["0", "9", "2"]);
+            *missing.lock().unwrap() = "9".into();
+            call(&request, &["0", "9", "2"]);
+            missing.lock().unwrap().clear();
+            call(&request, &["0", "9", "2"]);
+            call(&request, &[]);
         }
     }
 }

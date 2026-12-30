@@ -66,6 +66,11 @@ fn json_len_matches_compact_json_bytes() {
 
 pub trait BlobReader: Send + Sync {
     fn read(&self, reference: &str) -> Result<Vec<u8>, Error>;
+    /// True only when this reader still authorizes the same bytes that
+    /// it returned for this reference earlier in the turn.
+    fn can_reuse(&self, _reference: &str) -> bool {
+        false
+    }
 }
 impl<F: Fn(&str) -> Result<Vec<u8>, Error> + Send + Sync> BlobReader for F {
     fn read(&self, reference: &str) -> Result<Vec<u8>, Error> {

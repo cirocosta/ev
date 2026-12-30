@@ -787,6 +787,21 @@ pub(crate) struct Encoded {
     pub(crate) items: Vec<u8>,
     /// How many of its images, the earliest, are notes in `items`.
     pub(crate) left_out: usize,
+    /// Only shown images need a reader. Never retain the reader itself.
+    pub(crate) reader: Option<std::sync::Weak<dyn crate::BlobReader>>,
+}
+impl Encoded {
+    pub(crate) fn available(&self, request: &Request) -> bool {
+        let Some(previous) = &self.reader else {
+            return true;
+        };
+        request.blobs.as_ref().is_some_and(|reader| {
+            previous.ptr_eq(&Arc::downgrade(reader))
+                && self.message.attachments[self.left_out..]
+                    .iter()
+                    .all(|image| reader.can_reuse(&image.r#ref))
+        })
+    }
 }
 /// What `sent` holds for `message` at `index`, if a request leaving out
 /// `left_out` of its images sends the same again.
@@ -856,7 +871,9 @@ fn encode(
         let mut index = 0;
         for message in images::messages(request) {
             let left_out = images.left_out(&message);
-            if let Some(sent) = reused(sent, index, &message, left_out) {
+            if let Some(sent) =
+                reused(sent, index, &message, left_out).filter(|entry| entry.available(request))
+            {
                 join(&mut json, start, &sent.items);
             } else {
                 let mut values = Vec::new();
@@ -874,6 +891,7 @@ fn encode(
                     serde_json::to_writer(&mut json, value)?;
                 }
                 let entry = complete.then(|| Encoded {
+                    reader: images.reader(&message, left_out, None),
                     message,
                     items: json[offset..].to_vec(),
                     left_out,
