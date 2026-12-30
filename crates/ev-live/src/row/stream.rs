@@ -11,18 +11,10 @@
 //! A delta parses only from the line where the last top-level block
 //! starts, so its cost follows the size of that block, not of the answer.
 //!
-//! A last block that is one long paragraph or one open code fence would
-//! still grow with the answer, so a live one is cut: once its source
-//! passes [`CUT`] bytes (an open code fence: 40 lines, the rule's own row)
-//! the part before a sentence end (or the 40th line) becomes final rows
-//! of its own, and the parse goes on from the
-//! cut over the remainder. A delta then costs the size of the remainder,
-//! at most about [`CUT`] bytes plus one sentence or line, and the rows
-//! before it are never built again. The cut is the shape the 40-line
-//! rule already gives a long block (rows one after another, code rows
-//! numbered by `first_line`), so a painter sees nothing new. The cut
-//! belongs to the live rows only: inline marks do not span it, and the
-//! recorded message, which parses whole, replaces the rows when it comes.
+//! Long paragraphs resume after a sentence ending beyond [`CUT`] bytes.
+//! In an open code fence the parser already made numbered rows. The next
+//! delta resumes from the first row that could still change. SVGs stay
+//! whole until their normalized source exceeds the renderer's limit.
 //! Lists with single-line bullets and up to one level of children reuse
 //! rows before the last parent group. Plain quotes keep the last paragraph
 //! provisional. A table is read from its last row on (`table_tail`).
@@ -42,7 +34,7 @@ mod table_tail;
 use plain_tail::PlainTail;
 use table_tail::{TableTail, set_shape};
 
-/// How many bytes of a live paragraph or code block pass before a cut.
+/// How many bytes of a live paragraph pass before a cut.
 pub const CUT: usize = 2048;
 
 /// How the text from `tail_from` is read.
@@ -57,14 +49,6 @@ enum Resume {
     /// with its line end, goes before the text, and `lines` lines of code
     /// came before it.
     Fence { opener: String, lines: u32 },
-}
-
-/// A cut of the last block: the rows before it, and how to read on.
-struct Cut {
-    /// Bytes of the block's source before the cut.
-    at: usize,
-    rows: Vec<TextBlock>,
-    resume: Resume,
 }
 
 /// The rows of the streaming text, and where the next parse starts.
@@ -165,20 +149,28 @@ impl StreamState {
                 ),
                 _ => (0, 0),
             };
-            // a block that begins here is fresh, whatever came before.
-            let resume = if keep > 0 {
-                &Resume::Fresh
-            } else {
-                &self.resume
-            };
-            if let Some(cut) = cut(&parsed.blocks[keep..], &src[line..], resume) {
-                for block in parsed.blocks.drain(..keep).chain(cut.rows) {
+            let rows = &parsed.blocks[keep..];
+            let block = &src[line..];
+            if let Some((frozen, at, resume)) = cut_fence(rows, block) {
+                // The parser already built all numbered rows. Keep them
+                // and advance once, even if a delta added many rows.
+                self.resume = resume;
+                self.plain_tail = PlainTail::default();
+                break (
+                    parsed.blocks,
+                    keep + frozen,
+                    self.tail_from + line + at - prefix_len,
+                );
+            }
+            if let Some(at) = cut_paragraph(rows, block) {
+                let prefix = markdown::parse(&block[..at], Role::Answer);
+                for block in parsed.blocks.drain(..keep).chain(prefix.blocks) {
                     out.put(block);
                 }
                 // the cut is `at` bytes into the block, `line` into `src`,
                 // and `prefix_len` of those are not in `text`.
-                self.tail_from += line + cut.at - prefix_len;
-                self.resume = cut.resume;
+                self.tail_from += line + at - prefix_len;
+                self.resume = Resume::Paragraph;
                 self.plain_tail = PlainTail::default();
                 self.frozen = out.next;
                 continue;
@@ -335,26 +327,13 @@ fn parse_tail<'a>(tail: &'a str, resume: &Resume) -> (Cow<'a, str>, Parsed, usiz
     // an open fence is read without the parser, whose fixed cost would
     // be paid again by every delta.
     let parsed = open_fence_rows(&src, before).unwrap_or_else(|| {
-        let mut parsed = if before == 0 {
+        if before == 0 {
             markdown::parse(&src, Role::Answer)
         } else {
-            markdown::parse_fence_chunk(&src)
-        };
-        number_from(&mut parsed, before);
-        parsed
+            markdown::parse_fence_chunk(&src, before)
+        }
     });
     (src, parsed, prefix_len)
-}
-
-/// Numbers the code rows of the block a resumed fence continues from
-/// line `lines` + 1.
-fn number_from(parsed: &mut Parsed, lines: u32) {
-    let end = parsed.tops.get(1).map_or(parsed.blocks.len(), |t| t.first);
-    for block in &mut parsed.blocks[..end] {
-        if let BlockKind::Code { first_line, .. } = &mut block.kind {
-            *first_line += lines;
-        }
-    }
 }
 
 /// The rows of `src` when it is an open code fence of at most
@@ -363,10 +342,15 @@ fn number_from(parsed: &mut Parsed, lines: u32) {
 fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     let (opener, lang) = open_fence(src)?;
     // Let the parser decode language labels that may name a visual fence.
-    if lang == "mermaid" || lang.contains(['&', '\\']) {
+    if lang.eq_ignore_ascii_case("mermaid") || lang.contains(['&', '\\']) {
         return None;
     }
     let body = &src[opener.len()..];
+    // The parser omits a final line that could still be the indentation
+    // of a closing fence.
+    if body.ends_with(' ') && matches!(body.rsplit('\n').next(), Some(" " | "  " | "   ")) {
+        return None;
+    }
     let lines = body.split('\n').count() - usize::from(body.ends_with('\n'));
     if lines > MAX_LINES {
         return None;
@@ -378,6 +362,10 @@ fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
         let mut text = String::with_capacity(body.len());
         for line in body.split_inclusive('\n') {
             let strip = line.len() - line.trim_start_matches(' ').len();
+            // Removing part of a tab changes the remaining columns to spaces.
+            if strip < indent && line.as_bytes().get(strip) == Some(&b'\t') {
+                return None;
+            }
             text.push_str(&line[strip.min(indent)..]);
         }
         Cow::Owned(text)
@@ -401,94 +389,73 @@ fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     Some(parsed)
 }
 
-/// Where to cut the last block (`rows` are its rows, `src` its source),
-/// if it is a paragraph past [`CUT`] bytes or an open code fence past
-/// [`MAX_LINES`] lines.
-fn cut(rows: &[TextBlock], src: &str, resume: &Resume) -> Option<Cut> {
-    match &rows.first()?.kind {
-        // an unfinished line after the paragraph is not the paragraph's.
-        BlockKind::Paragraph
-            if rows[0].indent == 0
-                && src.len() >= CUT + 2
-                && rows.iter().all(|row| row.kind == BlockKind::Paragraph) =>
-        {
-            cut_paragraph(src)
-        }
-        // A one-row SVG may still grow into a renderable picture. Only a
-        // split SVG (or one already resumed as code) can freeze a prefix.
-        BlockKind::Code { lang, first_line }
-            if lang.as_ref() != "svg"
-                || *first_line > 1
-                || matches!(rows.get(1).map(|b| &b.kind), Some(BlockKind::Code { first_line, .. }) if *first_line > 1) =>
-        {
-            cut_fence(src, resume, lang.as_ref() == "svg" && *first_line == 1)
-        }
-        _ => None,
-    }
-}
-
 /// After the first sentence end at or past [`CUT`] bytes that is followed
 /// by a space and a letter: there the remainder reads as a paragraph and
 /// nothing Markdown reads at the start of a line can follow.
-fn cut_paragraph(src: &str) -> Option<Cut> {
+fn cut_paragraph(rows: &[TextBlock], src: &str) -> Option<usize> {
+    // An unfinished line after the paragraph is not the paragraph's.
+    if src.len() < CUT + 2
+        || rows.first()?.indent != 0
+        || !rows.iter().all(|row| row.kind == BlockKind::Paragraph)
+    {
+        return None;
+    }
     let bytes = src.as_bytes();
-    let from = CUT;
-    let at = (from..bytes.len().saturating_sub(2)).find(|&i| {
+    let at = (CUT..bytes.len() - 2).find(|&i| {
         matches!(bytes[i], b'.' | b'?' | b'!')
             && bytes[i + 1] == b' '
             && src[i + 2..].chars().next().is_some_and(char::is_alphabetic)
-    })? + 2;
-    Some(Cut {
-        at,
-        rows: markdown::parse(&src[..at], Role::Answer).blocks,
-        resume: Resume::Paragraph,
-    })
+    })?;
+    Some(at + 2)
 }
 
-/// After the [`MAX_LINES`]th line of an open fence's code, when a line
-/// follows: the rows of the piece are the row the whole fence has there,
-/// so what is recorded later keeps them.
-fn cut_fence(src: &str, resume: &Resume, first_svg_cut: bool) -> Option<Cut> {
-    let (opener, lang) = open_fence(src)?;
-    if lang == "mermaid" {
+/// The completed rows of an open fence, their source bytes and how to
+/// resume. A one-row SVG can still become a picture, so it stays live.
+fn cut_fence(rows: &[TextBlock], src: &str) -> Option<(usize, usize, Resume)> {
+    let BlockKind::Code { lang, first_line } = &rows.first()?.kind else {
         return None;
-    }
-    if first_svg_cut {
-        // A trailing CR may be the first half of CRLF and disappear from
-        // the normalized source on the next delta.
-        if src.ends_with('\r') {
-            return None;
-        }
-        let mark = opener.trim_start_matches(' ').as_bytes()[0];
-        let line = src.rsplit('\n').next()?;
-        let marks = line.trim_start_matches(' ');
-        // A partial closing line can temporarily push an SVG over its
-        // source limit. Do not freeze numbered rows until it is body text.
-        if !line.is_empty() && line.len() - marks.len() <= 3 && marks.bytes().all(|b| b == mark) {
-            return None;
-        }
-    }
-    let mut at = opener.len();
-    for _ in 0..MAX_LINES {
-        at += src[at..].find('\n')? + 1;
-    }
-    if at >= src.len() {
-        return None;
-    }
-    let before = match resume {
-        Resume::Fence { lines, .. } => *lines,
-        _ => 0,
     };
-    let mut parsed = markdown::parse_fence_chunk(&src[..at]);
-    number_from(&mut parsed, before);
-    Some(Cut {
+    if rows.len() < 2 {
+        return None;
+    }
+    let (opener, _) = open_fence(src)?;
+    let mark = opener.trim_start_matches(' ').as_bytes()[0];
+    let line = src.rsplit('\n').next()?;
+    let marks = line.trim_start_matches(' ');
+    let partial_close =
+        !marks.is_empty() && line.len() - marks.len() <= 3 && marks.bytes().all(|b| b == mark);
+    let last = &rows.last()?.text;
+    if lang.as_ref() == "svg" && *first_line == 1 && (partial_close || line.ends_with('\r')) {
+        // A closing line can disappear, as can the CR of a split CRLF.
+        // Count normalized bytes, including newlines between code rows.
+        let bytes = rows.iter().map(|r| r.text.len()).sum::<usize>() + rows.len() - 1;
+        let pending = if partial_close {
+            last.rsplit('\n').next()?.len() + 1
+        } else {
+            1
+        };
+        if bytes <= markdown::SVG_SOURCE_LIMIT + pending {
+            return None;
+        }
+    }
+    // If the only line in the last row becomes the closing fence, the
+    // preceding row must become live again.
+    let frozen = rows.len() - 1 - usize::from(partial_close && !last.contains('\n'));
+    if frozen == 0 {
+        return None;
+    }
+    let BlockKind::Code { first_line, .. } = rows[frozen].kind else {
+        return None;
+    };
+    let at = memchr::memchr_iter(b'\n', src.as_bytes()).nth(frozen * MAX_LINES)? + 1;
+    Some((
+        frozen,
         at,
-        rows: parsed.blocks,
-        resume: Resume::Fence {
+        Resume::Fence {
             opener: opener.to_owned(),
-            lines: before + u32::try_from(MAX_LINES).unwrap_or(40),
+            lines: first_line - 1,
         },
-    })
+    ))
 }
 
 /// The opening line of `src` with its line end, and the fence's language,
@@ -634,14 +601,49 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_svg_advances_even_at_an_ambiguous_line_end() {
+        let row = format!("{}\r\n", "x".repeat(3300));
+        let prefix = format!("  ~~~svg\r\n{}", row.repeat(81));
+        for end in ["x\r", " ", "   ~~"] {
+            let text = format!("{prefix}{end}");
+            let mut stream = StreamState::default();
+            stream.update(RowId(10), 1, &text, &mut || 1);
+            assert!(stream.tail_from > 256 * 1024, "stalled on {end:?}");
+            let closed = format!("{text}\n~~~\n");
+            streams_as_whole(&closed, [text.len(), closed.len()]);
+        }
+    }
+
+    #[test]
+    fn a_partial_close_at_a_code_row_boundary_can_still_disappear() {
+        for count in [80, 81] {
+            let prefix = format!("~~~rust\n{}", "line\n".repeat(count));
+            for suffix in ["   ~~~\n", " ~~~\n"] {
+                streams_as_parsed(&format!("{prefix}{suffix}"), prefix.len() - 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_resumed_fence_strips_indentation_across_a_tab() {
+        let prefix = format!("  ~~~rust\n{}", "line\n".repeat(81));
+        streams_as_parsed(&format!("{prefix}\tcont\n~~~\n"), prefix.len() - 1);
+    }
+
+    #[test]
     fn an_svg_at_the_source_limit_can_close_across_deltas() {
-        for marks in ["```", "~~~~"] {
+        for (marks, indent, eol) in [("```", "", "\n"), ("~~~~", "  ", "\r\n")] {
             let mut body = format!("<svg viewBox='0 0 10 10'>\n{}<!--", "\n".repeat(40));
             let end = "--></svg>";
             body.push_str(&" ".repeat(256 * 1024 - body.len() - end.len()));
             body.push_str(end);
-            let prefix = format!("{marks}svg\n{body}\n");
+            let lines = body.replace('\n', &format!("{eol}{indent}"));
+            let prefix = format!("{indent}{marks}svg{eol}{indent}{lines}{eol}");
             let text = format!("{prefix} {marks}\n\nAfter the figure.");
+            assert_eq!(
+                markdown::parse(&text, Role::Answer).blocks[0].text.len(),
+                body.len()
+            );
             let n = prefix.len();
             streams_as_whole(&text, (n..=n + 1 + marks.len()).chain([text.len()]));
         }
@@ -960,6 +962,7 @@ mod tests {
         assert!(open_fence_rows("```\na\n```\n", 0).is_none());
         assert!(open_fence_rows("```\na\n````\nb", 0).is_none());
         assert!(open_fence_rows("```mermaid\na\n", 0).is_none());
+        assert!(open_fence_rows("```Mermaid\na\n", 0).is_none());
         let long = format!("```\n{}", "x\n".repeat(41));
         assert!(open_fence_rows(&long, 0).is_none());
         let fits = format!("```\n{}", "x\n".repeat(40));
@@ -979,6 +982,22 @@ mod tests {
 #[cfg(all(test, feature = "perf"))]
 mod perf_tests {
     use super::*;
+
+    #[test]
+    fn crossing_the_svg_limit_parses_the_fence_once() {
+        let line = format!("{}\n", "x".repeat(256));
+        let mut text = format!("~~~svg\n{}", line.repeat(1024));
+        let mut stream = StreamState::default();
+        markdown::work::start();
+        stream.update(RowId(10), 1, &text, &mut || 1);
+        let (read, _) = markdown::work::finish();
+        assert_eq!(read, text.len());
+        assert_eq!(stream.rows().len(), 26);
+        text.push_str("next\r");
+        markdown::work::start();
+        stream.update(RowId(10), 1, &text, &mut || 2);
+        assert_eq!(markdown::work::finish().0, 0);
+    }
 
     #[test]
     fn an_atx_heading_does_not_reparse_the_list_above() {

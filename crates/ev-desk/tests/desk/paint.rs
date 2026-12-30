@@ -2730,7 +2730,7 @@ fn a_multiline_svg_fence_renders_past_the_code_row_limit() {
     let bench = Bench::new();
     let src = format!(
         "```svg\n<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'>\n{}<rect width='200' height='100'/>\n</svg>\n```",
-        "\n".repeat(40)
+        "\n".repeat(38)
     );
     let row = only(&markdown(&src, Role::Answer));
     let drawn = settled(&bench, &row, 780.0);
@@ -2739,7 +2739,8 @@ fn a_multiline_svg_fence_renders_past_the_code_row_limit() {
     assert!(drawn.has_text("Source"));
     let source = bench.paint(&row.showing_source(), 780.0, 2.0);
     assert!(source.has_text("<svg"));
-    assert!(source.chunk.images().is_empty());
+    assert!(source.has_text("</svg>"));
+    assert_eq!(source.chunk.images(), []);
 }
 
 #[test]

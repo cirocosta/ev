@@ -26,6 +26,9 @@ use super::columns::Columns;
 use super::html;
 use super::model::{Align, BlockKind, Role, Span, SpanStyle, TableShape};
 
+/// Keep renderable SVGs whole up to `ev_visuals::MAX_SOURCE`.
+pub(super) const SVG_SOURCE_LIMIT: usize = 256 * 1024;
+
 /// Bytes that Markdown does not read in a line that starts with a letter:
 /// letters, digits, spaces, and a few marks of prose.
 static PROSE: [bool; 256] = {
@@ -132,11 +135,11 @@ pub(crate) mod work {
 }
 
 /// Parses a piece of a fence already committed to numbered code rows.
-pub(super) fn parse_fence_chunk(src: &str) -> Parsed {
+pub(super) fn parse_fence_chunk(src: &str, lines_before: u32) -> Parsed {
     #[cfg(feature = "perf")]
     work::add(src.len(), 0);
     let mut builder = Builder::new(Role::Answer);
-    builder.split_first_svg = true;
+    builder.lines_before = lines_before;
     build(src, builder)
 }
 
@@ -224,7 +227,7 @@ struct Builder {
     quote: u8,
     item: Option<ItemMark>,
     code: Option<CodeState>,
-    split_first_svg: bool,
+    lines_before: u32,
     table: Option<TableState>,
     cells: Vec<Range<u32>>,
     cell_start: usize,
@@ -251,7 +254,7 @@ impl Builder {
             quote: 0,
             item: None,
             code: None,
-            split_first_svg: false,
+            lines_before: 0,
             table: None,
             cells: Vec::new(),
             cell_start: 0,
@@ -669,10 +672,11 @@ impl Builder {
         }
     }
 
-    /// A code block as rows of at most 40 lines, or one diagram.
+    /// A code block as numbered rows, or a single visual.
     fn code_rows(&mut self, code: &CodeState) {
         let indent = self.indent();
-        let split_svg = std::mem::take(&mut self.split_first_svg);
+        // Only the first fence of a resumed parse continues existing rows.
+        let mut first_line = 1 + std::mem::take(&mut self.lines_before);
         let mut text = code.text.as_str();
         let owned;
         if text.contains('\r') {
@@ -691,15 +695,10 @@ impl Builder {
             ));
             return;
         }
-        // Desk needs the complete SVG. Once it exceeds the rasterizer's
-        // source limit (ev_visuals::MAX_SOURCE), it can stream as code.
-        if code.lang == "svg" && !split_svg && text.len() <= 256 * 1024 {
+        if code.lang == "svg" && first_line == 1 && text.len() <= SVG_SOURCE_LIMIT {
             self.done.blocks.push(block(
                 self.role,
-                BlockKind::Code {
-                    lang,
-                    first_line: 1,
-                },
+                BlockKind::Code { lang, first_line },
                 indent,
                 text,
                 Vec::new(),
@@ -707,7 +706,6 @@ impl Builder {
             return;
         }
         let mut from = 0usize;
-        let mut first_line = 1u32;
         loop {
             let mut end = from;
             let mut seen = 0;
