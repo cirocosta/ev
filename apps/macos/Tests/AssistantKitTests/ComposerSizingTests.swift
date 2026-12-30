@@ -23,7 +23,19 @@ import Testing
 func composerSizingPreservesTheCompleteEditableDraft(width: Double) throws {
     let ui = try DraftWindow(width: width)
     defer { ui.window.contentView = nil }
-    let head = ["ASCII", "🦊🧑🏽‍💻", "देवनागरी", "ภาษาไทย", "བོད་སྐད་", "שלום العربية", "日本語", "A longer thought", "Café", "10th line", "11th line"].joined(separator: "\n") + "\n"
+    let head = [
+        "ASCII",
+        "🦊🧑🏽‍💻",
+        "देवनागरी",
+        "ภาษาไทย",
+        "བོད་སྐད་",
+        "שלום العربية",
+        "日本語",
+        "A longer thought",
+        "Café",
+        "10th line",
+        "11th line",
+    ].joined(separator: "\n") + "\n"
     let tail = String(repeating: "Long tail 🧑🏽‍💻 with actual editable text.\n", count: 500)
     let text = head + tail
     try #require(ComposerSizing.prefix(text) == head)
@@ -35,7 +47,7 @@ func composerSizingPreservesTheCompleteEditableDraft(width: Double) throws {
     let editor = ui.editor
     #expect(ui.field.frame.size == size)
     #expect(editor.string == text)
-    #expect(editor.accessibilityValue() as? String == text)
+    #expect(editor.accessibilityValue() == text)
     let tailRange = NSRange(location: text.utf16.count - 2, length: 1)
     editor.setSelectedRange(tailRange)
     editor.scrollRangeToVisible(tailRange)
@@ -71,7 +83,11 @@ func composerSizingPreservesTheCompleteEditableDraft(width: Double) throws {
     try #require(ComposerSizing.prefix(text) != text)
     ui.type(text)
     let editor = ui.editor
-    editor.setMarkedText("東京かな", selectedRange: NSRange(location: 4, length: 0), replacementRange: editor.selectedRange())
+    editor.setMarkedText(
+        "東京かな",
+        selectedRange: NSRange(location: 4, length: 0),
+        replacementRange: editor.selectedRange(),
+    )
     ui.settle()
     let marked = editor.markedRange()
     let uncommitted = editor.string
@@ -82,5 +98,93 @@ func composerSizingPreservesTheCompleteEditableDraft(width: Double) throws {
         #expect(editor.markedRange() == marked)
         #expect(editor.string == uncommitted)
         #expect(editor.accessibilityVisibleCharacterRange().contains(marked.location))
+    }
+}
+
+@MainActor @Test func composerSizingDoesNotExposeTruncatedProxyToAccessibility() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    let marker = "Sizing proxy must stay hidden"
+    let text = marker + "\n" + String(repeating: "Another visible line 東京\n", count: 500)
+    try #require(ComposerSizing.prefix(text) != text)
+    ui.draft.text = text
+    ui.settle()
+    let root = try #require(ui.window.contentView)
+    var pending: [Any] = [root]
+    var visited = Set<ObjectIdentifier>()
+    var sawEditor = false
+    while let item = pending.popLast(), visited.count < 1000 {
+        let object = item as AnyObject
+        guard visited.insert(ObjectIdentifier(object)).inserted else { continue }
+        let role: NSAccessibility.Role?
+        let value: Any?
+        let children: [Any]?
+        if let view = item as? NSView {
+            role = view.accessibilityRole()
+            value = view.accessibilityValue()
+            children = view.accessibilityChildren()
+            // A never-ordered test window can omit accessibility children
+            // from the host. Also inspect its native subviews directly.
+            pending.append(contentsOf: view.subviews)
+        } else if let element = item as? any NSAccessibilityProtocol {
+            role = element.accessibilityRole()
+            value = element.accessibilityValue()
+            children = element.accessibilityChildren()
+        } else { continue }
+        if role == .textArea, (value as? String) == text { sawEditor = true }
+        if role == .staticText, let value = value as? String {
+            #expect(!value.contains(marker), "The invisible sizing copy must not expose truncated draft content")
+        }
+        pending.append(contentsOf: children ?? [])
+    }
+    #expect(sawEditor, "The native editor still exposes the full accessible value")
+}
+
+@MainActor private func hiddenSizingHeight(_ text: String, width: CGFloat, direction: LayoutDirection) -> CGFloat {
+    let view = Text(text + "\u{200B}")
+        .lineLimit(1 ... 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 5)
+        .font(.system(size: 15))
+        .lineSpacing(3)
+        .frame(width: width)
+        .environment(\.layoutDirection, direction)
+    let host = NSHostingView(rootView: view)
+    host.layoutSubtreeIfNeeded()
+    return host.fittingSize.height
+}
+
+@MainActor @Test func composerSizingMatchesFullProxyAtExplicitWidths() throws {
+    let lines = [
+        "ASCII words",
+        "🧑🏽‍💻🦊",
+        "देवनागरी",
+        "ภาษาไทย",
+        "བོད་སྐད་",
+        "שלום العربية",
+        "日本語",
+        "Café\u{0301}",
+        "longer words",
+        "tenth line 🦊",
+        "eleventh line",
+    ]
+    let tail = String(repeating: "東京 ภาษาไทย 한글 words\n", count: 400)
+    let fixtures = [
+        lines.joined(separator: "\n") + "\n" + tail,
+        lines.joined(separator: "\r\n") + "\r\n" + tail,
+        String(repeating: "W", count: 180) + " " + lines.joined(separator: "\n") + "\n" + tail,
+        String(repeating: "\n", count: 11) + "\u{2069}\u{200D}\u{FE0F}\u{0301}" + tail,
+    ]
+    for text in fixtures {
+        let prefix = ComposerSizing.prefix(text)
+        try #require(prefix != text)
+        for direction: LayoutDirection in [.leftToRight, .rightToLeft] {
+            for width: CGFloat in [80, 140, 175.5, 176, 280, 372, 510, 780, 1020] {
+                let full = hiddenSizingHeight(text, width: width, direction: direction)
+                let bounded = hiddenSizingHeight(prefix, width: width, direction: direction)
+                #expect(abs(full - bounded) <= 0.01)
+            }
+        }
     }
 }
