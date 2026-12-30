@@ -610,35 +610,7 @@ fn remove_owned_retirement(parent: &Path, dead: &Path, generation: &str) -> Resu
     use rustix::{fs as rf, io::Errno};
     use std::os::fd::{AsFd, OwnedFd};
 
-    fn directory(parent: &impl AsFd, name: &std::ffi::OsStr) -> rustix::io::Result<OwnedFd> {
-        let flags =
-            rf::OFlags::RDONLY | rf::OFlags::DIRECTORY | rf::OFlags::NOFOLLOW | rf::OFlags::CLOEXEC;
-        #[cfg(target_os = "linux")]
-        {
-            rf::openat2(
-                parent,
-                name,
-                flags,
-                rf::Mode::empty(),
-                rf::ResolveFlags::NO_XDEV,
-            )
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let child = rf::openat(parent, name, flags, rf::Mode::empty())?;
-            if rf::fstat(parent)?.st_dev != rf::fstat(&child)?.st_dev
-                || rf::fstatfs(parent)?.f_mntonname != rf::fstatfs(&child)?.f_mntonname
-            {
-                return Err(Errno::XDEV);
-            }
-            Ok(child)
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = (parent, name, flags);
-            Err(Errno::NOTSUP)
-        }
-    }
+    use crate::fs::child_directory as directory;
 
     fn same(parent: &impl AsFd, name: &std::ffi::OsStr, child: &impl AsFd) -> Result<()> {
         let found =

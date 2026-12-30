@@ -35,6 +35,41 @@ pub fn check_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Open one child of an owned directory without crossing a link or mount.
+pub(crate) fn child_directory(
+    parent: &impl std::os::fd::AsFd,
+    name: &std::ffi::OsStr,
+) -> rustix::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs as rf;
+    let flags =
+        rf::OFlags::RDONLY | rf::OFlags::DIRECTORY | rf::OFlags::NOFOLLOW | rf::OFlags::CLOEXEC;
+    #[cfg(target_os = "linux")]
+    {
+        rf::openat2(
+            parent,
+            name,
+            flags,
+            rf::Mode::empty(),
+            rf::ResolveFlags::NO_XDEV,
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let child = rf::openat(parent, name, flags, rf::Mode::empty())?;
+        if rf::fstat(parent)?.st_dev != rf::fstat(&child)?.st_dev
+            || rf::fstatfs(parent)?.f_mntonname != rf::fstatfs(&child)?.f_mntonname
+        {
+            return Err(rustix::io::Errno::XDEV);
+        }
+        Ok(child)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (parent, name, flags);
+        Err(rustix::io::Errno::NOTSUP)
+    }
+}
+
 /// Supported nontruncating access to a validated store or lock file.
 #[derive(Debug, Clone, Copy)]
 pub enum OpenMode {

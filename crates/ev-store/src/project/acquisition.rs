@@ -1,3 +1,5 @@
+mod fetch;
+
 use super::Definition;
 use crate::volume::{Spec, Stage, Volume, Volumes};
 use crate::{Error, Result, fs, hex, invalid, random_id, valid_hex};
@@ -164,7 +166,7 @@ impl Provisioner {
         if !absent() || !cache.with_extension("prefetched").is_dir() {
             return Ok(None);
         }
-        let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
+        let _lock = lock(&cache, cancellation).await?;
         if !absent() || !cache.with_extension("prefetched").is_dir() {
             return Ok(None);
         }
@@ -284,7 +286,7 @@ impl Provisioner {
         }
         let hash = hex(&Sha256::digest(repository.as_bytes()));
         let cache = self.cache(&hash);
-        let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
+        let _lock = lock(&cache, cancellation).await?;
         safe_admin(&cache, true)?;
         Ok(run_git(
             &cache,
@@ -306,10 +308,12 @@ impl Provisioner {
         cancellation: &CancellationToken,
     ) -> Result<String> {
         let cache = self.cache(endpoint_hash);
-        let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
+        let (_lock, previous) = lock(&cache, cancellation).await?;
         self.ensure_repository(endpoint, endpoint_hash, cancellation)
             .await?;
-        remove_abandoned(&cache)?;
+        if let Some(previous) = previous {
+            previous.clean(&cache)?;
+        }
         let refspecs = selections
             .iter()
             .map(|(from, branch)| format!("+{from}:{}", cache_ref(branch)))
@@ -333,14 +337,24 @@ impl Provisioner {
             endpoint,
         ];
         args.extend(refspecs.iter().map(String::as_str));
-        if let Err(error) = run_git(&cache, &args, false, cancellation).await {
-            // what a full disk or a cancel cut short can be large.
-            let _ = remove_abandoned(&cache);
+        cancellation_check(cancellation)?;
+        let start = fetch::Start {
+            cache: &cache,
+            selections,
+        };
+        let command = git_command(fetch::Start::command(), &cache, &args, false);
+        if let Err(error) = collect_git_bytes(command, cancellation, Some(start)).await {
+            // Keep the receipt if a helper is still exiting. The next fetch
+            // can retry cleanup without hiding the original failure.
+            if let Ok(Some(previous)) = fetch::pending(&cache) {
+                let _ = previous.clean(&cache);
+            }
             return Err(match error {
                 Error::Cancelled => error,
                 _ => invalid(format!("project fetch failed: {error}")),
             });
         }
+        fetch::forget(&cache)?;
         let selected = run_git(
             &cache,
             &[
@@ -386,7 +400,7 @@ impl Provisioner {
         stdfs::remove_dir(&stage)?;
         {
             let cache = self.cache(&definition.endpoint_hash());
-            let _cache_lock = lock(&cache.with_extension("lock"), cancellation).await?;
+            let _cache_lock = lock(&cache, cancellation).await?;
             safe_admin(&cache, true)?;
             run_git(
                 &cache,
@@ -530,39 +544,11 @@ impl Provisioner {
 /// `a/b`, and the cache may still hold `a` long after the endpoint replaced
 /// it, so the name is a hash.
 fn cache_ref(branch: &str) -> String {
-    format!("refs/ev/{}", hex(&Sha256::digest(branch.as_bytes())))
+    format!("refs/ev/{}", ref_hash(branch))
 }
 
-/// Remove what a fetch that was killed left in the cache: a ref's lock, which
-/// fails every later fetch of that branch, and a partial pack, which only the
-/// garbage collection that ev turns off would remove. The caller holds the
-/// cache's lock, so no fetch of this server still writes them.
-fn remove_abandoned(cache: &Path) -> Result<()> {
-    let remove = |path: &Path| match stdfs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::from(error)),
-        _ => Ok(()),
-    };
-    remove(&cache.join("packed-refs.lock"))?;
-    for directory in ["refs/ev", "objects/pack"] {
-        let entries = match stdfs::read_dir(cache.join(directory)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        for entry in entries {
-            let path = entry?.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "lock")
-                || path
-                    .file_name()
-                    .is_some_and(|name| name.as_encoded_bytes().starts_with(b"tmp_"))
-            {
-                remove(&path)?;
-            }
-        }
-    }
-    Ok(())
+fn ref_hash(branch: &str) -> String {
+    hex(&Sha256::digest(branch.as_bytes()))
 }
 
 /// The deterministic handle and labels of a definition's version volume.
@@ -694,12 +680,15 @@ pub async fn switch_branch(
     Ok(())
 }
 
-async fn lock(path: &Path, cancellation: &CancellationToken) -> Result<File> {
-    let file = fs::open_file(path, fs::OpenMode::ReadWriteCreate)?;
+async fn lock(
+    cache: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(File, Option<fetch::Pending>)> {
+    let file = fs::open_file(&cache.with_extension("lock"), fs::OpenMode::ReadWriteCreate)?;
     loop {
         cancellation_check(cancellation)?;
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok((file, fetch::pending(cache)?)),
             Err(std::fs::TryLockError::WouldBlock) => lock_pause(cancellation).await?,
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
@@ -737,9 +726,12 @@ fn safe_admin(path: &Path, full: bool) -> Result<()> {
     for part in ["", "objects", "refs"] {
         plain_directory(&path.join(part))?;
     }
-    for part in ["objects/info", "objects/pack"] {
-        if path.join(part).try_exists()? {
-            plain_directory(&path.join(part))?;
+    for part in ["objects/info", "objects/pack", "refs/ev"] {
+        match stdfs::symlink_metadata(path.join(part)) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(invalid("unexpected Git administration entry")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
         }
     }
     let mut absent = vec![
@@ -903,9 +895,18 @@ pub(crate) async fn run_git_bytes(
 ) -> Result<Vec<u8>> {
     cancellation_check(cancellation)?;
     let mut command = Command::new("git");
+    command.stdin(Stdio::null());
+    collect_git_bytes(
+        git_command(command, directory, args, fixed),
+        cancellation,
+        None,
+    )
+    .await
+}
+
+fn git_command(mut command: Command, directory: &Path, args: &[&str], fixed: bool) -> Command {
     command
         .current_dir(directory)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
     command.as_std_mut().process_group(0);
@@ -953,28 +954,31 @@ pub(crate) async fn run_git_bytes(
         ]);
     }
     command.args(args);
-    collect_git_bytes(command, cancellation).await
+    command
 }
 
 async fn collect_git_bytes(
     mut command: Command,
     cancellation: &CancellationToken,
+    fetch: Option<fetch::Start<'_>>,
 ) -> Result<Vec<u8>> {
     // a file and not a pipe: an ssh connection that git leaves open for the
     // next command would hold the pipe, and this would wait for it
     let mut errors = tempfile::tempfile()?;
     let mut child = command.stderr(errors.try_clone()?).spawn()?;
-    let mut group = ProcessGroup(Some(
-        child
-            .id()
-            .ok_or_else(|| invalid("Git subprocess has no process ID"))?,
-    ));
+    let pid = child
+        .id()
+        .ok_or_else(|| invalid("Git subprocess has no process ID"))?;
+    let mut group = ProcessGroup(Some(pid));
     let output = child
         .stdout
         .take()
         .ok_or_else(|| invalid("Git subprocess has no output pipe"))?;
     let mut bytes = Vec::new();
     let complete = async {
+        if let Some(start) = fetch {
+            start.release(&mut child, pid).await?;
+        }
         let read = async {
             output.take((64 << 20) + 1).read_to_end(&mut bytes).await?;
             if bytes.len() > 64 << 20 {
@@ -1034,6 +1038,7 @@ mod tests {
     use super::*;
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
+    use tokio::io::AsyncWriteExt as _;
 
     #[tokio::test]
     async fn cancelling_git_reaps_the_child_before_returning() {
@@ -1050,7 +1055,7 @@ mod tests {
         command.as_std_mut().process_group(0);
         let child = tokio::spawn({
             let cancellation = cancellation.clone();
-            async move { collect_git_bytes(command, &cancellation).await }
+            async move { collect_git_bytes(command, &cancellation, None).await }
         });
         let deadline = std::time::Duration::from_secs(5);
         let pid = tokio::time::timeout(deadline, async {
@@ -1084,7 +1089,7 @@ mod tests {
             let mut command = Command::new("sh");
             command.args(["-c", script]).stdout(Stdio::piped());
             command.as_std_mut().process_group(0);
-            let result = collect_git_bytes(command, &CancellationToken::new()).await;
+            let result = collect_git_bytes(command, &CancellationToken::new(), None).await;
             result.unwrap_err().to_string()
         };
         let why = "echo warning: slow >&2; echo \"fatal: cannot read 'https://me:secret@host/a?b@c'\" >&2; exit 128";
@@ -1177,6 +1182,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fetch_never_follows_a_replaced_ref_directory() {
+        let (source, state, outside) = (
+            private_directory(),
+            private_directory(),
+            private_directory(),
+        );
+        git(source.path(), &["init", "-b", "main"], None);
+        git(
+            source.path(),
+            &["commit", "--allow-empty", "-m", "one"],
+            None,
+        );
+        let provisioner = Provisioner::new(state.path()).unwrap();
+        let definition = Definition {
+            repository: source.path().to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let cancel = CancellationToken::new();
+        provisioner.resolve(&definition, &cancel).await.unwrap();
+        let cache = provisioner.cache(&definition.endpoint_hash());
+        let mut gate = fetch::Start::command();
+        gate.as_std_mut().process_group(0);
+        let mut child = gate.kill_on_drop(true).spawn().unwrap();
+        fetch::Start {
+            cache: &cache,
+            selections: &[("refs/heads/main", "main")],
+        }
+        .record(child.id().unwrap())
+        .unwrap();
+        drop(child.stdin.take());
+        assert!(!child.wait().await.unwrap().success());
+        let refs = cache.join("refs/ev");
+        stdfs::rename(&refs, cache.join("saved")).unwrap();
+        symlink(outside.path(), &refs).unwrap();
+        let lock = cache.join(cache_ref("main")).with_extension("lock");
+        let sentinel = outside.path().join(lock.file_name().unwrap());
+        stdfs::write(&sentinel, "keep").unwrap();
+        let result = provisioner.resolve(&definition, &cancel).await;
+        assert!(sentinel.exists());
+        assert!(result.is_err());
+        stdfs::remove_file(&refs).unwrap();
+        stdfs::create_dir(&refs).unwrap();
+        stdfs::write(&lock, "replacement").unwrap();
+        assert!(matches!(
+            provisioner.resolve(&definition, &cancel).await,
+            Err(Error::Conflict(_))
+        ));
+        assert_eq!(stdfs::read_to_string(lock).unwrap(), "replacement");
+    }
+
+    async fn orphan_pack_writer(
+        cache: &Path,
+        unrelated: &[PathBuf],
+    ) -> (tokio::process::Child, PathBuf) {
+        // Simulate a daemon exiting while index-pack is still writing.
+        // Hold its input open after a valid header for one unfinished object.
+        let mut leader = git_command(fetch::Start::command(), cache, &[], true)
+            .spawn()
+            .unwrap();
+        let group = leader.id().unwrap();
+        fetch::Start {
+            cache,
+            selections: &[("refs/heads/main", "main")],
+        }
+        .record(group)
+        .unwrap();
+        let mut command = git_command(Command::new("git"), cache, &["index-pack", "--stdin"], true);
+        command.as_std_mut().process_group(group.cast_signed());
+        let mut writer = command.stdin(Stdio::piped()).spawn().unwrap();
+        leader.kill().await.unwrap();
+        writer
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"PACK\0\0\0\x02\0\0\0\x01")
+            .await
+            .unwrap();
+        let pack = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                for entry in stdfs::read_dir(cache.join("objects/pack")).unwrap() {
+                    let path = entry.unwrap().path();
+                    if !unrelated.contains(&path)
+                        && path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("tmp_pack_")
+                    {
+                        return path;
+                    }
+                }
+                assert!(writer.try_wait().unwrap().is_none());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        (writer, pack)
+    }
+
+    #[tokio::test]
     async fn a_killed_fetch_leaves_nothing_in_the_way() {
         let (source, state) = (private_directory(), private_directory());
         git(source.path(), &["init", "-b", "main"], None);
@@ -1192,20 +1298,46 @@ mod tests {
             .resolve(&definition, &cancellation)
             .await
             .unwrap();
-        // what git leaves when it is killed as it stores objects or a ref.
         let cache = provisioner.cache(&definition.endpoint_hash());
-        let abandoned = [
-            cache.join("objects/pack/tmp_pack_wY6Rr8"),
-            cache.join(cache_ref("main")).with_extension("lock"),
+        let unrelated = [
+            cache.join("objects/pack/tmp_pack_abc123"),
+            cache.join("objects/pack/tmp_other"),
+            cache.join("refs/ev/unrelated.lock"),
+            cache.join(cache_ref("another")).with_extension("lock"),
             cache.join("packed-refs.lock"),
         ];
-        for path in &abandoned {
-            stdfs::write(path, "").unwrap();
+        for path in &unrelated {
+            stdfs::write(path, "keep").unwrap();
         }
+        let lock = cache.join(cache_ref("main")).with_extension("lock");
+        stdfs::write(&lock, "pre-existing").unwrap();
+        assert!(
+            provisioner
+                .resolve(&definition, &cancellation)
+                .await
+                .is_err()
+        );
+        assert_eq!(stdfs::read_to_string(&lock).unwrap(), "pre-existing");
+        assert!(!cache.with_extension("fetch").exists());
+        stdfs::remove_file(&lock).unwrap();
+
+        let (mut writer, pack) = orphan_pack_writer(&cache, &unrelated).await;
+        stdfs::File::create_new(&lock)
+            .unwrap()
+            .set_permissions(stdfs::Permissions::from_mode(0o600))
+            .unwrap();
+        let abandoned = [pack, lock];
+        let busy = provisioner.resolve(&definition, &cancellation).await;
+        assert!(matches!(busy, Err(Error::Conflict(_))), "{busy:?}");
+        assert!(abandoned.iter().all(|path| path.exists()));
+        writer.kill().await.unwrap();
         git(source.path(), &[&commit[..], &["two"]].concat(), None);
         let tip = git(source.path(), &["rev-parse", "main"], None);
         let fetched = provisioner.resolve(&definition, &cancellation).await;
         assert_eq!(fetched.unwrap(), tip);
+        for path in &unrelated {
+            assert!(path.exists(), "{}", path.display());
+        }
         for path in &abandoned {
             assert!(!path.exists(), "{}", path.display());
         }
