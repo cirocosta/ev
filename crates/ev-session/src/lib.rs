@@ -488,6 +488,9 @@ pub struct Session {
     skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
     lifecycle: Mutex<()>,
+    /// Orders this child's initial task submission against its parent's stop.
+    /// Take before either session's inner lock, never while holding one.
+    local_launch: Mutex<()>,
     /// An `ask` of the turn's last tool calls came back with the user's
     /// reply: set where the reply is recorded, taken by the run loop.
     ask_answered: AtomicBool,
@@ -678,6 +681,7 @@ impl Session {
             blob_lock: Mutex::new(()),
             ask_answered: AtomicBool::new(false),
             lifecycle: Mutex::new(()),
+            local_launch: Mutex::default(),
             manager: Mutex::new(Some(Arc::downgrade(&manager.0))),
             follower: Mutex::default(),
             observer_cancel: Arc::default(),

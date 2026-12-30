@@ -440,6 +440,68 @@ fn a_stop_before_a_local_child_launches_starts_nothing() {
 }
 
 #[test]
+fn a_stop_while_local_creation_waits_never_starts_the_task() {
+    stop_while_creating(false);
+}
+
+#[test]
+fn an_immediate_stop_while_local_creation_waits_never_starts_the_task() {
+    stop_while_creating(true);
+}
+
+fn stop_while_creating(now: bool) {
+    let fixture = Fixture::new();
+    let parent = fixture.session("stopper", &new_id(), None);
+    let id = child_of(&parent, "worker");
+    let ops = &fixture.manager.operations;
+    let held = ops.reserve(ops.admit(&id), &id);
+    let task = json!({"task":"work","provider":"test","model":"worker"});
+    let started = delegate(&parent, "worker", task);
+    assert!(!started.failed, "{}", started.text);
+    assert!(ops.wait_for_admission_waiter(&id));
+    let result = delegate(
+        &parent,
+        "stop",
+        json!({"action":"stop","session":id,"now":now}),
+    );
+    assert!(!result.failed, "{}", result.text);
+    assert!(result.text.contains("stopped before it started"));
+    drop(held);
+    wait(|| delegation_terminal(&parent, &id));
+    let child = fixture.manager.get(&id).unwrap();
+    assert_eq!(
+        kinds(&child, "turn.start"),
+        Vec::<Value>::new(),
+        "now={now}"
+    );
+    assert!(fixture.script("worker").requests().is_empty());
+    assert_eq!(status_of(&parent, &id), "interrupted");
+    assert_eq!(
+        parent
+            .reconciled_subagent_budget(&AtomicBool::new(false))
+            .unwrap()
+            .active,
+        0
+    );
+}
+
+#[test]
+fn a_stop_that_cannot_be_recorded_cannot_promise_an_idle_task_wont_run() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("stopper", &new_id(), None);
+    let child = fixture.child(&parent, "worker", "worker");
+    lock(&parent.inner).journal.fail_next_sync();
+    let result = delegate(&parent, "stop", stop(&id_of(&child)));
+    assert!(result.failed, "{}", result.text);
+    assert!(
+        result.text.contains("interruption is not verified"),
+        "{}",
+        result.text
+    );
+    assert_eq!(kinds(&child, "input"), Vec::<Value>::new());
+}
+
+#[test]
 fn an_immediate_stop_of_an_unaccepted_local_task_is_not_acknowledged_as_interrupted() {
     let fixture = Fixture::new();
     let parent = fixture.session("stopper", &new_id(), None);
@@ -459,23 +521,30 @@ fn an_immediate_stop_of_an_unaccepted_local_task_is_not_acknowledged_as_interrup
     assert!(recorded(&parent, |e| e["delegation"]["stop"] == true).is_some());
     let task = crate::delegation::derive(&format!("{id}/task"));
     assert!(!lock(&child.inner).state.seen(&task));
-    assert!(fixture.script("worker").requests().is_empty());
+    check_stopped_on_resume(&fixture, &parent, &child);
 }
 
 #[test]
-fn a_task_submitted_after_its_stop_is_interrupted() {
+fn a_local_task_stopped_before_submission_is_discarded_without_a_turn() {
     let fixture = Fixture::new();
     let parent = fixture.session("stopper", &new_id(), None);
     let id = child_of(&parent, "worker");
     // as when the launch has created it, and not yet submitted its task.
     let child = fixture.child(&parent, "worker", "worker");
-    hold(&fixture.script("worker"));
-    delegate(&parent, "stop", stop(&id));
+    let result = delegate(&parent, "stop", stop(&id));
+    assert!(!result.failed, "{}", result.text);
+    check_stopped_on_resume(&fixture, &parent, &child);
+}
+
+fn check_stopped_on_resume(fixture: &Fixture, parent: &Arc<Session>, child: &Arc<Session>) {
+    let id = id_of(child);
     parent.resume_delegations();
-    wait(|| status_of(&parent, &id) == "interrupted");
+    wait(|| status_of(parent, &id) == "interrupted");
     let task = crate::delegation::derive(&format!("{id}/task"));
     assert!(lock(&child.inner).state.seen(&task));
-    wait(|| lock(&child.inner).state.turn.is_none());
+    assert_eq!(kinds(child, "turn.start"), Vec::<Value>::new());
+    assert_eq!(kinds(child, "discard").len(), 1);
+    assert!(fixture.script("worker").requests().is_empty());
 }
 
 #[test]
