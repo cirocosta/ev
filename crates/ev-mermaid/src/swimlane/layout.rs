@@ -158,16 +158,21 @@ impl Bands {
         }
     }
 
-    fn row_usage(&self, nodes: &[CNode], row: &[usize], sideways: bool, sep: f64) -> Vec<f64> {
-        let mut used = vec![0.; nodes.len()];
+    fn row_usage(
+        &self,
+        nodes: &[CNode],
+        row: &[usize],
+        sideways: bool,
+        sep: f64,
+        used: &mut [f64],
+    ) {
         for &i in row {
             used[self.slots[i]] +=
                 (if sideways { nodes[i].h } else { nodes[i].w }) + 2. * self.depth[i] + sep;
         }
-        used
     }
 
-    fn reserve_slots(&mut self, nodes: &[CNode], sideways: bool, sep: f64) {
+    fn reserve_slots(&mut self, nodes: &[CNode], sideways: bool, sep: f64, used: &mut [f64]) {
         self.slots = (0..nodes.len())
             .map(|i| {
                 if nodes[i].is_group {
@@ -181,9 +186,10 @@ impl Bands {
         self.slot_offset = vec![0.; nodes.len()];
         self.lane_width = vec![0.; self.lanes.len().max(1)];
         for row in &self.rows {
-            let used = self.row_usage(nodes, row, sideways, sep);
-            for (width, used) in self.slot_width.iter_mut().zip(used) {
-                *width = width.max(used);
+            self.row_usage(nodes, row, sideways, sep, used);
+            for &i in row {
+                let slot = self.slots[i];
+                self.slot_width[slot] = self.slot_width[slot].max(std::mem::take(&mut used[slot]));
             }
         }
         // ancestry order keeps every subtree contiguous even when declarations
@@ -210,7 +216,10 @@ pub(super) fn layout(nodes: &mut [CNode], edges: &mut [CEdge], dir: Dir, opt: &O
     }
     let mut bands = Bands::new(nodes, edges, dir);
     let sideways = !dir.vertical();
-    bands.reserve_slots(nodes, sideways, opt.node_sep);
+    // The two phases touch the same slot IDs, so share one zeroed scratch
+    // array across all ranks. Each phase clears the slots it consumes.
+    let mut used = vec![0.; nodes.len()];
+    bands.reserve_slots(nodes, sideways, opt.node_sep, &mut used);
     let separated = edges.iter().any(|e| {
         bands.lane_of[e.src] != bands.lane_of[e.dst]
             && nodes[e.src].is_group
@@ -219,6 +228,7 @@ pub(super) fn layout(nodes: &mut [CNode], edges: &mut [CEdge], dir: Dir, opt: &O
     let (starts, header, margin) = lane_bands(nodes, edges, &bands, sideways, separated);
     let count = starts.len() - 1;
     let (top, bottom, mut length) = rank_bands(nodes, edges, &bands, header, sideways, opt);
+    let mut cursor = vec![0.; nodes.len()];
     for (r, row) in bands.rows.iter().enumerate() {
         place_row(
             nodes,
@@ -230,6 +240,8 @@ pub(super) fn layout(nodes: &mut [CNode], edges: &mut [CEdge], dir: Dir, opt: &O
             sideways,
             top[r].midpoint(bottom[r]),
             opt.node_sep,
+            &mut used,
+            &mut cursor,
         );
     }
     if sideways {
@@ -423,9 +435,10 @@ fn place_row(
     sideways: bool,
     along: f64,
     sep: f64,
+    used: &mut [f64],
+    cursor: &mut [f64],
 ) {
-    let used = bands.row_usage(nodes, row, sideways, sep);
-    let mut cursor = vec![0.; nodes.len()];
+    bands.row_usage(nodes, row, sideways, sep, used);
     for &i in row {
         let slot = bands.slots[i];
         let lane = bands.lane_of[i];
@@ -449,6 +462,8 @@ fn place_row(
             nodes[i].h = nodes[i].h.max(nodes[i].pad_top + PAD);
         }
         cursor[slot] += cross + 2. * bands.depth[i] + sep;
+        // The first loop is finished with usage, so reset only touched slots.
+        used[slot] = 0.;
     }
 }
 
