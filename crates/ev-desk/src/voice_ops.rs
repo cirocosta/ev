@@ -24,6 +24,7 @@ pub enum Act {
     Unmute,
     Cut,
     End,
+    RetryRelease(u64),
 }
 
 struct Start {
@@ -95,7 +96,7 @@ fn label(phase: Phase) -> &'static str {
 // still be active in a different tab during a move.
 #[derive(Copy, Clone)]
 pub(crate) enum ComposerVoice<'a> {
-    Checking,
+    Checking(Option<&'a State>),
     Room(&'a State, Option<[f32; 5]>),
 }
 
@@ -103,6 +104,17 @@ impl VoiceUi {
     fn pending_for(&self, key: &SessionKey) -> bool {
         self.checking.as_ref().is_some_and(|c| c.start.key == *key)
             || self.next.as_ref().is_some_and(|n| n.start.key == *key)
+    }
+
+    // The source tab may already be closed. Let the destination retry
+    // just the release that is blocking its checked move.
+    fn blocked_move(&self, key: &SessionKey, state: &State) -> bool {
+        state.phase == Phase::Ending
+            && !state.message.is_empty()
+            && self
+                .next
+                .as_ref()
+                .is_some_and(|next| next.start.key == *key && next.release == state.attempt)
     }
 
     /// The picker's choices: a held check for this session, even one that
@@ -140,7 +152,9 @@ impl VoiceUi {
         voice: Option<&Voice>,
     ) -> Option<ComposerVoice<'a>> {
         if self.pending_for(key) {
-            Some(ComposerVoice::Checking)
+            Some(ComposerVoice::Checking(
+                self.blocked_move(key, state).then_some(state),
+            ))
         } else if state.key.as_ref() == Some(key) && state.phase != Phase::Off {
             let level = voice
                 .filter(|_| meter_enabled(state))
@@ -166,8 +180,12 @@ impl ComposerVoice<'_> {
         field: Option<Id>,
     ) -> Option<Act> {
         let (name, level, stop, icon, action) = match self {
-            Self::Checking => (
-                "Checking Live Voice…",
+            Self::Checking(blocked) => (
+                if blocked.is_some() {
+                    "Live Voice release unconfirmed"
+                } else {
+                    "Checking Live Voice…"
+                },
                 None,
                 "Cancel Live Voice",
                 Icon::Square,
@@ -247,11 +265,19 @@ impl ComposerVoice<'_> {
     }
 
     pub(crate) fn recovery(self, ui: &mut Ui, styles: &Styles) -> Option<Act> {
-        let Self::Room(state, _) = self else {
-            return None;
+        let (state, recovery) = match self {
+            Self::Checking(None) => return None,
+            Self::Checking(Some(state)) => (
+                state,
+                Some(("Retry release", Act::RetryRelease(state.attempt))),
+            ),
+            Self::Room(state, _) => (
+                state,
+                matches!(state.phase, Phase::Interrupted | Phase::Error)
+                    .then_some(("Rejoin", Act::Start)),
+            ),
         };
-        let stopped = matches!(state.phase, Phase::Interrupted | Phase::Error);
-        if state.message.is_empty() && !stopped {
+        if state.message.is_empty() && recovery.is_none() {
             return None;
         }
         let mut action = None;
@@ -267,16 +293,16 @@ impl ComposerVoice<'_> {
                     &state.message
                 };
                 ui.label(Id::new("detail"), text, &styles.label, true);
-                if stopped
+                if let Some((title, retry)) = recovery
                     && controls::text_button(
                         ui,
-                        Id::new("rejoin"),
-                        "Rejoin",
+                        Id::new(title),
+                        title,
                         &styles.label,
                         ev_ui::Edges::xy(space::S8, space::S4),
                     )
                 {
-                    action = Some(Act::Start);
+                    action = Some(retry);
                 }
             },
         );
@@ -448,6 +474,12 @@ impl Desk {
                     },
                     &state,
                 );
+                return;
+            }
+            Act::RetryRelease(attempt) => {
+                if state.attempt == attempt && self.voice_ui.blocked_move(key, &state) {
+                    self.voice.end();
+                }
                 return;
             }
             Act::End if self.voice_ui.pending_for(key) => {
@@ -739,7 +771,7 @@ impl Desk {
                 Act::Unmute => {
                     matches!(state.phase, Phase::Listening | Phase::Speaking) && !state.muted
                 }
-                Act::Cut => false,
+                Act::Cut | Act::RetryRelease(_) => false,
             };
             if accepted
                 && r.attempt == state.attempt

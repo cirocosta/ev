@@ -85,7 +85,10 @@ fn state(rig: &mut Rig, key: &SessionKey) -> Arc<SessionSnap> {
         .load()
 }
 fn words(rig: &mut Rig, key: &SessionKey) -> Vec<String> {
-    state(rig, key)
+    voice_words(&state(rig, key))
+}
+fn voice_words(snapshot: &SessionSnap) -> Vec<String> {
+    snapshot
         .rows
         .iter()
         .filter_map(|row| match row.body.as_ref() {
@@ -437,6 +440,26 @@ async fn scenario() {
     rig.desk().fixture_voice_action(&key_a, "end", &wav_a);
     let retry = Request::next(&a, "DELETE", &format!("{BASE}/r?generation=5")).await;
     assert_eq!(retry.attempt, checked);
+
+    // Closing A asks once more for release. If that fails too, B must
+    // offer a retry without reopening A or admitting B prematurely.
+    let history = rig.desk().tabs().get(tab_a).unwrap().data.slot().clone();
+    rig.desk().close_tab(tab_a);
+    assert!(rig.desk().tabs().find(&key_a).is_none());
+    reply(retry, "500 Internal Server Error", "{}").await;
+    let closing = Request::next(&a, "DELETE", &format!("{BASE}/r?generation=5")).await;
+    assert_eq!(closing.attempt, checked);
+    reply(closing, "500 Internal Server Error", "{}").await;
+    wait(&mut rig, "retry release in B", |r| {
+        r.rect_of("Retry release").is_some()
+    })
+    .await;
+    assert!(rig.rect_of("Cancel Live Voice").is_some());
+    assert!(!ev_voice::audio::room_owns_microphone());
+    no_request(&b).await;
+    rig.click_control("Retry release");
+    let retry = Request::next(&a, "DELETE", &format!("{BASE}/r?generation=5")).await;
+    assert_eq!(retry.attempt, checked);
     reply(retry, "204 No Content", "").await;
     wait(&mut rig, "B admission after release", |r| {
         r.desk().fixture_voice_state().key.as_ref() == Some(&key_b)
@@ -444,7 +467,7 @@ async fn scenario() {
     .await;
     let (_b_snap, _b_media) = post(&b, &checked_b, "").await;
     retire_a();
-    assert_eq!(words(&mut rig, &key_a), Vec::<String>::new());
+    assert_eq!(voice_words(&history.load()), Vec::<String>::new());
     rig.desk().fixture_voice_action(&key_b, "end", &wav_b);
     let release = Request::next(&b, "DELETE", &format!("{BASE}/r?generation=5")).await;
     reply(release, "204 No Content", "").await;
