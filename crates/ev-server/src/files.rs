@@ -1006,10 +1006,13 @@ mod tests {
     fn a_head_read_in_a_partial_clone_fetches_nothing() {
         let runtime = runtime();
         let _entered = runtime.enter();
-        let repo = tempfile::tempdir().unwrap();
+        let repo = tempfile::Builder::new()
+            .prefix("partial clone ")
+            .tempdir()
+            .unwrap();
         sh(
             repo.path(),
-            "git init -q source && cd source && git config uploadpack.allowFilter true && echo text > note && ln -s note link && : > empty && git add . && git -c user.name=t -c user.email=t@t commit -qm init && cd .. && git clone -q --no-checkout --filter=blob:none file://$PWD/source clone && cd clone && git config protocol.file.allow always && echo mine | tee note link empty new",
+            "git init -q source && cd source && git config uploadpack.allowFilter true && echo text > note && ln -s note link && : > empty && git add . && git -c user.name=t -c user.email=t@t commit -qm init && cd .. && git clone -q --no-checkout --filter=blob:none --no-local source clone && cd clone && git config protocol.file.allow always && echo mine | tee note link empty new",
         );
         let clone = repo.path().join("clone");
         let _budget = RelaxedHeadBudget::for_root(&clone);
