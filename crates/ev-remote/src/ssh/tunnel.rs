@@ -290,9 +290,7 @@ pub(super) fn probe(path: &Path) -> Result<Value, ConnectError> {
         Duration::from_millis(800),
     )?;
     let info = crate::discovery::read_info(status, &bytes)?;
-    if let Some(error) = crate::discovery::api_mismatch(&info) {
-        return Err(ConnectError::Mismatch(error));
-    }
+    crate::discovery::check_api(&info).map_err(ConnectError::Mismatch)?;
     Ok(info)
 }
 

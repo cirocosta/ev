@@ -1,4 +1,5 @@
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use ev_client::{Client, Endpoint};
 use ev_remote::discovery::{Discovery, Resolution, ResolveDnsError, Server};
@@ -42,9 +43,20 @@ impl Targets {
             ev_client::remotes::Profiles::load(&self.config.state_dir.join("remotes.json"))
                 .map_err(client_error)?;
         if let Some(remote) = profiles.remotes.get(machine) {
-            return Client::remote(&remote.url, &remote.token, identity)
-                .map(Some)
-                .map_err(client_error);
+            // saved profiles bypass discovery, so check the authenticated
+            // endpoint here before sending any session or volume data.
+            let client =
+                Client::remote(&remote.url, &remote.token, identity).map_err(client_error)?;
+            let info = client
+                .request_json_with_timeout("GET", "/v1/info", None, Duration::from_secs(3))
+                .map_err(|_| {
+                    ev_remote::Error(format!(
+                        "{machine}: could not verify the remote ev API version"
+                    ))
+                })?;
+            ev_remote::discovery::check_api(&info)
+                .map_err(|error| ev_remote::Error(format!("{machine}: {error}")))?;
+            return Ok(Some(client));
         }
         let resolution = if self.local_name().is_empty() {
             Resolution::Snapshot(0, Vec::new())

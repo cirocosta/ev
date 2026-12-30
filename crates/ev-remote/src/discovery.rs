@@ -435,7 +435,7 @@ fn discover_machine(machine: &Machine, last: Option<&str>, ports: &[u16]) -> Ser
             .is_ok_and(|address| machine.addrs.contains(&address.ip()))
         && let Ok(info) = probe_tcp(address, Duration::from_millis(800))
     {
-        if let Some(error) = api_mismatch(&info) {
+        if let Err(error) = check_api(&info) {
             server.diagnostic = error.0;
         } else {
             server.url = last.into();
@@ -525,7 +525,7 @@ fn scan_ports(
         let mut mismatch = None;
         let winner = tasks.find_map(|task| {
             let (address, info) = task.join().ok().flatten()?;
-            if let Some(error) = api_mismatch(&info) {
+            if let Err(error) = check_api(&info) {
                 mismatch.get_or_insert(error);
                 return None;
             }
@@ -588,24 +588,30 @@ pub(crate) fn read_info(status: u16, bytes: &[u8]) -> Result<Value, Error> {
         return Err(Error("peer did not admit this machine".into()));
     }
     let info: Value = serde_json::from_slice(bytes)?;
-    if info.get("api").and_then(Value::as_u64).is_none() {
-        return Err(Error("peer did not report an ev API version".into()));
-    }
+    peer_api(&info)?;
     Ok(info)
 }
 
-pub(crate) fn api_mismatch(info: &Value) -> Option<Error> {
-    let api = info.get("api")?.as_u64()?;
+fn peer_api(info: &Value) -> Result<u64, Error> {
+    info.get("api")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error("peer did not report an ev API version".into()))
+}
+
+/// Check only the version. Other fields can have a different shape on an
+/// incompatible server and should never appear in the diagnostic.
+pub fn check_api(info: &Value) -> Result<(), Error> {
+    let api = peer_api(info)?;
     let ours = u64::from(ev_protocol::API);
     if api == ours {
-        return None;
+        return Ok(());
     }
     let update = if api < ours {
         "the remote machine"
     } else {
         "this machine"
     };
-    Some(Error(format!(
+    Err(Error(format!(
         "the remote ev server speaks API {api}; this machine speaks API {ours}. Update ev on {update}."
     )))
 }
@@ -929,6 +935,7 @@ mod tests {
                 dns: "peer.example.".into(),
                 os: "linux".into(),
                 user: 42,
+                tagged: false,
                 self_: false,
             };
             let peer = std::thread::scope(|scope| {
