@@ -25,12 +25,6 @@ impl Desk {
     }
 
     pub(crate) fn recover_connection(&mut self, machine: Option<Arc<str>>, connection: Arc<str>) {
-        if self.panel.is_some() {
-            self.leaves(None, move |desk| {
-                desk.recover_connection(machine, connection);
-            });
-            return;
-        }
         let owned = machine
             .as_deref()
             .and_then(|m| self.settings.providers.recovery_ticket(m));
@@ -450,9 +444,6 @@ impl Desk {
         if out.sounds && state.editable() {
             state.general.sounds_off = !state.general.sounds_off;
         }
-        if out.dictation && state.editable() {
-            state.general.dictation_on = !state.general.dictation_on;
-        }
         if out.toggle_workers {
             state.general.workers_open = !state.general.workers_open;
         }
@@ -505,7 +496,7 @@ impl Desk {
     }
 
     /// Reads the settings file, off the UI thread.
-    pub(crate) fn load_settings(&mut self) {
+    fn load_settings(&mut self) {
         if let Some((ticket, path)) = self.settings.begin_load() {
             self.read_settings(ticket, path);
         }
@@ -830,20 +821,8 @@ impl Desk {
     /// An answer of a read or a write came back.
     pub(crate) fn settings_answer(&mut self, answer: Answer, ui: &mut Ui) {
         match answer {
-            Answer::Loaded(ticket, result) => {
-                if let Some(enabled) = self.settings.loaded(ticket, result)
-                    && let Some(dictation) = &mut self.dictation
-                {
-                    dictation.apply(enabled);
-                }
-            }
-            Answer::Saved(ticket, result) => {
-                if let Some(enabled) = self.settings.saved(ticket, result)
-                    && let Some(dictation) = &mut self.dictation
-                {
-                    dictation.apply(enabled);
-                }
-            }
+            Answer::Loaded(ticket, result) => self.settings.loaded(ticket, result),
+            Answer::Saved(ticket, result) => self.settings.saved(ticket, result),
             Answer::Providers(ticket, kind, result) => {
                 let recovery = self.settings.providers.take_recovery_load(ticket, kind);
                 let success = result.is_ok();

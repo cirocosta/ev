@@ -38,7 +38,7 @@ fn a_settings_save_keeps_the_mode_of_the_file() {
     let fresh = dir.path().join("new").join("settings.json");
     let snapshot = store::load(fresh.clone()).expect("load");
     let mut form = snapshot.form.clone();
-    form.dictation_on = true;
+    form.sounds_off = true;
     store::save(&snapshot, &form).expect("save");
     assert_eq!(mode(&fresh), 0o600);
 }

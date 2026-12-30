@@ -157,9 +157,6 @@ impl Desk {
     }
 
     pub(crate) fn open_draft_at(&mut self, tab_index: usize) {
-        if self.tab_leaves(tab_index, Desk::open_draft_at) {
-            return;
-        }
         if self.covered() {
             return;
         }

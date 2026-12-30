@@ -35,7 +35,6 @@ const DOCUMENTED: &[(&str, &str)] = &[
     ("app.collapse_auxiliary", "Cmd-Alt-Down"),
     ("app.close_column", "Cmd-Alt-W"),
     ("app.voice", ""),
-    ("app.assistant_panel", ""),
     // the desk's own: the old viewer had a toolbar button, not a command
     ("app.compact", ""),
     // the desk's own too: the old title bar's timeline button
@@ -304,6 +303,19 @@ fn basic_composer_keys_are_fixed_and_old_overrides_are_retired() {
     }
     assert!(keymap.with("composer.edit", Some(chord("enter"))).is_err());
     assert!(keymap.with("composer.edit", Some(chord("cmd-g"))).is_ok());
+}
+
+#[test]
+fn a_retired_panel_binding_does_not_discard_other_shortcuts() {
+    let keymap = Keymap::decode(Some(
+        br#"{"app.assistant_panel":"cmd-u","app.settings":"cmd-u"}"#,
+    ))
+    .unwrap();
+    assert!(keymap.binding("app.assistant_panel").is_none());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&keymap.encode()).unwrap(),
+        serde_json::json!({"app.settings":"cmd-u"})
+    );
 }
 
 #[test]

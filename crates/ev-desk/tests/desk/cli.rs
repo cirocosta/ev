@@ -314,14 +314,3 @@ fn commands_whose_window_is_not_built_exit_2_with_a_message() {
         text(&output.stderr)
     );
 }
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn dictation_preview_requires_macos() {
-    let output = Scratch::new().run(&["dictation-preview"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        text(&output.stderr),
-        "ev-view: dictation preview needs macOS\n"
-    );
-}

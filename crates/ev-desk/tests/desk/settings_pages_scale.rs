@@ -64,16 +64,15 @@ fn edges(rig: &Rig, title: &str, ending: &str) -> (f32, f32) {
 }
 
 #[test]
-fn general_has_one_text_edge_and_its_switches_end_on_the_right_one() {
+fn general_has_one_text_edge_and_its_switch_ends_on_the_right_one() {
     let (_dir, rig) = open("General");
     let (left, right) = edges(&rig, "General", "Save changes");
     let mut off = Vec::new();
     for label in [
-        "Notifications, dictation, and remote workers for this viewer.",
+        "Notifications and remote workers for this viewer.",
         "Preferences",
         "Notification sounds",
         "Play sounds for other sessions at the alert volume.",
-        "System-wide dictation",
         "Connections",
     ] {
         let r = node(&rig, Role::Label, label);
@@ -82,24 +81,18 @@ fn general_has_one_text_edge_and_its_switches_end_on_the_right_one() {
         }
     }
     let sounds = node(&rig, Role::Button, "Notification sounds switch");
-    let dictation = node(&rig, Role::Button, "System-wide dictation switch");
-    for (what, r) in [("sounds", sounds), ("dictation", dictation)] {
-        // the switch's box holds the track 4 inside its right edge
-        if !near(r.x + r.w - 4.0, right) || !near(r.h, 28.0) {
-            off.push(format!("{what} switch {r:?}, right edge {right}"));
-        }
+    // the switch's box holds the track 4 inside its right edge
+    if !near(sounds.x + sounds.w - 4.0, right) || !near(sounds.h, 28.0) {
+        off.push(format!("sounds switch {sounds:?}, right edge {right}"));
     }
     let first = node(&rig, Role::Label, "Notification sounds");
-    let second = node(&rig, Role::Label, "System-wide dictation");
     let description = node(
         &rig,
         Role::Label,
         "Play sounds for other sessions at the alert volume.",
     );
-    // a preference is its two lines, 2 apart; the next one is 16 below
-    let step = second.y - (description.y + description.h);
-    if !near(description.y - (first.y + first.h), 2.0) || !near(step, 16.0) {
-        off.push(format!("preferences {first:?} {description:?} {second:?}"));
+    if !near(description.y - (first.y + first.h), 2.0) {
+        off.push(format!("preference {first:?} {description:?}"));
     }
     let toggle = node(&rig, Role::Button, "SSH workers");
     if !near(toggle.x, left - BLEED) {

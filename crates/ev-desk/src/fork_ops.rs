@@ -176,37 +176,15 @@ impl Desk {
     /// `/fork`: forks after the latest message, with the composer's
     /// prompt and images as the fork's first input.
     pub(crate) fn start_fork(&mut self, index: usize, text: &str, revision: u64) {
-        let words = text.to_owned();
-        if self.tab_leaves(index, move |desk, at| {
-            let Some(tab) = desk.tabs.get_mut(at) else {
-                return;
-            };
-            // the words came along, unless the box there had its own
-            let composer = &mut tab.data.composer;
-            if composer.field.text() != words {
-                composer.say(
-                    "The fork did not start: one of the two boxes has something that is not sent yet.",
-                );
-                return;
-            }
-            let revision = composer.field.revision();
-            desk.start_fork(at, &words, revision);
-        }) {
-            return;
-        }
         let Some(prompt) = crate::slash::fork_prompt(text) else {
             return;
         };
-        let prompt = prompt.to_owned();
-        self.begin_fork(index, &prompt, None, Some(revision));
+        self.begin_fork(index, prompt, None, Some(revision));
     }
 
     /// A message's Fork button: asks where the message cuts the session,
     /// then forks there with no first input; the composer is left alone.
     pub(crate) fn fork_message(&mut self, index: usize, row: u64) {
-        if self.tab_leaves(index, move |desk, at| desk.fork_message(at, row)) {
-            return;
-        }
         let Some(tab) = self.tabs.get(index) else {
             return;
         };

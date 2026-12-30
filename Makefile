@@ -49,8 +49,7 @@ workers:
 fmt:
 	cargo fmt --all
 
-SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch crates/ev-tools/tests/support/linux-live.sh \
-	crates/ev-dictation/tests/support/e2e.sh
+SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch crates/ev-tools/tests/support/linux-live.sh
 
 shell-fmt:
 	shfmt -i 4 -w $(SHELL_SCRIPTS)
@@ -60,8 +59,7 @@ shell-check:
 
 SWIFTFORMAT ?= swiftformat
 SWIFTFORMAT_VERSION := 0.64.4
-COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift crates/ev-tools/tests/support/strand.swift \
-	crates/ev-dictation/tests/support/keys.swift
+COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift crates/ev-tools/tests/support/strand.swift
 
 swift-format-version:
 	@test "$$("$(SWIFTFORMAT)" --version)" = "$(SWIFTFORMAT_VERSION)" || { \

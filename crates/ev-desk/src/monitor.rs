@@ -2,8 +2,8 @@
 //!
 //! The window is an ordinary Desk on the server of `$EV_STATE`, started from
 //! a target instead of the workbench: it opens the pull request's reader and
-//! keeps no presentation records, opens no settings file, and starts no
-//! dictation host. Its instance key names the target, so a second launch for
+//! keeps no presentation records and opens no settings file.
+//! Its instance key names the target, so a second launch for
 //! the same pull request reaches the window that already reads it, while
 //! another target gets another window, and, started through Launch Services,
 //! another app instance.

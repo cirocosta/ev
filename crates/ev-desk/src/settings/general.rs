@@ -58,8 +58,6 @@ impl WorkerRow {
 pub struct General {
     /// Notification sounds are off.
     pub sounds_off: bool,
-    /// Computer-wide dictation is on.
-    pub dictation_on: bool,
     /// The SSH workers.
     pub workers: Vec<WorkerRow>,
     /// The SSH workers section is open.
@@ -84,7 +82,6 @@ impl General {
     /// Discard do.
     pub fn reset(&mut self, saved: &Form) {
         self.sounds_off = saved.sounds_off;
-        self.dictation_on = saved.dictation_on;
         self.ssh_invalid.clone_from(&saved.ssh_invalid);
         self.workers = saved.ssh_workers.iter().map(WorkerRow::of).collect();
         self.dirty = false;
@@ -95,7 +92,6 @@ impl General {
     pub fn recompute(&mut self, saved: Option<&Form>) {
         self.dirty = saved.is_some_and(|saved| {
             self.sounds_off != saved.sounds_off
-                || self.dictation_on != saved.dictation_on
                 || self.ssh_invalid != saved.ssh_invalid
                 || self.workers.len() != saved.ssh_workers.len()
                 || self
@@ -110,7 +106,6 @@ impl General {
     pub fn form(&self, saved: &Form) -> Form {
         let mut form = saved.clone();
         form.sounds_off = self.sounds_off;
-        form.dictation_on = self.dictation_on;
         form.ssh_workers = self.workers.iter().map(WorkerRow::worker).collect();
         form.ssh_invalid.clone_from(&self.ssh_invalid);
         form

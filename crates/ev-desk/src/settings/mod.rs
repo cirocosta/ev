@@ -37,7 +37,7 @@ pub struct Files {
 /// The tabs of the page, in the order of the navigation.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Tab {
-    /// Notification sounds, dictation, SSH workers.
+    /// Notification sounds and SSH workers.
     General,
     /// Model provider connections.
     Providers,
@@ -72,7 +72,7 @@ impl Tab {
     /// The line under the title.
     pub const fn description(self) -> &'static str {
         match self {
-            Tab::General => "Notifications, dictation, and remote workers for this viewer.",
+            Tab::General => "Notifications and remote workers for this viewer.",
             Tab::Providers => "Manage model connections and authentication on each machine.",
             Tab::Defaults => "Choose the models and behavior used for new work.",
             Tab::Shortcuts => "Customize the keys for common actions in this viewer.",
@@ -173,45 +173,33 @@ impl State {
         Some((self.ticket, path))
     }
 
-    /// Applies a current read, returning its persisted dictation policy.
-    /// Stale or failed reads have no runtime effect.
-    pub fn loaded(&mut self, ticket: u64, result: Result<Snapshot, String>) -> Option<bool> {
-        self.consumed += 1;
-        if ticket != self.ticket {
-            return None;
-        }
-        self.busy = false;
-        self.finish(result, false)
+    /// Ignore stale answers. A failed save leaves the edit available for retry.
+    pub fn loaded(&mut self, ticket: u64, result: Result<Snapshot, String>) {
+        self.finish(ticket, result, false);
     }
 
-    /// Applies the answer of a write. A stale one is dropped. A write
-    /// that failed keeps the edit on screen and says why. Returns the
-    /// persisted dictation policy only for a current successful write.
-    pub fn saved(&mut self, ticket: u64, result: Result<Snapshot, String>) -> Option<bool> {
-        self.consumed += 1;
-        if ticket != self.ticket {
-            return None;
-        }
-        self.busy = false;
-        self.finish(result, true)
+    pub fn saved(&mut self, ticket: u64, result: Result<Snapshot, String>) {
+        self.finish(ticket, result, true);
     }
 
-    fn finish(&mut self, result: Result<Snapshot, String>, saving: bool) -> Option<bool> {
+    fn finish(&mut self, ticket: u64, result: Result<Snapshot, String>, saving: bool) {
+        self.consumed += 1;
+        if ticket != self.ticket {
+            return;
+        }
+        self.busy = false;
         match result {
             Ok(snapshot) => {
-                let enabled = snapshot.form.dictation_on;
                 self.general.reset(&snapshot.form);
                 self.snapshot = Some(snapshot);
                 self.status.clear();
                 self.general.conflict = false;
-                Some(enabled)
             }
             Err(error) => {
                 // what was on screen stays: a failed read changes nothing,
                 // and a failed write leaves the edit to try again
                 self.general.conflict = saving && error.contains("changed on disk");
                 self.status = error;
-                None
             }
         }
     }

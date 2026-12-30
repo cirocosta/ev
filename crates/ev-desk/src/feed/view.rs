@@ -86,8 +86,6 @@ pub struct Restore {
     pub attachments: Vec<crate::record::workbench::SavedChip>,
     /// In-process only: reopening must not redirect a sourced draft.
     pub(crate) start_route: Option<ev_live::DirectoryRoute>,
-    /// In-process only: the room beside the text of a small card.
-    pub(crate) edge: Option<f32>,
 }
 
 /// Ignore streamed rows and counters. Only changes that affect what a
@@ -196,9 +194,6 @@ pub struct FeedTab {
     /// Whether the journal is still replaying and has no first input title.
     glance_untitled: bool,
     glance_seen: u64,
-    /// How many rows there were and the last of them, and the first row of
-    /// the reader's last message among them.
-    exchange: (Option<(usize, u64)>, Option<u64>),
     /// The snapshot generation paired with the title and dot on screen.
     glance_generation: u64,
     /// Small, newest observed name authority even while the child tab
@@ -354,7 +349,6 @@ impl FeedTab {
             shapes: Arc::clone(&cx.shapes),
             pictures: Arc::clone(pictures),
             session: key.clone(),
-            edge: restore.edge,
             rasters: Some(Arc::new(super::rasters::Rasters::new(Arc::clone(pictures)))),
         });
         let mut surface = Surface::new(Arc::clone(&prepare), &cx.pool);
@@ -380,7 +374,6 @@ impl FeedTab {
             glance_dot: 0,
             glance_untitled: false,
             glance_seen: 0,
-            exchange: (None, None),
             glance_generation: 0,
             loaded_agent: None,
             slot,
@@ -1040,45 +1033,6 @@ impl FeedTab {
         at.clamp(0.0, end.max(0.0))
     }
 
-    /// How high the messages are, those not laid out yet as estimated.
-    pub(crate) fn content_extent(&self) -> f64 {
-        self.view.surface().content_extent()
-    }
-
-    /// No message in view is still as estimated.
-    pub(crate) fn laid_out(&self) -> bool {
-        self.view.layout().is_some_and(|l| l.placeholders == 0)
-    }
-
-    /// How high the last message of the reader and all after it are: all
-    /// there is before the first. It looks for that message only when there
-    /// are other rows than the last time.
-    pub(crate) fn exchange_extent(&mut self) -> f64 {
-        let rows = self.list.rows();
-        let end = rows
-            .get(rows.len().wrapping_sub(1))
-            .map(|row| (rows.len(), row.id.0));
-        if self.exchange.0 != end {
-            let said = |at: usize| {
-                let row = rows.get(at)?;
-                let asked = match &*row.body {
-                    RowBody::Text(block) => block.role == ev_live::row::model::Role::User,
-                    RowBody::Note(note) => {
-                        matches!(note.kind, ev_live::row::NoteKind::Automatic(_))
-                    }
-                    _ => false,
-                };
-                asked.then_some(row.id.0)
-            };
-            // back over what followed, then over the message's paragraphs
-            let back = (0..rows.len()).rev().map(said).skip_while(Option::is_none);
-            self.exchange = (end, back.map_while(|id| id).last());
-        }
-        let surface = self.view.surface();
-        let top = self.exchange.1.and_then(|id| surface.row_content_top(id));
-        surface.content_extent() - top.unwrap_or(0.0)
-    }
-
     /// The end of the feed is out of view: the pill "Jump to latest"
     /// shows.
     pub fn end_below(&self) -> bool {
@@ -1458,11 +1412,6 @@ impl FeedTab {
             ui.focus(Id::new("feed"));
         }
         pressed
-    }
-
-    /// Where the text goes on a feed this wide: its left edge and width.
-    pub(crate) fn column(&self, width: f32) -> (f32, f32) {
-        self.prepare.column(width)
     }
 
     /// The window rectangle of the first row of the message `hovered`

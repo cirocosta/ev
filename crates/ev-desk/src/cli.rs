@@ -7,7 +7,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes|feed-icons | --feed | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | showcase [--gallery composers|controls|changes|feed-icons | --feed | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay or reasoning).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -110,8 +110,6 @@ pub enum Command {
     Perf(Vec<String>),
     /// Play the notification cues (macOS only).
     SoundTest,
-    /// Show the dictation overlay states (macOS only).
-    DictationPreview,
 }
 
 /// Why a command line does not parse.
@@ -187,7 +185,6 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
             screenshot: (*dir).to_owned(),
         }),
         ["sound-test"] => Ok(Command::SoundTest),
-        ["dictation-preview"] => Ok(Command::DictationPreview),
         ["perf", rest @ ..] => Ok(Command::Perf(
             rest.iter().map(|arg| (*arg).to_owned()).collect(),
         )),
@@ -501,7 +498,6 @@ mod tests {
         assert_eq!(ok(&["sessions"]), Command::Sessions);
         assert_eq!(ok(&["showcase"]), Command::Showcase(Showcase::default()));
         assert_eq!(ok(&["sound-test"]), Command::SoundTest);
-        assert_eq!(ok(&["dictation-preview"]), Command::DictationPreview);
     }
 
     #[test]
@@ -607,6 +603,7 @@ mod tests {
     fn unknown_and_extra_arguments_print_usage() {
         for args in [
             vec!["bogus"],
+            vec!["dictation-preview"],
             vec!["settings", "x"],
             vec!["sessions", "--all"],
             vec!["showcase", "x"],

@@ -428,8 +428,8 @@ impl MdPreview {
 }
 
 impl PreviewPrepare {
-    pub(super) fn raster_width(&self, width: f32) -> (f32, f32) {
-        let (left, room) = self.feed.column(width);
+    pub(super) fn raster_width(width: f32) -> (f32, f32) {
+        let (left, room) = crate::feed::paint::column(width);
         (left, room.min((width - left).max(0.0)))
     }
 
@@ -439,7 +439,7 @@ impl PreviewPrepare {
         paint: &RasterPaint,
         cx: &mut PrepareCx<'_>,
     ) -> Prepared {
-        let (left, room) = self.raster_width(cx.width);
+        let (left, room) = Self::raster_width(cx.width);
         let RowBody::Text(block) = row.body() else {
             unreachable!("raster row is text")
         };

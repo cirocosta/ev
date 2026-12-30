@@ -213,15 +213,10 @@ impl Desk {
         if self.covered() {
             return;
         }
-        let resource = if self.panel.is_some() {
-            // its header is outside the conversation, and there is one box
-            self.command_resource()
-        } else {
-            self.resource_in(geometry, target).or_else(|| {
-                let at = ev_draw::geom::Point::new(position.0, position.1);
-                self.presented_resource_at(geometry, at)
-            })
-        };
+        let resource = self.resource_in(geometry, target).or_else(|| {
+            let at = ev_draw::geom::Point::new(position.0, position.1);
+            self.presented_resource_at(geometry, at)
+        });
         if let Some(resource) = resource {
             if let crate::panes::Resource::Page(serial) = resource
                 && self.pages.kind(serial) == Some(crate::pages::Page::Home)

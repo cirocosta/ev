@@ -1,4 +1,4 @@
-//! The General tab: notification sounds, dictation and SSH workers are
+//! The General tab: notification sounds and SSH workers are
 //! edited on the page and written to `settings.json` with every unknown
 //! field kept; a failed write says why and keeps the edit; closing with
 //! unsaved edits asks; Reload asks for a second click.
@@ -68,9 +68,9 @@ fn save(rig: &mut Rig) {
 }
 
 #[test]
-fn the_switches_are_written_with_every_unknown_field_kept() {
+fn the_switch_is_written_with_every_unknown_field_kept() {
     let mut w = world(Some(
-        br#"{"future":{"nested":42},"model":"legacy","routines":{"budget":3}}"#,
+        br#"{"dictation":true,"future":{"nested":42},"model":"legacy","routines":{"budget":3}}"#,
     ));
     let rig = &mut w.rig;
     assert!(!rig.desk().settings_dirty());
@@ -84,7 +84,7 @@ fn the_switches_are_written_with_every_unknown_field_kept() {
     assert_eq!(rig.desk().settings_consumed(), before);
     assert_eq!(std::fs::read(&w.settings).expect("read"), bytes);
     rig.click_label("Notification sounds switch");
-    rig.click_label("System-wide dictation switch");
+    assert!(rig.rect_of("System-wide dictation switch").is_none());
     assert!(rig.desk().settings_dirty());
     save(rig);
     assert!(!rig.desk().settings_dirty());
@@ -105,7 +105,7 @@ fn the_switches_are_written_with_every_unknown_field_kept() {
 
 #[test]
 fn a_malformed_file_offers_nothing_to_edit_and_is_never_replaced() {
-    let bad = br#"{"dictation": tru"#;
+    let bad = br#"{"notification_sounds": tru"#;
     let mut w = world(Some(bad));
     let rig = &mut w.rig;
     assert!(
@@ -197,7 +197,7 @@ fn a_write_the_disk_refuses_says_so_and_keeps_the_edit() {
     // the directory of the file is a file: nothing can be created in it
     let home = w.settings.parent().expect("parent").to_path_buf();
     std::fs::write(&home, b"in the way").expect("block");
-    rig.click_label("System-wide dictation switch");
+    rig.click_label("Notification sounds switch");
     save(rig);
     assert_ne!(rig.desk().settings_status(), "", "the page says why");
     assert!(rig.desk().settings_dirty(), "the edit is still on screen");
@@ -263,7 +263,7 @@ fn reload_asks_again_once_the_edits_it_asked_about_are_discarded() {
     rig.cmd(',', code::COMMA);
     rig.pump();
     assert_eq!(rig.desk().settings_status(), "");
-    rig.click_label("System-wide dictation switch");
+    rig.click_label("Notification sounds switch");
     rig.click_label("Reload");
     rig.settle("nothing is read", |d| !d.settings_busy());
     assert!(rig.desk().settings_dirty(), "one click dropped a new edit");
@@ -273,18 +273,18 @@ fn reload_asks_again_once_the_edits_it_asked_about_are_discarded() {
 fn cmd_s_saves_the_tab() {
     let mut w = world(None);
     let rig = &mut w.rig;
-    rig.click_label("System-wide dictation switch");
+    rig.click_label("Notification sounds switch");
     let before = rig.desk().settings_consumed();
     rig.cmd('s', code::S);
     rig.settle("the save answered", |d| d.settings_consumed() > before);
-    assert_eq!(json(&w.settings)["dictation"], true);
+    assert_eq!(json(&w.settings)["notification_sounds"], false);
 }
 
 #[test]
 fn cmd_s_does_nothing_while_the_page_asks_about_closing() {
     let mut w = world(None);
     let rig = &mut w.rig;
-    rig.click_label("System-wide dictation switch");
+    rig.click_label("Notification sounds switch");
     escape(rig);
     assert!(rig.rect_of("Keep editing").is_some(), "the page asks");
     rig.cmd('s', code::S);

@@ -375,12 +375,7 @@ impl Desk {
     }
 
     pub(crate) fn resource_visible(&self, resource: Resource) -> bool {
-        !self.covered()
-            && self
-                .panel
-                .as_ref()
-                .is_none_or(crate::panel::Panel::on_screen)
-            && self.workbench.is_visible(resource)
+        !self.covered() && self.workbench.is_visible(resource)
     }
 
     pub(crate) fn presented_pane(&self, cx: &EventCx, target: Option<Id>) -> Option<PaneId> {

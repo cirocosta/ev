@@ -952,7 +952,7 @@ fn a_split_preview_fence_has_one_width_and_square_joins() {
     let width = 400.0;
     let rows = painted_rows(&markdown(&source, Role::Answer), &bench, width);
     assert_eq!(rows.len(), 3);
-    let (left, measure) = bench.prepare.column(width);
+    let (left, measure) = ev_desk::feed::paint::column(width);
     let slot = slots::PREVIEW_CODE_BG;
     for dark in [false, true] {
         assert_eq!(palette(dark).get(PaletteIndex(slot)).a, 255);
