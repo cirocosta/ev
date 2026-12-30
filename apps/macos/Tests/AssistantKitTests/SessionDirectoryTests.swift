@@ -32,6 +32,7 @@ private actor DirectoryServer: LocalTransport {
     let ordinary = newID()
     let archived = newID()
     let child = newID()
+    let withoutIncarnation = newID()
     var incarnation = newID()
     var revision = 0
     var replaced = false
@@ -84,6 +85,7 @@ private actor DirectoryServer: LocalTransport {
             let project = replaced ? "external" : revision == 1 ? "ios" : "ev"
             return Data("""
             [{"id":"\(child)","incarnation":"\(sample.life)","parent":{"session":"\(ordinary)"},"status":"idle"},
+             {"id":"\(withoutIncarnation)","status":"idle","labels":[],"label_revision":0},
              {"id":"\(ordinary)","incarnation":"\(incarnation)","status":"running","title":"Read this",
              "meta":{"title":{"text":"Pinned title"}},"repo":"org/repo","label_revision":\(revision),
              "labels":[{"key":"team","value":"QA"},{"key":"project","value":"\(project)"}]},
@@ -117,6 +119,7 @@ private actor DirectoryServer: LocalTransport {
     let id = await ConversationID.session(id: server.ordinary, incarnation: server.incarnation)
     let item = try #require(catalog[id])
     #expect(catalog.items.count == 3)
+    #expect(!catalog.items.contains { $0.chapter?.id == server.withoutIncarnation })
     #expect(item.name == "Pinned title")
     #expect(item.detail == "repo")
     #expect(catalog.items.filter(\.archived).map(\.chapter?.id) == [server.archived])
