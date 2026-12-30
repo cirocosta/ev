@@ -169,14 +169,29 @@ impl Targets {
         Ok(machines)
     }
 }
-/// Why the version of a saved machine is unknown. A refused token stays a
-/// refusal: asking again with it can't succeed, as it can after an outage.
+/// Why the version of a saved machine is unknown, in this server's words:
+/// the peer isn't verified yet, so what it wrote stays out of the message.
+/// A refused token stays a refusal: asking again with it can't succeed, as
+/// it can after an outage.
 fn unverified(machine: &str, error: &ev_client::Error) -> ServerError {
-    let (status, code) = match error.code() {
-        Some("unauthorized" | "forbidden") => (axum::http::StatusCode::FORBIDDEN, "forbidden"),
-        _ => (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    use ev_client::Error;
+    let refused = matches!(error.code(), Some("unauthorized" | "forbidden"));
+    let reason = match error {
+        Error::Refused { status, .. } if refused => format!("it refused the token ({status})"),
+        Error::Refused { status, .. } => format!("it answered with HTTP status {status}"),
+        Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            "it did not answer in time".into()
+        }
+        Error::Io(_) => "the connection failed".into(),
+        Error::Decode(_) => "its answer is not an ev server's".into(),
+        Error::Invalid(_) => "the request could not be made".into(),
     };
-    let message = format!("{machine}: could not verify the remote ev API version: {error}");
+    let (status, code) = if refused {
+        (axum::http::StatusCode::FORBIDDEN, "forbidden")
+    } else {
+        (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unavailable")
+    };
+    let message = format!("{machine}: could not verify the remote ev API version: {reason}");
     ServerError::new(status, code, message)
 }
 #[allow(clippy::needless_pass_by_value)] // consumed by Result::map_err
@@ -186,4 +201,62 @@ fn client_error(error: ev_client::Error) -> ServerError {
         "unavailable",
         error.to_string(),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn an_unverified_machine_is_reported_without_its_own_words() {
+    const PEER: &str = "sentinel-bearer-5f3a";
+    let refused = |status, code: &str| ev_client::Error::Refused {
+        status,
+        code: code.into(),
+        text: PEER.into(),
+        reason: Some(PEER.into()),
+    };
+    let io = |kind| ev_client::Error::Io(std::io::Error::new(kind, PEER));
+    for (error, code, reason) in [
+        (
+            refused(401, "unauthorized"),
+            "forbidden",
+            "it refused the token (401)",
+        ),
+        (
+            refused(403, "forbidden"),
+            "forbidden",
+            "it refused the token (403)",
+        ),
+        (
+            refused(502, PEER),
+            "unavailable",
+            "it answered with HTTP status 502",
+        ),
+        (
+            io(std::io::ErrorKind::TimedOut),
+            "unavailable",
+            "it did not answer in time",
+        ),
+        (
+            io(std::io::ErrorKind::Other),
+            "unavailable",
+            "the connection failed",
+        ),
+        (
+            ev_client::Error::Decode(PEER.into()),
+            "unavailable",
+            "its answer is not an ev server's",
+        ),
+        (
+            ev_client::Error::Invalid(PEER.into()),
+            "unavailable",
+            "the request could not be made",
+        ),
+    ] {
+        let shown = unverified("far", &error);
+        assert_eq!(shown.code, code);
+        assert_eq!(
+            shown.message,
+            format!("far: could not verify the remote ev API version: {reason}")
+        );
+        assert!(!format!("{shown:?}").contains(PEER));
+    }
 }

@@ -252,7 +252,7 @@ async fn an_unverified_saved_machine_says_why() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let refusing = listener.local_addr().unwrap();
     let router = Router::new().fallback(async || {
-        let body = json!({"error":"missing or wrong token","code":"unauthorized"});
+        let body = json!({"error":"peer-sentinel","code":"unauthorized"});
         (StatusCode::UNAUTHORIZED, Json(body))
     });
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -277,12 +277,12 @@ async fn an_unverified_saved_machine_says_why() {
     for (name, reason, code) in [
         (
             "refusing",
-            "missing or wrong token (401)",
+            "it refused the token (401)",
             ev_session::ErrorCode::Forbidden,
         ),
         (
             "stopped",
-            "Connection refused",
+            "the connection failed",
             ev_session::ErrorCode::Unavailable,
         ),
     ] {
@@ -290,7 +290,7 @@ async fn an_unverified_saved_machine_says_why() {
         let message = error["message"].as_str().unwrap();
         assert!(message.starts_with(&format!("{name}: could not verify")));
         assert!(message.contains(reason), "{message}");
-        assert!(!message.contains("fixture-secret"));
+        assert!(!message.contains("fixture-secret") && !message.contains("sentinel"));
         // a subagent's launch is retried unless the machine refused it.
         let targets = app.targets.clone();
         let refused = tokio::task::spawn_blocking(move || targets.subagent_client(name))
