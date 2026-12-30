@@ -243,3 +243,91 @@ fn a_shell_whose_start_was_uncertain_ends_with_the_repair() {
     );
     manager.shutdown().unwrap();
 }
+
+#[test]
+fn repair_preserves_terminal_capacity_refusal_and_unwritten_ends() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let mut owner = lock(&session.inner);
+    // Record starts only: this test launches no process or turn.
+    let ends: Vec<_> = ["sh1", "sh2"]
+        .into_iter()
+        .map(|id| {
+            session
+                .append(
+                    &mut owner,
+                    ev_protocol::TYPE_SHELL_LIFECYCLE,
+                    "shell_lifecycle",
+                    json!({"id":id,"time":now(),"phase":"started",
+                        "call_id":"fixture","command":"fixture","cwd":"/","pid":1}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            ev_protocol::ShellLifecycle {
+                id: id.into(),
+                time: chrono::Utc::now().into(),
+                phase: ev_protocol::ShellPhase::Exited {
+                    duration_ms: 0,
+                    exit_code: 0,
+                },
+            }
+        })
+        .collect();
+    let size = owner.journal.size;
+    owner.journal.size = crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM;
+    let refused = session
+        .append(
+            &mut owner,
+            ev_protocol::TYPE_SHELL_LIFECYCLE,
+            "shell_lifecycle",
+            json!(ends[0]),
+            AppendClass::ArchiveReplayableFinalization,
+        )
+        .unwrap_err();
+    // The shell tracker retains terminal evidence when the journal refuses it.
+    owner.broken = Some(refused.clone());
+    owner.shell_ends.clone_from(&ends);
+    for _ in 0..2 {
+        assert_eq!(session.repair_storage(&mut owner).unwrap_err(), refused);
+        assert_eq!(owner.broken.as_ref(), Some(&refused));
+        assert!(!owner.journal.pending());
+        assert_eq!(owner.shell_ends, ends);
+        assert!(
+            owner
+                .state
+                .view
+                .shell_processes
+                .values()
+                .all(|p| p.end.is_none())
+        );
+    }
+
+    // Undo the injected capacity refusal, then exercise an uncertain write.
+    owner.journal.size = size;
+    owner.journal.fail_next_sync();
+    session.repair_storage(&mut owner).unwrap_err();
+    assert!(owner.broken.is_some());
+    assert!(owner.journal.pending());
+    assert_eq!(owner.shell_ends.as_slice(), &ends[1..]);
+    // The first end is now owned by the pending journal, not the queue.
+    session.repair_storage(&mut owner).unwrap();
+    assert!(owner.broken.is_none());
+    assert!(owner.shell_ends.is_empty());
+    assert!(!owner.journal.pending());
+    assert!(
+        owner
+            .state
+            .view
+            .shell_processes
+            .values()
+            .all(|p| p.end.is_some())
+    );
+    let terminal_count = owner
+        .journal
+        .records(0)
+        .filter(|event| text(&event["shell_lifecycle"], "phase") == "exited")
+        .count();
+    assert_eq!(terminal_count, 2);
+    drop(owner);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
