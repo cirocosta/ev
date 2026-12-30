@@ -132,6 +132,29 @@ fn program_joins_known_shells_and_returns_only_the_needed_fields() {
 }
 
 #[test]
+fn documented_grep_graph_reads_the_matching_line() {
+    let (_, example) = include_str!("../../../../docs/lisp.md")
+        .split_once("just that line:\n\n```lisp\n")
+        .unwrap();
+    let (source, _) = example.split_once("\n```").unwrap();
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(
+        root.join("status.txt"),
+        "pending\nrollover complete\nnext\n",
+    )
+    .unwrap();
+    fs::write(root.join("other.txt"), "rollover pending\n").unwrap();
+    session.submit("client", input("read the match")).unwrap();
+    done(&session);
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], false, "{result}");
+    assert_eq!(text(&result, "text"), r#""rollover complete\n""#);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn program_sums_a_complete_window_and_reads_uncapped_shell_data() {
     let source = r#"(list
         (len (get (call "shell" (object "action" "run" "command" "head -c 300000 /dev/zero | tr '\\0' x" "yield_ms" 5000)) "data" "output"))

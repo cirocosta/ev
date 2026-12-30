@@ -229,12 +229,18 @@ For example, use the path and line number from a search match to read
 just that line:
 
 ```lisp
-(let matches (defer "grep_files" {"path":"status.txt" "query":"rollover"})
+(let matches (defer "grep_files" {"path":"." "include":"status.txt" "query":"rollover"})
      line (defer "read_file" {"path":(get matches "data" "matches" 0 "path")
                               "start_line":(get matches "data" "matches" 0 "line")
                               "line_count":1})
      (resolve (get line "data" "content")))
 ```
+
+`grep_files` returns match paths relative to its search root. Searching
+from `.` lets you pass the match path directly to `read_file`. If you
+search from a subdirectory such as `notes/`, prefix the match path with
+`notes/` before passing it to `read_file`. A search of a single file
+returns `.` as the match path, not the file name.
 
 A projection only selects a field. To parse a JSON manifest and create
 one recipe per entry, first resolve the manifest, then parse it and make

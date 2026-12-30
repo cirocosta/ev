@@ -149,10 +149,10 @@ fn millis(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn execute(work: Work, cancel: &AtomicBool, demanded: Instant) -> Observation {
+fn execute(work: Work, cancel: &AtomicBool, ready_at: Instant) -> Observation {
     let start = chrono::Utc::now().into();
     let clock = Instant::now();
-    let queue_ms = millis(clock.saturating_duration_since(demanded));
+    let queue_ms = millis(clock.saturating_duration_since(ready_at));
     let (result, data, seen) =
         catch_unwind(AssertUnwindSafe(|| work(cancel))).unwrap_or_else(|_| {
             (
@@ -221,7 +221,11 @@ pub(super) struct Graph<'a> {
 }
 
 impl Graph<'_> {
-    fn promote(&mut self, completed: u32, pending: &mut Vec<Request>) -> Result<(), String> {
+    fn promote(
+        &mut self,
+        completed: u32,
+        pending: &mut Vec<(Request, Instant)>,
+    ) -> Result<(), String> {
         self.blocked
             .extract_if(.., |node| {
                 node.dependencies
@@ -229,11 +233,12 @@ impl Graph<'_> {
                     .all(|id| completed & (1 << id) != 0)
             })
             .try_for_each(|node| {
+                let ready_at = Instant::now();
                 let call = self.driver.materialize(node.recipe)?;
-                pending.push((self.prepare)(call)?);
+                pending.push(((self.prepare)(call)?, ready_at));
                 Ok::<_, String>(())
             })?;
-        pending.sort_by_key(|request| request.recipe);
+        pending.sort_by_key(|(request, _)| request.recipe);
         Ok(())
     }
 }
@@ -279,12 +284,13 @@ fn run_with<'a>(
         clock: demanded,
         at: demanded_at,
     } = demand;
-    let Schedule {
-        ready: mut pending,
-        mut graph,
-    } = schedule.into();
+    let Schedule { ready, mut graph } = schedule.into();
+    let mut pending: Vec<_> = ready
+        .into_iter()
+        .map(|request| (request, demanded))
+        .collect();
     let mut counts = [0; 2];
-    for request in &pending {
+    for (request, _) in &pending {
         counts[budget_kind(&request.call.name)] += 1;
     }
     if let Some(graph) = &graph {
@@ -335,7 +341,7 @@ fn run_with<'a>(
         // Wait on pending capacity, or on a completion if all reads are admitted.
         let budget = budgets[pending
             .first()
-            .map_or(primary, |request| budget_kind(&request.call.name))];
+            .map_or(primary, |(request, _)| budget_kind(&request.call.name))];
         let generation = budget.generation();
         while let Ok(index) = receive.try_recv() {
             let mut observation = jobs.join(index);
@@ -433,12 +439,12 @@ fn run_with<'a>(
             }
         } else if active < per_program
             && let Some((position, kind, permit)) =
-                pending.iter().enumerate().find_map(|(i, request)| {
+                pending.iter().enumerate().find_map(|(i, (request, _))| {
                     let kind = budget_kind(&request.call.name);
                     budgets[kind].try_start().map(|permit| (i, kind, permit))
                 })
         {
-            let Request { recipe, call, work } = pending.remove(position);
+            let (Request { recipe, call, work }, ready_at) = pending.remove(position);
             let admission = Admission {
                 recipe,
                 call,
@@ -468,7 +474,7 @@ fn run_with<'a>(
                     wake,
                     also_wake,
                 };
-                execute(work, &cancel, demanded)
+                execute(work, &cancel, ready_at)
             });
             match spawn(task) {
                 Ok(handle) => {
@@ -763,6 +769,73 @@ mod tests {
         );
         let replies = handle.join().unwrap().unwrap();
         assert_eq!(replies.iter().map(|r| r.recipe).collect::<Vec<_>>(), [1, 0]);
+    }
+
+    #[test]
+    fn graph_queue_time_starts_at_promotion_for_blocked_reads() {
+        struct Driver;
+        impl GraphDriver for Driver {
+            fn materialize(&mut self, recipe: u32) -> Result<DeferredCall, String> {
+                Ok(DeferredCall {
+                    recipe,
+                    name: "read_file".into(),
+                    arguments: "{}".into(),
+                    from_call: false,
+                })
+            }
+            fn accept(&mut self, _: ResolvedReply) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn finish(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let (send, _events) = mpsc::channel();
+        let ready = |recipe| {
+            let (request, release) = request(recipe, &send, false, 1);
+            release.send(()).unwrap();
+            request
+        };
+        let budget = Arc::new(ReadBudget::new(1, 2));
+        let mut demand = Demand::new(0, 1024);
+        demand.clock -= Duration::from_secs(1);
+        let mut queue_origins = Vec::new();
+        run_with(
+            &mut owner(&send),
+            [&budget, &budget],
+            Schedule {
+                ready: vec![ready(0)],
+                graph: Some(Graph {
+                    blocked: vec![GraphNode {
+                        recipe: 1,
+                        name: "read_file".into(),
+                        dependencies: vec![0],
+                    }],
+                    driver: &mut Driver,
+                    prepare: &mut |call| Ok(ready(call.recipe)),
+                }),
+            },
+            demand,
+            1,
+            |task| {
+                // Recover the queue origin relative to demand from the same
+                // monotonic clock, independent of worker or scheduler delays.
+                let observation = task();
+                let Some(DeferredExecution::Finished { queue_ms, .. }) = observation.execution
+                else {
+                    panic!("expected a finished read");
+                };
+                let elapsed = millis(observation.finished.unwrap().duration_since(demand.clock));
+                let run_ms = u64::try_from(observation.run.as_ref().unwrap().duration_ms).unwrap();
+                queue_origins.push(elapsed - queue_ms - run_ms);
+                Ok(thread::spawn(move || observation))
+            },
+        )
+        .unwrap();
+        assert_eq!(queue_origins.len(), 2);
+        assert!(queue_origins[0] <= 1, "{queue_origins:?}");
+        assert!(queue_origins[1] >= 1000, "{queue_origins:?}");
     }
 
     fn track(
