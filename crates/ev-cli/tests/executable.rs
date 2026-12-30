@@ -1194,6 +1194,7 @@ fn a_variable_that_is_not_utf8_does_not_stop_the_server() {
         let mut ev = command(dir.path());
         ev.stdin(Stdio::null())
             .env("LATIN1", std::ffi::OsStr::from_bytes(b"caf\xe9"))
+            .env(std::ffi::OsStr::from_bytes(b"NON_UTF8_\xff"), "value")
             .args(args);
         bounded(ev)
     };
