@@ -5,7 +5,7 @@ import ImageIO
 import Testing
 
 @Suite(.serialized) struct PasteImageTests {
-    private func raster(width: Int, height: Int) throws -> CGImage {
+    private func raster(width: Int, height: Int, randomAlpha: Bool = false) throws -> CGImage {
         var pixels = Data(count: width * height * 4)
         var seed: UInt64 = 0x91b0ceb8d14a3f52
         func next() -> UInt8 {
@@ -19,14 +19,14 @@ import Testing
                 bytes[at] = next()
                 bytes[at + 1] = next()
                 bytes[at + 2] = next()
-                bytes[at + 3] = 255
+                bytes[at + 3] = randomAlpha ? next() : 255
             }
         }
         let provider = try #require(CGDataProvider(data: pixels as CFData))
         return try #require(CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            bitmapInfo: CGBitmapInfo(rawValue: (randomAlpha ? CGImageAlphaInfo.last : .premultipliedLast).rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent,
         ))
     }
@@ -85,6 +85,30 @@ import Testing
         #expect(pasted.bytes == fallback)
         #expect(pasted.suffix == "png")
         #expect(pasted.resized)
+    }
+
+    @Test func exact2048TIFFStillReturnsAcceptedPNG() throws {
+        let input = try encoded(raster(width: 2048, height: 2048), type: "public.tiff")
+        let reference = try pngReference(input, limit: 2048)
+        try #require(reference.count <= 16 << 20)
+        let pasted = try PasteImage(input)
+        #expect(pasted.bytes == reference)
+        #expect(pasted.suffix == "png")
+        #expect(!pasted.resized)
+    }
+
+    @Test func incompressible2048ImagesRefuseOversizedFallback() throws {
+        let image = try raster(width: 2048, height: 2048, randomAlpha: true)
+        for format in ["public.tiff", "public.png"] {
+            let input = try encoded(image, type: format)
+            // Four independent random channels make a 2048-pixel square
+            // exceed the byte cap even after the fallback encoder runs.
+            let reference = try pngReference(input, limit: 2048)
+            try #require(reference.count > 16 << 20)
+            #expect(throws: DaemonError.invalid("Choose a PNG, JPEG or GIF up to 16 MiB.")) {
+                try PasteImage(input)
+            }
+        }
     }
 
     @Test func supportedSmallFormatsKeepOriginalBytes() throws {
