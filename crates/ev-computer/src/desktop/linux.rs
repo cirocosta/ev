@@ -26,16 +26,46 @@ impl Linux {
     fn node(value: Value) -> Result<Node> {
         serde_json::from_value(value).map_err(|_| Failure::new("INTERNAL", "invalid AT-SPI node"))
     }
+    fn listing(&mut self, data: Value) -> Result<Vec<Node>> {
+        #[derive(serde::Deserialize)]
+        struct Listing {
+            windows: Vec<Node>,
+            unread: Vec<u32>,
+        }
+        // older helpers returned a bare window array with no completeness data.
+        let invalid = || Failure::new("INTERNAL", "invalid AT-SPI windows");
+        if !data.is_object() {
+            return Err(invalid());
+        }
+        let listing: Listing = serde_json::from_value(data).map_err(|_| invalid())?;
+        self.unread = listing.unread;
+        Ok(listing.windows)
+    }
+}
+#[test]
+fn malformed_window_replies_leave_the_last_listing_intact() {
+    let mut linux = Linux::new();
+    linux
+        .listing(json!({"windows": [], "unread": [79]}))
+        .unwrap();
+    for malformed in [
+        json!([]),
+        json!([[], []]),
+        json!({}),
+        json!({"windows": false, "unread": []}),
+    ] {
+        let error = linux.listing(malformed).expect_err("invalid worker reply");
+        assert_eq!(error.code, "INTERNAL");
+        assert_eq!(linux.unread(), &[79]);
+    }
 }
 impl Backend for Linux {
     fn diagnostics(&mut self, cx: &Context<'_>) -> Result<Value> {
         self.call("diagnostics", json!({}), cx, false)
     }
     fn windows(&mut self, cx: &Context<'_>) -> Result<Vec<Node>> {
-        let mut data = self.call("windows", json!({}), cx, false)?;
-        let invalid = |_| Failure::new("INTERNAL", "invalid AT-SPI windows");
-        self.unread = serde_json::from_value(data["unread"].take()).map_err(invalid)?;
-        serde_json::from_value(data["windows"].take()).map_err(invalid)
+        let data = self.call("windows", json!({}), cx, false)?;
+        self.listing(data)
     }
     fn unread(&self) -> &[u32] {
         &self.unread

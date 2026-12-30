@@ -57,9 +57,11 @@ omit `window`.
 ## Windows
 
 - `windows` takes no filters, returns a listing id.
+- On Linux, `unread_pids` means the listing may lack windows from those
+  processes. Retry `windows` for a complete baseline before launch.
 - `wait_window` filters `title`, `app` (displayed name, not launch identifier),
   `pid`, `app_path` (row fields) and `newer_than:listing` (skips windows listed
-  pre-launch).
+  pre-launch and all windows from processes unread in that listing).
 - `close_app` requires a returned window handle.
 
 ## Finding and reading controls

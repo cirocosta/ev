@@ -131,8 +131,10 @@ impl Atspi {
     fn string(&self, object: &Object, interface: &str, name: &str, cap: usize) -> Result<String> {
         let value = String::try_from(self.property(object, interface, name)?).map_err(error)?;
         if value.len() > cap {
+            // only this node is unreadable. the reply and object-store
+            // limits still stop the whole listing.
             return Err(Failure::new(
-                "LIMIT_EXCEEDED",
+                "ACTION_FAILED",
                 "AT-SPI property exceeds byte limit",
             ));
         }
@@ -345,19 +347,23 @@ impl Atspi {
             actions.retain(|a| a != "type" && a != "set_value");
         }
         let bounds = if supports("Component") {
-            self.call::<_, (i32, i32, i32, i32)>(
+            match self.call::<_, (i32, i32, i32, i32)>(
                 &object,
                 "org.a11y.atspi.Component",
                 "GetExtents",
                 &(0_u32,),
-            )
-            .map(|(x, y, w, h)| crate::Rect {
-                x: f64::from(x),
-                y: f64::from(y),
-                width: f64::from(w),
-                height: f64::from(h),
-            })
-            .unwrap_or_default()
+            ) {
+                Ok((x, y, w, h)) => crate::Rect {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                    width: f64::from(w),
+                    height: f64::from(h),
+                },
+                Err(e) if e.reset || matches!(e.code, "STALE_REF" | "LIMIT_EXCEEDED") => {
+                    return Err(e);
+                }
+                Err(_) => crate::Rect::default(),
+            }
         } else {
             crate::Rect::default()
         };
@@ -416,7 +422,7 @@ impl Atspi {
             let count = match self.count(&app) {
                 Ok(count) => count,
                 Err(e) => {
-                    self.unread(&app, e, &mut unread)?;
+                    self.skip_failure(&app, e, &mut unread)?;
                     continue;
                 }
             };
@@ -429,11 +435,13 @@ impl Atspi {
                 }
                 match self.window(&app, index) {
                     Ok(Some(node)) => windows.push(node),
-                    // the app says it has no window there any more.
-                    Ok(None) => {}
+                    Ok(None) if count == 1 => {}
+                    // closing one of several windows may have moved another
+                    // window into a slot we already visited.
+                    Ok(None) => self.mark_unread(&app, &mut unread)?,
                     Err(e) => {
                         let busy = e.code == "TIMEOUT";
-                        self.unread(&app, e, &mut unread)?;
+                        self.skip_failure(&app, e, &mut unread)?;
                         if busy {
                             break;
                         }
@@ -461,10 +469,13 @@ impl Atspi {
     /// Go on without a window that `app` could not give. If the app has
     /// exited it has none. Otherwise its pid goes in `unread`, since this
     /// listing may lack windows that it has.
-    fn unread(&self, app: &Object, failure: Failure, unread: &mut Vec<u32>) -> Result<()> {
+    fn skip_failure(&self, app: &Object, failure: Failure, unread: &mut Vec<u32>) -> Result<()> {
         if failure.code == "LIMIT_EXCEEDED" || failure.reset && failure.code != "TIMEOUT" {
             return Err(failure);
         }
+        self.mark_unread(app, unread)
+    }
+    fn mark_unread(&self, app: &Object, unread: &mut Vec<u32>) -> Result<()> {
         match self.pid(app) {
             Ok(pid) if !unread.contains(&pid) => unread.push(pid),
             Err(e) if e.code != "STALE_REF" => return Err(e),
@@ -900,6 +911,11 @@ mod tests {
     enum Second {
         Answers,
         Hangs,
+        LongTitle,
+        LongName,
+        ManyWindows,
+        Shifted,
+        BusyBounds,
         /// Its window closed: the bus gives a null object.
         Closes,
         /// Its window goes between two calls that ask about it.
@@ -944,6 +960,20 @@ mod tests {
             "GetChildAtIndex" if to == "test.app2" && second == Second::Closes => {
                 bus.reply(&header, &object("", NULL))
             }
+            "GetChildAtIndex" if to == "test.app2" && second == Second::Shifted => {
+                let index: i32 = call.body().deserialize()?;
+                if index == 0 {
+                    bus.reply(&header, &object(&to, "/window"))
+                } else {
+                    // the first window closed and the second shifted into its slot.
+                    bus.reply(&header, &object("", NULL))
+                }
+            }
+            "GetChildAtIndex" if to == "test.app2" && second == Second::BusyBounds => {
+                let index: i32 = call.body().deserialize()?;
+                assert_eq!(index, 0, "a timeout must end the scan of this app");
+                bus.reply(&header, &object(&to, "/window"))
+            }
             "GetChildAtIndex" => bus.reply(&header, &object(&to, "/window")),
             "GetApplication" => bus.reply(&header, &object(&to, ROOT)),
             "GetRoleName" if to == "test.app2" && second == Second::Vanishes => {
@@ -954,13 +984,31 @@ mod tests {
             }
             "GetRoleName" => bus.reply(&header, &"frame"),
             "GetState" => bus.reply(&header, &vec![0u32, 0]),
+            "GetInterfaces" if to == "test.app2" && second == Second::BusyBounds => {
+                bus.reply(&header, &vec!["org.a11y.atspi.Component"])
+            }
+            "GetExtents" if to == "test.app2" && second == Second::BusyBounds => Ok(()),
             "GetInterfaces" => bus.reply(&header, &Vec::<String>::new()),
             "Get" => {
                 let (_, name): (String, String) = call.body().deserialize()?;
                 let value = match name.as_str() {
                     "ChildCount" if to == "org.a11y.atspi.Registry" => Variant::from(3),
+                    "ChildCount" if to == "test.app2" && path == ROOT => {
+                        Variant::from(match second {
+                            Second::Shifted | Second::BusyBounds => 2,
+                            Second::ManyWindows => 257,
+                            _ => 1,
+                        })
+                    }
                     "ChildCount" => Variant::from(i32::from(path == ROOT)),
                     "Parent" => Variant::from(object(&to, ROOT)),
+                    "Name"
+                        if to == "test.app2"
+                            && ((second == Second::LongName && path == ROOT)
+                                || (second == Second::LongTitle && path == "/window")) =>
+                    {
+                        Variant::from("a".repeat(513))
+                    }
                     "Name" => Variant::from(to.as_str()),
                     _ => Variant::from(""),
                 };
@@ -1031,6 +1079,40 @@ mod tests {
                 assert_eq!(found, titles);
                 assert_eq!(missed, unread);
             }
+        });
+    }
+
+    #[test]
+    fn oversized_labels_leave_other_apps_visible_but_window_limits_still_apply() {
+        with_apps(|apps, second| {
+            for now in [Second::LongTitle, Second::LongName] {
+                *second.lock().unwrap() = now;
+                let (windows, missed) = listed(apps);
+                let titles: Vec<_> = windows.iter().map(|window| &window.title).collect();
+                assert_eq!(titles, ["test.app1", "test.app3"]);
+                assert_eq!(missed, [std::process::id()]);
+            }
+            *second.lock().unwrap() = Second::ManyWindows;
+            assert_eq!(apps.windows().unwrap_err().code, "LIMIT_EXCEEDED");
+        });
+    }
+
+    #[test]
+    fn a_null_slot_after_a_shift_can_hide_a_window() {
+        with_apps(|apps, second| {
+            *second.lock().unwrap() = Second::Shifted;
+            let (_, missed) = listed(apps);
+            assert_eq!(missed, [std::process::id()]);
+        });
+    }
+
+    #[test]
+    fn stalled_geometry_skips_the_rest_of_that_app() {
+        with_apps(|apps, second| {
+            *second.lock().unwrap() = Second::BusyBounds;
+            let (windows, missed) = listed(apps);
+            assert_eq!(missed, [std::process::id()]);
+            assert_eq!(windows.len(), 2);
         });
     }
 
