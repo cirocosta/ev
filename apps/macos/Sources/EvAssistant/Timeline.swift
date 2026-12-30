@@ -271,10 +271,19 @@ final class MessageScroll: NSScrollView {
         // Move from the far end on insertion so overlapping keys survive.
         let shift = added.count - removed.count
         if shift != 0 {
-            for offset in 0 ..< (previousCount - removed.upperBound) {
-                let row = shift > 0 ? previousCount - offset - 1 : removed.upperBound + offset
-                heights[row + shift] = heights.removeValue(forKey: row)
-                prepared[row + shift] = prepared.removeValue(forKey: row)
+            let tail = removed.upperBound ..< previousCount
+            if tail.count / 4 > max(heights.count, prepared.count),
+               heights.keys.allSatisfy({ $0 < previousCount }),
+               prepared.keys.allSatisfy({ $0 < previousCount })
+            {
+                Self.shiftCachedRows(&heights, from: tail.lowerBound, by: shift)
+                Self.shiftCachedRows(&prepared, from: tail.lowerBound, by: shift)
+            } else {
+                for offset in 0 ..< tail.count {
+                    let row = shift > 0 ? tail.upperBound - offset - 1 : tail.lowerBound + offset
+                    heights[row + shift] = heights.removeValue(forKey: row)
+                    prepared[row + shift] = prepared.removeValue(forKey: row)
+                }
             }
         }
         NSAnimationContext.runAnimationGroup { context in
@@ -283,6 +292,15 @@ final class MessageScroll: NSScrollView {
             table.removeRows(at: IndexSet(integersIn: removed))
             table.insertRows(at: IndexSet(integersIn: added))
             table.endUpdates()
+        }
+    }
+
+    /// Sparse visited rows don't require walking every absent key in a
+    /// long retained suffix. Keep the same directional move order.
+    private static func shiftCachedRows<Value>(_ cache: inout [Int: Value], from first: Int, by shift: Int) {
+        let keys = cache.keys.filter { $0 >= first }.sorted(by: shift > 0 ? (>) : (<))
+        for row in keys {
+            cache[row + shift] = cache.removeValue(forKey: row)
         }
     }
 
