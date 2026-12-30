@@ -13,6 +13,7 @@ extension FocusedValues {
 
 struct VoiceCommands: Commands {
     @FocusedValue(\.voiceActions) private var actions
+    @Environment(\.openWindow) private var openWindow
     let voice: VoiceController
 
     var body: some Commands {
@@ -27,6 +28,7 @@ struct VoiceCommands: Commands {
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                     .disabled(actions?.canDictate != true)
             }
+            Button("Dictate Anywhere…") { openWindow(id: "dictation") }
             Button("Choose Microphone…") {
                 voice.inputs().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
             }.disabled(actions == nil || voice.busy)

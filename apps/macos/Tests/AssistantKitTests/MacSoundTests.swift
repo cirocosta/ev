@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 @testable import EvAssistant
 import EvKit
 import os
@@ -169,5 +170,43 @@ func `only Finish drains the last dictation tap`(count: Int) async throws {
     #expect(!capture.active)
     await #expect(throws: (any Error).self) {
         for try await _ in capture.audio {}
+    }
+}
+
+/// Explicitly opt in on a Mac with microphone access. Keep only packet
+/// counts. No dictation stream, socket or provider is involved.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_MAC_TEST_MICROPHONE"] == "1"))
+func `local microphone release`() async throws {
+    let process = try #require(try AudioHardwareSystem.shared.process(for: getpid()))
+    for finish in [true, false] {
+        try #require(try !process.isRunningInput)
+        let capture = DictationCapture(selected: nil)
+        defer { capture.stop(throwing: CancellationError()) }
+        try capture.start()
+        try await Task.sleep(for: .milliseconds(600))
+        try #require(try process.isRunningInput)
+        let release = ContinuousClock.now
+        if finish {
+            capture.finish()
+        } else {
+            capture.stop(throwing: CancellationError())
+        }
+        #expect(!capture.active)
+        while try process.isRunningInput, release.duration(to: .now) < .seconds(1) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(try !process.isRunningInput)
+        let elapsed = release.duration(to: .now)
+        var packets = 0
+        do {
+            for try await data in capture.audio where !data.isEmpty {
+                packets += 1
+            }
+            #expect(finish)
+        } catch is CancellationError {
+            #expect(!finish)
+        }
+        #expect(packets > 0)
+        print("finish=\(finish) packets=\(packets) input stopped in \(elapsed)")
     }
 }

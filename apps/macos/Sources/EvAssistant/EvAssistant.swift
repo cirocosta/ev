@@ -5,10 +5,17 @@ import SwiftUI
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     let book = Notebook()
     lazy var voice = VoiceController(daemon: book.daemon)
+    lazy var dictation = DictateAnywhere(voice: voice)
     private var quitting = false
 
     func applicationDidFinishLaunching(_: Notification) {
+        if dictation.enabled {
+            dictation.refresh()
+        }
         let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(
+            self, selector: #selector(switchedApp), name: NSWorkspace.didActivateApplicationNotification, object: nil,
+        )
         for name in [
             NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
             NSWorkspace.sessionDidResignActiveNotification,
@@ -23,7 +30,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func suspendVoice(_: Notification) {
+        dictation.cancel()
         voice.suspend()
+    }
+
+    @objc private func switchedApp(_ note: Notification) {
+        if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            dictation.activated(app.processIdentifier)
+        }
+    }
+
+    func applicationDidBecomeActive(_: Notification) {
+        if dictation.enabled, !quitting {
+            dictation.refresh()
+        }
     }
 
     func applicationWillResignActive(_: Notification) {
@@ -33,6 +53,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !quitting else { return .terminateLater }
         quitting = true
+        dictation.shutdown()
         voice.leave()
         let release = Task {
             await book.daemon.releaseControls()
@@ -123,6 +144,13 @@ struct EvAssistant: App {
         .defaultSize(width: 860, height: 820)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified(showsTitle: false))
+        Window("Dictate Anywhere", id: "dictation") {
+            DictationSettings(dictation: delegate.dictation)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
         VoiceMenuBar(voice: delegate.voice)
     }
 }
@@ -422,7 +450,7 @@ struct Home: View {
                 }
             }
             .onChange(of: book.writable && book.page?.view?.closed == false) { _, ready in
-                if !ready, voice.busy {
+                if !ready, voice.dictating || voice.live {
                     voice.stop()
                     voice.notice = "Voice stopped. The chapter is no longer connected."
                 }

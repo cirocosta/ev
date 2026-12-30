@@ -43,6 +43,8 @@ assistant in the window has no effect on the command.
 | Cmd-B | Show or hide the conversation list on the left |
 | Cmd-R | Show or hide Tasks on the right |
 | Shift-Cmd-R | Refresh the conversation list |
+| Shift-Cmd-D | Start or finish dictating a draft |
+| Hold left Option-Space | [Dictate into another app](#dictate-into-another-app) after setup |
 | Cmd-Period | Stop the current turn, or interrupt speech during a call |
 | Return or Cmd-Return | Send a message or submit an answer |
 | Shift-Return or Option-Return | Insert a line break |
@@ -222,6 +224,31 @@ Right-click the microphone or choose **Voice > Choose Microphone**
 before you start. The choice applies to dictation and Live Voice.
 **System Default** follows the Mac's input setting. Selecting a device
 in ev leaves the system setting alone.
+
+## Dictate into another app
+
+Open **Voice > Dictate Anywhere** in ev Assistant and turn on the switch.
+The shortcut is off by default. If you used it in Desk, enable it here
+and quit older copies of Desk that still handle the shortcut.
+
+Allow **Microphone** to capture speech and **Accessibility** to handle
+the shortcut and insert text. If you denied a permission, use **Open
+Settings** to change it in **Privacy & Security**. Return to ev and look
+for **Ready to dictate**. Leave ev Assistant running. This uses the same
+[microphone and Codex subscription](#dictate-a-draft) as the composer.
+
+1. Put the cursor in an editable text field, or select words to replace.
+2. Hold **left Option** and **Space**. Start speaking when you see
+   **Listening**. The preview stays beside the cursor. If the editor
+   supplies no cursor position, watch for a waveform above the Dock.
+3. Release either key. Recording stops and the confirmed text replaces
+   the selection. To discard the recording, press **Esc** before the
+   text is inserted. You can do this while ev is transcribing.
+
+Switching apps or moving the selection cancels dictation. Password fields
+and editors that cannot replace selected text through macOS Accessibility
+are unavailable. ev leaves the clipboard alone. Finish an active voice
+call or composer recording before using the shortcut.
 
 ## Talk to the assistant
 

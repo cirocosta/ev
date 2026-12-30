@@ -5,7 +5,8 @@ the model and tools. See [Using ev Assistant](../../docs/macos.md)
 for [organizing conversations](../../docs/macos.md#organize-sessions-and-assistants),
 [workspace browsing](../../docs/macos.md#explore-the-workspace),
 [model selection](../../docs/macos.md#choose-the-model-and-effort),
-[dictation](../../docs/macos.md#dictate-a-draft)
+[composer dictation](../../docs/macos.md#dictate-a-draft),
+[Dictate Anywhere](../../docs/macos.md#dictate-into-another-app)
 and [Live Voice](../../docs/macos.md#talk-to-the-assistant) examples.
 
 ## Build
@@ -132,6 +133,32 @@ Only the voice controls use fixtures. The app still reads the server
 and Return still sends a real message. Release builds ignore
 `EV_ROOM_DEMO`.
 
+### Check Dictate Anywhere
+
+With the same debug replay running, enable **Voice > Dictate Anywhere**.
+The replay uses the real shortcut and requires both permissions. It
+supplies sample words without opening the microphone. Use a disposable
+document in TextEdit. The text edits are real.
+
+1. Select a word and hold left Option-Space. Check that the preview
+   stays clear of the line, the selection stays intact and TextEdit
+   keeps focus. Press Esc. The selection should remain unchanged.
+2. Repeat and release Space. Only the final sentence should replace
+   the selection. Try releasing Option first, then dictating at the
+   end of the document. Check that neither key inserts an extra space.
+3. Move the cursor during a hold. Then switch apps during another hold.
+   Neither should insert text. Disable the switch and check that
+   Option-Space reaches the editor.
+
+To check the audio hardware separately, grant microphone access to
+the test process first. This test opens the default microphone twice
+for about 600 ms each. It counts packets in memory and checks that
+Core Audio stops input on finish and cancellation.
+
+```sh
+EV_MAC_TEST_MICROPHONE=1 swift test --package-path apps/macos --filter 'local.*microphone.*release'
+```
+
 ### Check a real device
 
 Quit the debug app. Run `make -C apps/macos run` from the repository
@@ -234,6 +261,10 @@ If the reply is lost, the app keeps reading without resending the command.
 dictation and the window's live call. [DictationStream](Sources/AssistantKit/DictationStream.swift)
 sends PCM to the [local dictation socket](../../docs/dictation.md#local-socket).
 Only the confirmed text can edit the draft.
+[DictateAnywhere](Sources/EvAssistant/DictateAnywhere.swift) owns the
+optional global shortcut. Each [hold](Sources/EvAssistant/DictationHold.swift)
+uses the same recognizer and checks the [focused field](Sources/EvAssistant/FocusedText.swift)
+again before inserting text.
 [LocalRoom](Sources/AssistantKit/LocalRoom.swift)
 binds admission, control and release to one chapter. [RoomMedia](Sources/AssistantKit/RoomMedia.swift)
 uses a WebSocket on the local Unix socket for audio. The server

@@ -6,8 +6,8 @@ text into a draft. This command runs on the client machine. It does
 not start a session or submit the text to a model as a prompt.
 
 An app that captures its own audio can send it through the
-[local socket](#local-socket). See [Mac dictation](macos.md#dictate-a-draft)
-for the composer controls. Use a
+[local socket](#local-socket). On the Mac, [dictate a draft](macos.md#dictate-a-draft)
+or [dictate into another app](macos.md#dictate-into-another-app). Use a
 [Live Voice room](voice-room-protocol.md) for a two-way call.
 
 ## Test the reader without audio

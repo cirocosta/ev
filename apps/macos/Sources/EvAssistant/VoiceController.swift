@@ -46,10 +46,13 @@ final class VoiceController: NSObject {
     private(set) var partial = ""
     private(set) var tail = LiveRoom.Tail()
     private(set) var owner: UUID?
+    // A hold in another app owns the microphone independently of the
+    // visible chapter. Switching chapters must not stop it or focus a draft.
+    var shortcutActive = false
     @ObservationIgnored private let allow: @Sendable () async -> Bool
     @ObservationIgnored private let make: @MainActor (Microphone?) -> any Dictating
-    private let finishTimeout: Duration
-    private let recordingLimit: Duration
+    let finishTimeout: Duration
+    let recordingLimit: Duration
     @ObservationIgnored private var context: Context?
     @ObservationIgnored private var speech: (any Dictating)?
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -76,7 +79,7 @@ final class VoiceController: NSObject {
     }
 
     var busy: Bool {
-        stage != .idle || call.isOn
+        shortcutActive || stage != .idle || call.isOn
     }
 
     var live: Bool {
@@ -119,6 +122,11 @@ final class VoiceController: NSObject {
 
     private func permitted(_ id: Int) async -> Bool {
         guard current(id) else { return false }
+        #if DEBUG
+            if RoomDemo.isOn {
+                return true
+            }
+        #endif
         let granted = await allow()
         guard current(id) else { return false }
         if !granted {
@@ -131,7 +139,8 @@ final class VoiceController: NSObject {
     func dictate(_ context: Context) {
         guard let id = begin(.preparing, context: context) else { return }
         pending = Task { [weak self] in
-            guard let self, let speech = await recognizer(id) else { return }
+            guard let self, await permitted(id) else { return }
+            let speech = recognizer()
             self.speech = speech
             do {
                 try await speech.start { [weak self] text, final, problem in
@@ -158,13 +167,12 @@ final class VoiceController: NSObject {
         }
     }
 
-    private func recognizer(_ id: Int) async -> (any Dictating)? {
+    func recognizer() -> any Dictating {
         #if DEBUG
             if RoomDemo.isOn {
-                return current(id) ? DictationDemo() : nil
+                return DictationDemo()
             }
         #endif
-        guard await permitted(id) else { return nil }
         return make(selected)
     }
 
@@ -293,7 +301,7 @@ final class VoiceController: NSObject {
     }
 
     func suspend() {
-        guard busy else { return }
+        guard stage != .idle || call.isOn else { return }
         let wasDictating = dictating
         stop()
         notice = wasDictating ? "Dictation stopped." : "Live Voice stopped. Start a new call to continue."

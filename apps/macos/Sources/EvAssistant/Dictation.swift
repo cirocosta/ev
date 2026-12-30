@@ -2,7 +2,7 @@ import AssistantKit
 import AVFoundation
 import os
 
-/// Only the composer can submit the confirmed transcript.
+/// A confirmed transcript is delivered to its owner. Audio capture never sends a chat message.
 @MainActor
 protocol Dictating: AnyObject {
     typealias Update = @MainActor @Sendable (_ text: String?, _ final: Bool, _ error: String?) -> Void

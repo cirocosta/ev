@@ -1,11 +1,12 @@
 import AppKit
 import Carbon.HIToolbox
 import IOKit.hidsystem
+import os
 
 /// A captured down owns its repeats and up, even after the hold ends.
 /// Modifier changes always pass through to the foreground application.
 struct DictationKeys {
-    enum Action { case begin, finish, cancel, swallow }
+    enum Action { case begin, finish, cancel, cancelAndPass, swallow }
 
     private var space = false
     private var escape = false
@@ -19,14 +20,24 @@ struct DictationKeys {
     ) -> Action? {
         switch (type, key) {
         case (.keyDown, kVK_Space):
-            if space {
-                return .swallow
+            if repeated {
+                return space ? .swallow : nil
             }
-            guard !busy, !repeated, flags.contains([.maskAlternate, Self.left]),
+            // Secure Event Input may have hidden the matching key up.
+            let missedRelease = holding && pending
+            space = false
+            holding = false
+            if missedRelease {
+                return .cancelAndPass
+            }
+            guard !busy || pending, flags.contains([.maskAlternate, Self.left]),
                   flags.isDisjoint(with: [Self.right, .maskCommand, .maskControl, .maskShift, .maskSecondaryFn])
             else { return nil }
-            holding = true
             space = true
+            if pending {
+                return .swallow
+            }
+            holding = true
             return .begin
         case (.keyUp, kVK_Space) where space:
             space = false
@@ -36,10 +47,11 @@ struct DictationKeys {
             holding = false
             return .finish
         case (.keyDown, kVK_Escape):
-            if escape {
-                return .swallow
+            if repeated {
+                return escape ? .swallow : nil
             }
-            guard pending, !repeated else { return nil }
+            escape = false
+            guard pending else { return nil }
             escape = true
             holding = false
             return .cancel
@@ -52,71 +64,114 @@ struct DictationKeys {
     }
 }
 
-/// Installed only while the user has opted in and granted both permissions.
-/// The tap runs on the main run loop. No event text is inspected or retained.
-@MainActor
-final class DictationShortcut {
-    private var keys = DictationKeys()
-    private var port: CFMachPort?
-    private let state: () -> (busy: Bool, pending: Bool)
-    private let perform: (DictationKeys.Action) -> Void
+/// The system waits for the tap before delivering keyboard events to any
+/// app. Keep it on a dedicated run loop, independent of SwiftUI and audio.
+final class DictationShortcut: Sendable {
+    private struct State {
+        var port: CFMachPort?
+        var loop: CFRunLoop?
+        var keys = DictationKeys()
+        var busy = false
+        var pending = false
+    }
 
-    init(state: @escaping () -> (Bool, Bool), perform: @escaping (DictationKeys.Action) -> Void) {
-        self.state = state
+    // The tap thread owns the run loop. The main actor can invalidate the
+    // port and stop the loop under the same lock, even before it starts.
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+    private let perform: @MainActor @Sendable (DictationKeys.Action, pid_t?) -> Void
+
+    init(perform: @escaping @MainActor @Sendable (DictationKeys.Action, pid_t?) -> Void) {
         self.perform = perform
     }
 
-    func install() -> Bool {
-        if let port, CGEvent.tapIsEnabled(tap: port) {
-            return true
-        }
-        remove()
+    func setBusy(_ busy: Bool) {
+        state.withLock { $0.busy = busy }
+    }
+
+    func completed() {
+        state.withLock { $0.pending = false }
+    }
+
+    @MainActor func install() -> Bool {
         let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
-            callback: { _, type, event, pointer in
+            callback: { @Sendable _, type, event, pointer in
                 guard let pointer else { return .passUnretained(event) }
                 let shortcut = Unmanaged<DictationShortcut>.fromOpaque(pointer).takeUnretainedValue()
-                let pass = MainActor.assumeIsolated { shortcut.pass(type, event) }
-                return pass ? .passUnretained(event) : nil
+                return shortcut.pass(type, event) ? .passUnretained(event) : nil
             },
             userInfo: Unmanaged.passUnretained(self).toOpaque(),
         ) else { return false }
-        port = tap
-        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        return CGEvent.tapIsEnabled(tap: tap)
+        state.withLockUnchecked { $0.port = tap }
+        let thread = Thread { [self] in run() }
+        thread.name = "ev.dictation.shortcut"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        return true
+    }
+
+    private func run() {
+        let ready = state.withLock { state in
+            guard let port = state.port else { return false }
+            state.loop = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(state.loop, CFMachPortCreateRunLoopSource(nil, port, 0), .defaultMode)
+            return true
+        }
+        if ready {
+            withExtendedLifetime(self) { CFRunLoopRun() }
+        }
     }
 
     func remove() {
-        if let port {
-            CFMachPortInvalidate(port)
+        state.withLock {
+            if let port = $0.port {
+                CFMachPortInvalidate(port)
+            }
+            if let loop = $0.loop {
+                CFRunLoopStop(loop)
+            }
+            $0 = State()
         }
-        port = nil
-        keys = DictationKeys()
     }
-
-    isolated deinit { remove() }
 
     private func pass(_ type: CGEventType, _ event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            keys = DictationKeys()
-            perform(.cancel)
-            if let port {
-                CGEvent.tapEnable(tap: port, enable: true)
+            state.withLock {
+                $0.keys = DictationKeys()
+                if let port = $0.port {
+                    CGEvent.tapEnable(tap: port, enable: true)
+                }
             }
+            deliver(.cancel)
             return true
         }
         let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
         guard type == .flagsChanged || code == kVK_Space || code == kVK_Escape else { return true }
-        let (busy, pending) = state()
-        guard let action = keys.handle(
-            type, key: code, flags: event.flags, repeated: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-            busy: busy, pending: pending,
-        ) else { return true }
-        if action != .swallow {
-            perform(action)
+        let flags = event.flags
+        let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        let action = state.withLock { state in
+            let action = state.keys.handle(
+                type, key: code, flags: flags, repeated: repeated,
+                busy: state.busy, pending: state.pending,
+            )
+            if action == .begin {
+                state.pending = true
+            }
+            return action
         }
-        return type == .flagsChanged
+        guard let action else { return true }
+        if action != .swallow {
+            deliver(action)
+        }
+        return type == .flagsChanged || action == .cancelAndPass
+    }
+
+    private func deliver(_ action: DictationKeys.Action) {
+        let pid = action == .begin ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
+        DispatchQueue.main.async { [self] in
+            guard state.withLock({ $0.port != nil }) else { return }
+            perform(action, pid)
+        }
     }
 }

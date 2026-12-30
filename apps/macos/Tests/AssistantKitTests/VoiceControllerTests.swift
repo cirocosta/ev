@@ -26,7 +26,7 @@ final class Recognition: Dictating {
 }
 
 @MainActor
-private final class PageAudio {
+final class PageAudio {
     let page = UUID()
     let draft: Draft
     let link: LocalRoom
