@@ -191,6 +191,16 @@ const BATCH: usize = 64;
 /// This is a mitigation, not a guarantee when scheduling delays occur.
 const READ_POLL: Duration = Duration::from_micros(40_050);
 
+/// Whether the terminal behind stdin went away. crossterm does not say: it
+/// reads nothing from one, again and again. SIGHUP usually ends ev first, but
+/// not where it is ignored, as under nohup or for a container's first process.
+fn hung_up() -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let stdin = io::stdin();
+    let mut fds = [PollFd::new(&stdin, PollFlags::empty())];
+    poll(&mut fds, Some(&Timespec::default())).is_ok() && fds[0].revents().contains(PollFlags::HUP)
+}
+
 /// Reads terminal input on its own thread into the update queue, so the
 /// loop wakes for whichever of input and updates arrives first.
 struct Reader {
@@ -204,6 +214,9 @@ impl Reader {
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
                 let update = match event::poll(READ_POLL) {
+                    Ok(false) if hung_up() => {
+                        Update::ReadFailed(io::Error::other("the terminal is gone"))
+                    }
                     Ok(false) => continue,
                     Ok(true) => {
                         // a full queue can hold this event past a change of prompt.

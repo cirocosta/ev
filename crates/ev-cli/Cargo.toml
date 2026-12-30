@@ -33,7 +33,7 @@ unicase = "2.10"
 unicode-width = "0.2"
 unicode-segmentation.workspace = true
 tokio-util = { version = "0.7", features = ["rt"] }
-rustix = { version = "1", features = ["process", "fs", "termios"] }
+rustix = { version = "1", features = ["event", "process", "fs", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

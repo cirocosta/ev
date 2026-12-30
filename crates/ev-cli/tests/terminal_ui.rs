@@ -114,6 +114,41 @@ os.close(slave)
     );
 }
 
+/// Without SIGHUP to end it, ev would follow the session and read the lost
+/// terminal in a loop for good.
+#[test]
+fn the_client_ends_with_its_terminal_when_hangups_are_ignored() {
+    pty_script(
+        r"
+import fcntl, pty, select, signal, subprocess, sys, termios
+binary, root = sys.argv[1:]
+os.mkdir(root+'/home', 0o700)
+private_json('settings.json', {'tailscale': False})
+env = dict(os.environ, HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex', TERM='xterm')
+master, slave = pty.openpty()
+def own_terminal():
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+child = subprocess.Popen([binary], cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=own_terminal)
+os.close(slave)
+seen = b''
+while b'/help' not in seen:
+    assert select.select([master], [], [], 30)[0], seen
+    seen += os.read(master, 65536)
+# a paint still to come would fail to write and end ev without reading.
+while select.select([master], [], [], 1)[0]:
+    os.read(master, 65536)
+os.close(master)
+try:
+    assert child.wait(timeout=10) == 1
+finally:
+    child.kill()
+",
+        &[],
+    );
+}
+
 #[test]
 fn static_help_and_quit_work_before_the_first_live_frame() {
     pty_script(
