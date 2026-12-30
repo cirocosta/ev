@@ -11,6 +11,12 @@ protocol DictationDestination: Actor {
 /// Keep cross-process Accessibility requests off the event tap and main
 /// actor. Never fetch the value of the field or write the pasteboard.
 actor FocusedText: DictationDestination {
+    // Accessibility enters our own AppKit objects synchronously on the
+    // caller's thread, even for reads. Only foreign editors may block on IPC.
+    // Both executors outlive every hold, including a canceled insertion.
+    private static let externalEditors = DispatchSerialQueue(label: "ev.dictation.accessibility", qos: .userInitiated)
+    nonisolated let unownedExecutor: UnownedSerialExecutor
+
     enum Failure: LocalizedError {
         case permissions, unavailable, secure, changed, unconfirmed
 
@@ -34,6 +40,9 @@ actor FocusedText: DictationDestination {
     private var original: (field: AXUIElement, selection: Selection)?
 
     init(pid: pid_t) {
+        unownedExecutor = pid == getpid()
+            ? MainActor.sharedUnownedExecutor
+            : Self.externalEditors.asUnownedSerialExecutor()
         app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
     }
