@@ -23,6 +23,13 @@ impl Manager {
                 } else {
                     fs::remove_file(entry.path())?;
                 }
+            } else if name.strip_suffix(".jsonl").is_some_and(valid_id) {
+                // a stop came between creating the journal and its first
+                // record: loading it would remove it too.
+                let metadata = entry.metadata()?;
+                if metadata.is_file() && metadata.len() == 0 {
+                    fs::remove_file(entry.path())?;
+                }
             }
         }
         Ok(())

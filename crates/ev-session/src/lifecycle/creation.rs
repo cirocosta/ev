@@ -295,15 +295,19 @@ impl Manager {
         description["incarnation"] = json!(new_id());
         let journal = Journal::create(&self.path(id))?;
         let session = Session::new(self, journal, environment);
-        {
-            let mut owner = lock(&session.inner);
-            session.append(
-                &mut owner,
-                "session",
-                "session",
-                description,
-                AppendClass::Normal,
-            )?;
+        let recorded = session.append(
+            &mut lock(&session.inner),
+            "session",
+            "session",
+            description,
+            AppendClass::Normal,
+        );
+        if let Err(error) = recorded {
+            // no session has this id, but its file would count as one that
+            // may work anywhere, and keep every workspace from being removed.
+            let _ = fs::remove_file(self.path(id));
+            self.catalog_changed(id);
+            return Err(error);
         }
         #[cfg(test)]
         if let Some(hook) = BEFORE_NOTE.take() {
