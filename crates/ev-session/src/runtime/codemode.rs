@@ -12,7 +12,9 @@ mod owner_tests;
 use crate::journal::AppendClass;
 use crate::{Arc, AtomicBool, Ordering, Result, Session, SessionError, json, lock, new_id};
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
-use ev_tools::codemode::{self, Data, DeferredCall, Program, Reply, ResolvedReply};
+use ev_tools::codemode::{
+    self, Data, DeferredCall, GraphDriver, GraphNode, Program, Reply, ResolvedReply,
+};
 use ev_tools::{ToolResult, ToolSet};
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -318,29 +320,71 @@ impl codemode::Host for Host<'_> {
             if deferred.recipe >= 32 || !identities.insert(deferred.recipe) {
                 return Err("invalid or duplicate deferred recipe identity".into());
             }
-            if !deferred.from_call && deferred.arguments.len() > codemode::MAX_RECIPE_ARGUMENTS {
-                return Err("deferred arguments exceed 65536 bytes".into());
-            }
             self.admit(&deferred.name)?;
-            let call = ToolCall {
-                id: new_id(),
-                name: deferred.name.clone(),
-                arguments: serde_json::from_str(&deferred.arguments).map_err(|e| e.to_string())?,
-            };
-            let prepared = if deferred.from_call {
-                self.tools.prepare_read_for_call(&call)
-            } else {
-                self.tools.prepare_read(&call)
-            }
-            .map_err(|e| e.to_string())?;
-            requests.push(coordinator::Request {
-                recipe: deferred.recipe,
-                call,
-                work: Box::new(move |cancel| prepared.execute(cancel)),
-            });
+            requests.push(prepare_deferred(self.tools, deferred)?);
         }
         requests.sort_by_key(|request| request.recipe);
-        self.resolve_prepared(requests, demand)
+        self.resolve_prepared(requests.into(), demand)
+    }
+
+    fn resolve_graph(
+        &mut self,
+        nodes: &[GraphNode],
+        max_reply_bytes: usize,
+        driver: &mut dyn GraphDriver,
+    ) -> std::result::Result<(), String> {
+        if nodes.len() > 32 || self.stage >= 32 {
+            return Err("program exceeds deferred read limits".into());
+        }
+        let demand = coordinator::Demand::new(self.stage, max_reply_bytes);
+        let tools = self.tools;
+        let mut prepare = |call: DeferredCall| {
+            if call.from_call
+                || !nodes
+                    .iter()
+                    .any(|node| node.recipe == call.recipe && node.name == call.name)
+            {
+                return Err("materialized read does not match its graph node".into());
+            }
+            prepare_deferred(tools, &call)
+        };
+        let mut ready = Vec::new();
+        let mut blocked = Vec::new();
+        let mut earlier = 0u32;
+        // Preflight all names and concretely available arguments before launch.
+        for node in nodes {
+            if node.recipe >= 32
+                || (earlier >> node.recipe) != 0
+                || node
+                    .dependencies
+                    .iter()
+                    .any(|&id| id >= node.recipe || earlier & (1 << id) == 0)
+            {
+                return Err("invalid deferred graph identity or dependency".into());
+            }
+            earlier |= 1 << node.recipe;
+            self.admit(&node.name)?;
+            if !self.tools.can_defer_read(&node.name) {
+                return Err(format!("{} cannot be deferred", node.name));
+            }
+            if node.dependencies.is_empty() {
+                ready.push(prepare(driver.materialize(node.recipe)?)?);
+            } else {
+                blocked.push(node.clone());
+            }
+        }
+        self.resolve_prepared(
+            coordinator::Schedule {
+                ready,
+                graph: Some(coordinator::Graph {
+                    blocked,
+                    driver,
+                    prepare: &mut prepare,
+                }),
+            },
+            demand,
+        )?;
+        Ok(())
     }
 
     fn call(&mut self, name: &str, arguments: &str) -> std::result::Result<Reply, String> {
@@ -354,6 +398,31 @@ impl codemode::Host for Host<'_> {
     ) -> std::result::Result<std::result::Result<Reply, String>, String> {
         self.nested(name, arguments, true)
     }
+}
+
+fn prepare_deferred(
+    tools: &ToolSet,
+    deferred: &DeferredCall,
+) -> std::result::Result<coordinator::Request, String> {
+    if !deferred.from_call && deferred.arguments.len() > codemode::MAX_RECIPE_ARGUMENTS {
+        return Err("deferred arguments exceed 65536 bytes".into());
+    }
+    let call = ToolCall {
+        id: new_id(),
+        name: deferred.name.clone(),
+        arguments: serde_json::from_str(&deferred.arguments).map_err(|e| e.to_string())?,
+    };
+    let prepared = if deferred.from_call {
+        tools.prepare_read_for_call(&call)
+    } else {
+        tools.prepare_read(&call)
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(coordinator::Request {
+        recipe: deferred.recipe,
+        call,
+        work: Box::new(move |cancel| prepared.execute(cancel)),
+    })
 }
 
 impl<'a> Host<'a> {
@@ -454,14 +523,14 @@ impl<'a> Host<'a> {
 
     fn resolve_prepared(
         &mut self,
-        requests: Vec<coordinator::Request>,
+        schedule: coordinator::Schedule<'_>,
         demand: coordinator::Demand,
     ) -> std::result::Result<Vec<ResolvedReply>, String> {
         let config = &self.session.config;
         let local = config.read_budget.clone();
         let remote = config.remote_read_budget.clone();
         self.stage += 1;
-        let result = coordinator::run(self, [&local, &remote], requests, demand);
+        let result = coordinator::run(self, [&local, &remote], schedule, demand);
         if self.fatal.is_some() {
             // disk headroom may accept compact finalization even if a normal
             // result was refused; a broken journal remains explicitly open.

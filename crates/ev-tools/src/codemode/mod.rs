@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 pub use ev_lisp::{
-    Data, DeferredCall, Error, Host, Limits, MAX_CALL_ARGUMENTS, MAX_DATA, MAX_RECIPE_ARGUMENTS,
-    MAX_RESOLVED_BYTES, Program, Reply, ResolvedReply,
+    Data, DeferredCall, Error, GraphDriver, GraphNode, Host, Limits, MAX_CALL_ARGUMENTS, MAX_DATA,
+    MAX_RECIPE_ARGUMENTS, MAX_RESOLVED_BYTES, Program, Reply, ResolvedReply,
 };
 pub use ev_protocol::{CODEMODE_FORBIDDEN as FORBIDDEN, CODEMODE_TOOL as TOOL};
 

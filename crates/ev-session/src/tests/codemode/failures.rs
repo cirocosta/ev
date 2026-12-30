@@ -170,6 +170,19 @@ fn a_program_edit_is_a_change_of_the_session() {
 
 #[test]
 fn only_a_resolve_that_returned_counts_as_reading_a_human_save() {
+    check_failed_resolve_does_not_observe_save(
+        r#"(resolve [(defer "read_file" {"path":"a"}) (defer "read_file" {"path":"missing"})])"#,
+    );
+}
+
+#[test]
+fn invalid_projected_output_does_not_observe_a_human_save() {
+    check_failed_resolve_does_not_observe_save(
+        r#"(resolve (get (defer "read_file" {"path":"a"}) "data" "missing"))"#,
+    );
+}
+
+fn check_failed_resolve_does_not_observe_save(failed: &str) {
     let plain = || Message {
         role: "assistant".into(),
         text: "ok".into(),
@@ -179,10 +192,7 @@ fn only_a_resolve_that_returned_counts_as_reading_a_human_save() {
     let script = Script::new(vec![
         program("before", r#"(call "read_file" {"path":"a"})"#),
         plain(),
-        program(
-            "failed",
-            r#"(resolve [(defer "read_file" {"path":"a"}) (defer "read_file" {"path":"missing"})])"#,
-        ),
+        program("failed", failed),
         program("blind", write),
         program(
             "resolved",

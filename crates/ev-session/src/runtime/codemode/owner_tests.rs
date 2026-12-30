@@ -205,7 +205,7 @@ fn run_reads(fixture: &Fixture) -> Running {
         let offered = tools.specs();
         let mut host = Host::new(&session, &tools, "outer", &offered, &cancel);
         host.attachments.policy = codemode::AttachmentPolicy::Last;
-        let result = host.resolve_prepared(requests, coordinator::Demand::new(0, 8 << 20));
+        let result = host.resolve_prepared(requests.into(), coordinator::Demand::new(0, 8 << 20));
         (result, host.fatal, host.attachments.items)
     });
     Running {
@@ -418,7 +418,7 @@ fn a_failed_deferred_read_counts_as_started_not_completed() {
     let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
     let offered = tools.specs();
     let barrier = Arc::new(std::sync::Barrier::new(2));
-    let requests = ["missing", "read-0"]
+    let requests: Vec<_> = ["missing", "read-0"]
         .into_iter()
         .enumerate()
         .map(|(recipe, path)| {
@@ -443,7 +443,7 @@ fn a_failed_deferred_read_counts_as_started_not_completed() {
         .collect();
     let mut host = Host::new(&fixture.session, &tools, "outer", &offered, &fixture.cancel);
     assert!(
-        host.resolve_prepared(requests, coordinator::Demand::new(1, usize::MAX))
+        host.resolve_prepared(requests.into(), coordinator::Demand::new(1, usize::MAX))
             .is_err()
     );
     assert_eq!((host.started, host.completed), (2, 1));
@@ -601,7 +601,7 @@ impl ev_mcp::Builtin for GithubGate {
                     lock(&self.finished).push(id.into());
                     return Ok(ev_mcp::ToolResult {
                         text: id.into(),
-                        data: Some(json!({"id":id})),
+                        data: Some(json!({"id":id,"next":args["next"]})),
                         failed: false,
                     });
                 }
@@ -744,6 +744,161 @@ fn start_program(
             .program(&tools, &outer, &tools.specs(), &cancel)
             .unwrap()
     })
+}
+
+#[test]
+fn github_graph_starts_ready_consumer_before_unrelated_read_finishes() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let a (defer "{READ}" {{"id":"a" "next":"child"}})
+        b (defer "{READ}" {{"id":"b"}})
+        child (defer "{READ}" {{"id":(get a "data" "next")}})
+        (resolve {{"slow":(get b "data" "id") "fast":(get child "data" "id")}}))"#
+    );
+    let handle = start_program(&fixture, tools, &source);
+    let [fast, slow] = two_open(&open);
+    fast.send(false).unwrap();
+    let (id, child) = open.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(id, "child");
+
+    // The prerequisite's joined result must already be durable when the
+    // consumer reaches its tool, and both calls belong to the same stage.
+    let events = fixture.session.events();
+    let (a_index, a_call) = events
+        .iter()
+        .enumerate()
+        .find_map(|(i, e)| {
+            let call = &e["codemode_call"];
+            (call["call"]["arguments"]["id"] == "a").then_some((i, call))
+        })
+        .unwrap();
+    let done = events
+        .iter()
+        .position(|e| {
+            let result = &e["codemode_result"];
+            result["call"] == a_call["call"]["id"] && result["execution"]["state"] == "finished"
+        })
+        .unwrap();
+    let (child_index, child_call) = events
+        .iter()
+        .enumerate()
+        .find_map(|(i, e)| {
+            let call = &e["codemode_call"];
+            (call["call"]["arguments"]["id"] == "child").then_some((i, call))
+        })
+        .unwrap();
+    assert!(a_index < done && done < child_index);
+    assert_eq!(a_call["deferred"]["stage"], 0);
+    assert_eq!(child_call["deferred"]["stage"], 0);
+    child.send(false).unwrap();
+    slow.send(false).unwrap();
+    let result = handle.join().unwrap();
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.text, r#"{"fast":"child","slow":"b"}"#);
+    fixture.finish();
+}
+
+#[test]
+fn github_graph_shares_diamond_prerequisite_and_reuses_cached_replies() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let base (defer "{READ}" {{"id":"base" "next":["a" "b"]}})
+        unused (defer "{READ}" {{"id":"unused"}})
+        path (get base "data" "next")
+        a (defer "{READ}" {{"id":(get path 0) "next":"leaf"}})
+        b (defer "{READ}" {{"id":(get path 1)}})
+        leaf (defer "{READ}" {{"id":(get a "data" "next") "other":(get b "data" "id")}})
+        first (resolve (get leaf "data" "id"))
+        later (defer "{READ}" {{"id":(get path 0)}})
+        [first (resolve [(get base "data" "id") (get leaf "data" "id") (get later "data" "id")])])"#
+    );
+    let handle = start_program(&fixture, tools, &source);
+    let (id, base) = open.recv_timeout(WATCHDOG).unwrap();
+    assert_eq!(id, "base");
+    base.send(false).unwrap();
+    let [a, b] = two_open(&open);
+    a.send(false).unwrap();
+    b.send(false).unwrap();
+    for expected in ["leaf", "a"] {
+        let (id, release) = open.recv_timeout(WATCHDOG).unwrap();
+        assert_eq!(id, expected);
+        release.send(false).unwrap();
+    }
+    let result = handle.join().unwrap();
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.text, r#"["leaf",["base","leaf","a"]]"#);
+    assert!(open.try_recv().is_err());
+    let events = fixture.session.events();
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("codemode_call"))
+        .collect();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(
+        calls[3]["call"]["arguments"],
+        json!({"id":"leaf","other":"b"})
+    );
+    assert_eq!(calls[4]["deferred"]["stage"], 1);
+    fixture.finish();
+}
+
+#[test]
+fn github_graph_invalid_projection_never_admits_its_consumer_and_drains() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let a (defer "{READ}" {{"id":"a"}})
+        b (defer "{READ}" {{"id":"b"}})
+        child (defer "{READ}" {{"id":(get a "data" "missing")}})
+        (resolve [child b]))"#
+    );
+    let handle = start_program(&fixture, tools, &source);
+    let [a, _held] = two_open(&open);
+    a.send(false).unwrap();
+    let result = handle.join().unwrap();
+    assert!(result.failed, "{}", result.text);
+    assert!(result.text.contains("missing key"), "{}", result.text);
+    assert_eq!(
+        fixture
+            .session
+            .events()
+            .iter()
+            .filter(|e| e.get("codemode_call").is_some())
+            .count(),
+        2
+    );
+    assert_eq!(lock(&fixture.session.inner).state.open_nested_calls(), []);
+    fixture.finish();
+}
+
+#[test]
+fn github_graph_preflights_static_arguments_before_launching_any_read() {
+    let fixture = Fixture::new();
+    let (tools, open) = github_tools(&fixture.root);
+    let source = format!(
+        r#"(let a (defer "{READ}" {{"id":"a"}})
+        child (defer "{READ}" {{"id":(get a "data" "id")}})
+        bad (defer "{READ}" {{"invalid":true}})
+        (resolve [child bad]))"#
+    );
+    let result = start_program(&fixture, tools, &source).join().unwrap();
+    assert!(result.failed, "{}", result.text);
+    assert!(
+        result.text.contains("unknown field invalid"),
+        "{}",
+        result.text
+    );
+    assert!(open.try_recv().is_err());
+    assert!(
+        !fixture
+            .session
+            .events()
+            .iter()
+            .any(|e| e.get("codemode_call").is_some())
+    );
+    fixture.finish();
 }
 
 const DEFER_PAIR: &str = r#"(map reply (resolve [(defer "mcp__ev_github__get_issue" {"id":"a"}) (defer "mcp__ev_github__get_issue" {"id":"b"})]) (get reply "data" "id"))"#;
@@ -1069,7 +1224,7 @@ fn mixed_reads_reserve_capacity_per_tool_kind() {
         let held: Vec<_> = std::iter::from_fn(|| budget.try_start()).collect();
         assert!(!held.is_empty());
         let (started, order) = mpsc::channel();
-        let requests = ["read_file", READ]
+        let requests: Vec<_> = ["read_file", READ]
             .into_iter()
             .enumerate()
             .map(|(index, name)| {
@@ -1097,7 +1252,7 @@ fn mixed_reads_reserve_capacity_per_tool_kind() {
                 assert!(early.is_err(), "{early:?} started without a permit");
                 assert_eq!(order.recv_timeout(WATCHDOG), Ok(busy));
             });
-            let replies = host.resolve_prepared(requests, coordinator::Demand::new(0, 1024));
+            let replies = host.resolve_prepared(requests.into(), coordinator::Demand::new(0, 1024));
             assert_eq!(replies.unwrap().len(), 2);
         });
     }

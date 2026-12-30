@@ -211,6 +211,35 @@ pub trait Host {
     ) -> Result<Vec<ResolvedReply>, String> {
         Err("this host does not support deferred reads".into())
     }
+
+    /// Runs one dependency-driven demand. Materialize only ready nodes, and
+    /// accept each successful reply after durable completion, before starting
+    /// its consumers. Call `finish` before publishing observations. Drain
+    /// owned work before returning, including on error.
+    fn resolve_graph(
+        &mut self,
+        _nodes: &[GraphNode],
+        _max_reply_bytes: usize,
+        _driver: &mut dyn GraphDriver,
+    ) -> Result<(), String> {
+        Err("this host does not support deferred read dependency graphs".into())
+    }
+}
+
+/// One uncached node in a demand, in recipe construction order. Only other
+/// nodes in this demand appear in `dependencies`; cached replies are ready.
+#[derive(Clone, Debug)]
+pub struct GraphNode {
+    pub recipe: u32,
+    pub name: String,
+    pub dependencies: Vec<u32>,
+}
+
+/// Run-local callbacks for the owner thread. Values and budgets stay in the VM.
+pub trait GraphDriver {
+    fn materialize(&mut self, recipe: u32) -> Result<DeferredCall, String>;
+    fn accept(&mut self, result: ResolvedReply) -> Result<(), String>;
+    fn finish(&mut self) -> Result<(), String>;
 }
 
 /// An inert run-local read request; identity is independent of its arguments.

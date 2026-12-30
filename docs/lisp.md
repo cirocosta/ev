@@ -190,13 +190,34 @@ After `assoc`, `info locals` lists `o` and `k` as `<released>`. The first
 
 ## Overlap reads in a session
 
-Use `defer` and `resolve` for independent file, search, and cataloged
+Use `defer` and `resolve` for file, search, and cataloged
 `skill` reads in the server's `codemode` tool. A plain `map` over
 `read_file` runs one call at a time. Batch the recipes and reduce the
 replies in the same program. Local-only batches can run up to eight
 reads at once. Batches that include GitHub can run up to four. Keep each reply
 within 2 MiB after JSON escaping and the combined replies within
-8 MiB. A failed `resolve` returns no partial list.
+8 MiB. A failed `resolve` returns no partial result.
+
+Use `(get recipe "data" ...)` in another recipe's arguments to select a
+field from an earlier read without running it yet. Resolve only the
+results you need. The server finds their prerequisites and starts each
+consumer as soon as its own inputs are ready, without waiting for unrelated
+reads. The result preserves the requested shape and omits prerequisites
+unless you request them too. A recipe runs at most once per program,
+including across `resolve` calls; two separate recipes do not share a reply.
+
+```lisp
+(let pointer (defer "read_file" {"path":"path.txt"})
+     target (defer "read_file" {"path":(get pointer "data" "content")})
+     (resolve (get target "data" "content")))
+```
+
+In this example, `path.txt` contains the target path with no trailing
+newline. A projection only selects a field. To transform it first, such as
+parsing JSON or splitting text, resolve the projection and perform the
+transformation in a separate step. `ev lisp` does not resolve deferred
+projections or schedule dependency graphs. Runner-backed sessions do not
+support `defer`.
 
 For a [built-in GitHub read](tools.md#built-in-github-tools), the
 server can overlap calls in a plain `map`. Have the model select
