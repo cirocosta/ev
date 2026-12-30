@@ -11,6 +11,38 @@ struct Config {
     friday: bool,
     interval: String,
     weekday: usize,
+    date_rules: bool,
+    named_mask: u8,
+}
+
+impl Config {
+    fn prepare_exclusions(&mut self) {
+        // A validated format always produces numeric date/time fields.
+        // Named weekday rules cannot match either date representation.
+        if self.excludes.is_empty() {
+            return;
+        }
+        self.date_rules = !self.includes.is_empty()
+            || self
+                .excludes
+                .iter()
+                .any(|name| name != "weekends" && !c::NAMES.contains(&name.as_str()));
+        let weekend = if self.friday {
+            (1 << 5) | (1 << 6)
+        } else {
+            (1 << 0) | (1 << 6)
+        };
+        self.named_mask = if self.excludes.contains("weekends") {
+            weekend
+        } else {
+            0
+        };
+        for (day, name) in c::NAMES.iter().enumerate() {
+            if self.excludes.contains(*name) {
+                self.named_mask |= 1 << day;
+            }
+        }
+    }
 }
 struct Raw {
     task: Task,
@@ -35,6 +67,7 @@ pub fn parse(lines: &[Line]) -> Result<Diagram, Error> {
     };
     let mut raw = read_tasks(lines, &mut cfg, &mut diagram)?;
     validate(&cfg, &diagram)?;
+    cfg.prepare_exclusions();
     schedule(&mut raw, &cfg)?;
     diagram.tasks = raw.into_iter().map(|r| r.task).collect();
     if let Some(start) = diagram.tasks.iter().map(|t| t.start).min() {
@@ -318,21 +351,17 @@ fn end_date(start: i64, r: &Raw, cfg: &Config, work: &mut usize) -> Result<i64, 
     Ok(end)
 }
 fn excluded(t: i64, cfg: &Config) -> bool {
-    let iso = c::iso(t);
-    let formatted = c::formatted(t, &cfg.format).to_lowercase();
-    if cfg.includes.contains(&iso) || cfg.includes.contains(&formatted) {
-        return false;
+    if cfg.date_rules {
+        let iso = c::iso(t);
+        let formatted = c::formatted(t, &cfg.format).to_lowercase();
+        if cfg.includes.contains(&iso) || cfg.includes.contains(&formatted) {
+            return false;
+        }
+        if cfg.excludes.contains(&iso) || cfg.excludes.contains(&formatted) {
+            return true;
+        }
     }
-    let wd = c::weekday(t);
-    let weekend = if cfg.friday {
-        wd == 5 || wd == 6
-    } else {
-        wd == 0 || wd == 6
-    };
-    cfg.excludes.contains(&iso)
-        || cfg.excludes.contains(&formatted)
-        || cfg.excludes.contains(c::NAMES[wd])
-        || (cfg.excludes.contains("weekends") && weekend)
+    cfg.named_mask & (1 << c::weekday(t)) != 0
 }
 fn ticks(d: &Diagram, cfg: &Config) -> Result<Vec<i64>, Error> {
     let n = cfg.interval.bytes().take_while(u8::is_ascii_digit).count();
@@ -496,4 +525,150 @@ fn validate_directive(text: &str, line: usize) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Independent original predicate: keep the string and weekday checks to
+    // catch a change in precedence or matching for a compiled rule.
+    fn reference_excluded(t: i64, cfg: &Config) -> bool {
+        let iso = c::iso(t);
+        let formatted = c::formatted(t, &cfg.format).to_lowercase();
+        if cfg.includes.contains(&iso) || cfg.includes.contains(&formatted) {
+            return false;
+        }
+        let wd = c::weekday(t);
+        let weekend = if cfg.friday {
+            wd == 5 || wd == 6
+        } else {
+            wd == 0 || wd == 6
+        };
+        cfg.excludes.contains(&iso)
+            || cfg.excludes.contains(&formatted)
+            || cfg.excludes.contains(c::NAMES[wd])
+            || (cfg.excludes.contains("weekends") && weekend)
+    }
+
+    #[test]
+    fn compiled_calendar_rules_match_original_predicate() {
+        let start = c::date("2024-01-01", "YYYY-MM-DD").unwrap() + 12 * 3_600_000;
+        for format in [
+            "YYYY-MM-DD",
+            "DD.MM.YYYY",
+            "YYYY-MM-DD[T]HH:mm",
+            "HH:mm",
+            "x",
+            "X",
+        ] {
+            assert!(c::validate_format(format));
+            for mask in 0..=255 {
+                for friday in [false, true] {
+                    let mut cfg = Config {
+                        format: format.into(),
+                        friday,
+                        ..Config::default()
+                    };
+                    for (day, name) in c::NAMES
+                        .iter()
+                        .chain(std::iter::once(&"weekends"))
+                        .enumerate()
+                    {
+                        if mask & (1 << day) != 0 {
+                            cfg.excludes.insert((*name).into());
+                        }
+                    }
+                    cfg.prepare_exclusions();
+                    assert!(!cfg.date_rules);
+                    for offset in 0..7 {
+                        let t = start + offset * c::DAY;
+                        assert_eq!(excluded(t, &cfg), reference_excluded(t, &cfg));
+                    }
+                }
+            }
+            // Date exclusions and includes override named rules using both
+            // ISO and custom formatted strings, even if every day is named.
+            let mut cfg = Config {
+                format: format.into(),
+                excludes: c::NAMES.iter().map(|name| (*name).into()).collect(),
+                ..Config::default()
+            };
+            cfg.includes.insert(c::iso(start));
+            cfg.includes
+                .insert(c::formatted(start + c::DAY, format).to_lowercase());
+            cfg.excludes
+                .insert(c::formatted(start + 2 * c::DAY, format).to_lowercase());
+            cfg.prepare_exclusions();
+            assert!(cfg.date_rules);
+            for offset in 0..7 {
+                let t = start + offset * c::DAY;
+                assert_eq!(excluded(t, &cfg), reference_excluded(t, &cfg));
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_dates_and_named_rules_do_not_mask_each_other() {
+        // Monday before the Unix epoch tests Euclidean weekday arithmetic.
+        let start = c::date("1969-12-29", "YYYY-MM-DD").unwrap() + 12 * 3_600_000;
+        for format in [
+            "YYYY-MM-DD",
+            "DD.MM.YYYY",
+            "YYYY-MM-DD[T]HH:mm",
+            "HH:mm",
+            "x",
+            "X",
+        ] {
+            for named in [false, true] {
+                let mut cfg = Config {
+                    format: format.into(),
+                    ..Config::default()
+                };
+                cfg.excludes.insert(c::iso(start + 2 * c::DAY));
+                if named {
+                    cfg.excludes.insert("monday".into());
+                }
+                cfg.prepare_exclusions();
+                assert!(cfg.date_rules);
+                assert_eq!(excluded(start, &cfg), named);
+                assert!(!excluded(start + c::DAY, &cfg));
+                assert!(excluded(start + 2 * c::DAY, &cfg));
+                assert!(!excluded(start + 3 * c::DAY, &cfg));
+                for offset in 0..7 {
+                    let t = start + offset * c::DAY;
+                    assert_eq!(excluded(t, &cfg), reference_excluded(t, &cfg));
+                }
+            }
+
+            let mut custom = Config {
+                format: format.into(),
+                ..Config::default()
+            };
+            custom
+                .excludes
+                .insert(c::formatted(start + c::DAY, format).to_lowercase());
+            custom.prepare_exclusions();
+            assert!(custom.date_rules);
+            assert!(excluded(start + c::DAY, &custom));
+            if format == "HH:mm" {
+                assert!(!excluded(start + c::DAY + 3_600_000, &custom));
+            } else {
+                assert!(!excluded(start, &custom));
+            }
+
+            let mut unknown = Config {
+                format: format.into(),
+                ..Config::default()
+            };
+            unknown.excludes.insert("unknown".into());
+            unknown.prepare_exclusions();
+            assert!(unknown.date_rules);
+            assert!(!excluded(start, &unknown));
+            assert!(!excluded(
+                c::date("9999-12-31", "YYYY-MM-DD").unwrap(),
+                &unknown
+            ));
+        }
+    }
 }
