@@ -1087,15 +1087,13 @@ async fn workspace_previews_bind_reads_to_the_chapter_and_do_not_follow_links() 
     let version = first["version"].as_str().unwrap();
     let poll = format!("{route}&known_version={version}");
     assert_eq!(value(get(&poll).await).await, Value::Null);
-    std::fs::write(&file, "two\n").unwrap();
-    assert_eq!(value(get(&poll).await).await["content"], "two\n");
+    let private_text = "private-note-contents";
+    std::fs::write(&file, private_text).unwrap();
+    assert_eq!(value(get(&poll).await).await["content"], private_text);
     for path in ["link", "../other", "/other", ".git/config"] {
-        assert!(
-            !get(&format!("document/file?path={path}&{query}"))
-                .await
-                .status()
-                .is_success()
-        );
+        let reply = get(&format!("document/file?path={path}&{query}")).await;
+        assert!(!reply.status().is_success());
+        assert!(!value(reply).await.to_string().contains("another project"));
     }
     assert!(
         !get("document/file?path=note.txt")
@@ -1118,12 +1116,19 @@ async fn workspace_previews_bind_reads_to_the_chapter_and_do_not_follow_links() 
     ] {
         let wrong =
             format!("{op}?path=note.txt&expected_root=/elsewhere&expected_incarnation={life}");
-        assert_eq!(get(&wrong).await.status(), StatusCode::CONFLICT, "{op}");
         let stale = format!(
             "{op}?path=note.txt&expected_root={cwd}&expected_incarnation={}",
             "b".repeat(32)
         );
-        assert_eq!(get(&stale).await.status(), StatusCode::CONFLICT, "{op}");
+        for route in [wrong, stale] {
+            let reply = get(&route).await;
+            assert_eq!(reply.status(), StatusCode::CONFLICT, "{op}");
+            let body = value(reply).await;
+            assert!(!body.to_string().contains(private_text), "{op}");
+            for field in ["content", "files", "entries", "version"] {
+                assert!(body.get(field).is_none(), "{op}: {field}");
+            }
+        }
     }
     app.sessions.shutdown().unwrap();
 }
@@ -1148,9 +1153,12 @@ async fn workspace_changes_stay_below_the_root_when_a_file_is_replaced() {
     let chapter = value(created).await;
     let session = app.sessions.get(&id).unwrap();
     session.claim("editor").unwrap();
-    for path in ["here", "../outside"] {
+    for (path, text) in [
+        ("here", "saved\n"),
+        ("../outside", "private-outside-edit\n"),
+    ] {
         let (mut edit, _) = session.read_file(path).unwrap();
-        edit["content"] = json!("saved\n");
+        edit["content"] = json!(text);
         session.save_file("editor", edit).unwrap();
     }
     let query = format!(
@@ -1167,7 +1175,11 @@ async fn workspace_changes_stay_below_the_root_when_a_file_is_replaced() {
         )
         .await;
         assert_eq!(reply.status(), StatusCode::OK);
-        value(reply).await
+        let body = value(reply).await;
+        let all = body.to_string();
+        assert!(!all.contains("private-outside-edit"));
+        assert!(!all.contains("other project"));
+        body
     };
     let selected = "/file?path=here";
     assert_eq!(
