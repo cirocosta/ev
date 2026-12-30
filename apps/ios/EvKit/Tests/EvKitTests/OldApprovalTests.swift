@@ -34,7 +34,13 @@ struct OldApprovalTests {
 
     /// The calls of the feed's one run, as their lines read.
     private static func calls(_ transcript: Transcript) throws -> [ToolItem] {
-        try #require(transcript.blocks.count { if case .work = $0 { true } else { false } } == 1)
+        try #require(transcript.blocks.count {
+            if case .work = $0 {
+                true
+            } else {
+                false
+            }
+        } == 1)
         guard case let .work(_, run)? = transcript.blocks.first else { return [] }
         return run.tools
     }
