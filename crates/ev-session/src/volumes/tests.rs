@@ -2144,6 +2144,9 @@ fn a_pull_request_input_captures_discussion_and_pins_a_moved_head() {
         fs::read_to_string(checkout.join("README")).unwrap(),
         "three\n"
     );
+    let prompt = crate::prompts::compose(&lock(&session.inner).state.session, &[], None);
+    let told = format!("- {}: {}", checkout.display(), source.display());
+    assert!(prompt.contains(&told), "{prompt}");
     // one fetch brought the base and the head: a second would replace this.
     let endpoint = ev_store::project::Provisioner::pull_definition(source.to_str().unwrap(), 1)
         .endpoint_hash();

@@ -216,11 +216,23 @@ fn copies(session: &Value, cwd: &str) -> String {
         } else {
             format!("{root}/{}", name.trim_start_matches('/'))
         };
+        // a pull request's discussion is captured beside its checkout.
+        let at = if input.pull_request.is_empty() {
+            at
+        } else {
+            lines.push(format!(
+                "- {at}: captured pull request {}, its discussion in files",
+                input.pull_request
+            ));
+            format!("{at}/checkout")
+        };
         lines.push(if !input.github_issue.is_empty() {
             format!(
                 "- {at}/issue.json: captured GitHub issue {}",
                 input.github_issue
             )
+        } else if !input.jira.is_empty() {
+            format!("- {at}/issue.json: captured Jira issue {}", input.jira)
         } else if !input.repository.is_empty() {
             let (repository, commit) = (&input.repository, &input.commit);
             let from = if input.branch.is_empty() {
@@ -691,6 +703,28 @@ mod tests {
             "{policy}"
         );
         assert!(policy.contains("- /w/seed: a copy of volume v"), "{policy}");
+    }
+
+    #[test]
+    fn captured_inputs_name_what_they_hold_and_where() {
+        let session = json!({"cwd":"/w","id":"abc","volume":{"handle":"h","inputs":[
+            {"name":"pr","pull_request":"https://github.com/o/r/pull/1","volume":"capture",
+             "repository":"https://github.com/o/r.git","branch":"pull/1","commit":"c0"},
+            {"name":"bug","github_issue":"https://github.com/o/r/issues/2","volume":"capture"},
+            {"name":"ticket","jira":"https://site.atlassian.net/browse/EV-3","volume":"capture"},
+        ]}});
+        for policy in [compose(&session, &[], None), compose_claude(&session, None)] {
+            let copies: Vec<_> = policy.lines().filter(|l| l.starts_with("- /w/")).collect();
+            assert_eq!(
+                copies,
+                [
+                    "- /w/pr: captured pull request https://github.com/o/r/pull/1, its discussion in files",
+                    "- /w/pr/checkout: https://github.com/o/r.git initially created on branch ev/task/abc, branched from pull/1 at c0",
+                    "- /w/bug/issue.json: captured GitHub issue https://github.com/o/r/issues/2",
+                    "- /w/ticket/issue.json: captured Jira issue https://site.atlassian.net/browse/EV-3",
+                ]
+            );
+        }
     }
 
     #[test]
