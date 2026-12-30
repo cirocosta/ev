@@ -133,6 +133,8 @@ pub(crate) mod work {
 
 /// Parses a piece of a fence already committed to numbered code rows.
 pub(super) fn parse_fence_chunk(src: &str) -> Parsed {
+    #[cfg(feature = "perf")]
+    work::add(src.len(), 0);
     let mut builder = Builder::new(Role::Answer);
     builder.split_first_svg = true;
     build(src, builder)

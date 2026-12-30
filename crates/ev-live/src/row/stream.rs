@@ -363,7 +363,7 @@ fn number_from(parsed: &mut Parsed, lines: u32) {
 fn open_fence_rows(src: &str, before: u32) -> Option<Parsed> {
     let (opener, lang) = open_fence(src)?;
     // Let the parser decode language labels that may name a visual fence.
-    if lang == "mermaid" || (lang == "svg" && before == 0) || lang.contains(['&', '\\']) {
+    if lang == "mermaid" || lang.contains(['&', '\\']) {
         return None;
     }
     let body = &src[opener.len()..];
@@ -421,7 +421,7 @@ fn cut(rows: &[TextBlock], src: &str, resume: &Resume) -> Option<Cut> {
                 || *first_line > 1
                 || matches!(rows.get(1).map(|b| &b.kind), Some(BlockKind::Code { first_line, .. }) if *first_line > 1) =>
         {
-            cut_fence(src, resume)
+            cut_fence(src, resume, lang.as_ref() == "svg" && *first_line == 1)
         }
         _ => None,
     }
@@ -448,10 +448,20 @@ fn cut_paragraph(src: &str) -> Option<Cut> {
 /// After the [`MAX_LINES`]th line of an open fence's code, when a line
 /// follows: the rows of the piece are the row the whole fence has there,
 /// so what is recorded later keeps them.
-fn cut_fence(src: &str, resume: &Resume) -> Option<Cut> {
+fn cut_fence(src: &str, resume: &Resume, first_svg_cut: bool) -> Option<Cut> {
     let (opener, lang) = open_fence(src)?;
     if lang == "mermaid" {
         return None;
+    }
+    if first_svg_cut {
+        let mark = opener.trim_start_matches(' ').as_bytes()[0];
+        let line = src.rsplit('\n').next()?;
+        let marks = line.trim_start_matches(' ');
+        // A partial closing line can temporarily push an SVG over its
+        // source limit. Do not freeze numbered rows until it is body text.
+        if !line.is_empty() && line.len() - marks.len() <= 3 && marks.bytes().all(|b| b == mark) {
+            return None;
+        }
     }
     let mut at = opener.len();
     for _ in 0..MAX_LINES {
@@ -527,6 +537,7 @@ mod tests {
         for opener in [
             "```",
             "```rust",
+            "```svg",
             "``` rust  ",
             "~~~ py",
             "  ```",
@@ -614,6 +625,20 @@ mod tests {
             assert!(stream.tail_from > opener + 128 * 1024);
             assert_eq!(stream.rows().len(), 7);
             assert_eq!(markdown::parse(&text, Role::Answer).blocks.len(), 8);
+        }
+    }
+
+    #[test]
+    fn an_svg_at_the_source_limit_can_close_across_deltas() {
+        for marks in ["```", "~~~~"] {
+            let mut body = format!("<svg viewBox='0 0 10 10'>\n{}<!--", "\n".repeat(40));
+            let end = "--></svg>";
+            body.push_str(&" ".repeat(256 * 1024 - body.len() - end.len()));
+            body.push_str(end);
+            let prefix = format!("{marks}svg\n{body}\n");
+            let text = format!("{prefix} {marks}\n\nAfter the figure.");
+            let n = prefix.len();
+            streams_as_whole(&text, (n..=n + 1 + marks.len()).chain([text.len()]));
         }
     }
 
