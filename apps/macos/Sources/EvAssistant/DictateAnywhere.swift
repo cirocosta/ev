@@ -105,7 +105,9 @@ final class DictateAnywhere {
             owner = nil
             hold = nil
             shortcut?.completed()
-            if message == nil {
+            // Canceling an in-flight edit during shutdown can synchronously
+            // report an uncertain result. Do not reinstall a removed tap.
+            guard installed, message != nil else {
                 panel?.hide()
                 return
             }

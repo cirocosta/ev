@@ -14,6 +14,11 @@ struct DictationKeys {
     private static let left = CGEventFlags(rawValue: UInt64(NX_DEVICELALTKEYMASK))
     private static let right = CGEventFlags(rawValue: UInt64(NX_DEVICERALTKEYMASK))
 
+    mutating func interrupt() {
+        // The tap can resume before the user releases Space or Escape.
+        holding = false
+    }
+
     /// The session state omits Space because the tap consumes it.
     static func held() -> Bool {
         CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Option)) &&
@@ -141,7 +146,7 @@ final class DictationShortcut: Sendable {
     private func pass(_ type: CGEventType, _ event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             state.withLock {
-                $0.keys = DictationKeys()
+                $0.keys.interrupt()
                 if let port = $0.port {
                     CGEvent.tapEnable(tap: port, enable: true)
                 }

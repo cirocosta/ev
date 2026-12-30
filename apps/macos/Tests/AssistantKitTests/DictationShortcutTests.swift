@@ -38,6 +38,21 @@ private let right: CGEventFlags = [.maskAlternate, .init(rawValue: UInt64(NX_DEV
     #expect(keys.handle(.keyDown, key: kVK_Space) == nil)
 }
 
+@Test(arguments: [kVK_Space, kVK_Escape])
+func `a tap interruption cancels the hold but retains the captured key until release`(key: Int) {
+    var keys = DictationKeys()
+    #expect(keys.handle(.keyDown, key: kVK_Space, flags: left) == .begin)
+    if key == kVK_Escape {
+        #expect(keys.handle(.keyDown, key: kVK_Escape, pending: true) == .cancel)
+    }
+    keys.interrupt()
+    #expect(keys.handle(.flagsChanged, key: kVK_Option) == nil)
+    #expect(keys.handle(.keyDown, key: key, repeated: true) == .swallow)
+    #expect(keys.handle(.keyUp, key: key) == .swallow)
+    #expect(keys.handle(.keyDown, key: key) == nil)
+    #expect(keys.handle(.keyUp, key: key) == nil)
+}
+
 @Test func `a missed key up cannot steal a fresh Space or Escape from another app`() {
     var keys = DictationKeys()
     #expect(keys.handle(.keyDown, key: kVK_Space, flags: left) == .begin)
