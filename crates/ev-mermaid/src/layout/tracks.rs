@@ -470,9 +470,15 @@ mod tests {
             0.5,
             0.5_f64.next_up(),
             1.,
+            2.,
             large,
             large + 1.,
             large + 2.,
+            10.,
+            10.5_f64.next_down(),
+            10.5,
+            10.5_f64.next_up(),
+            large * 2.,
             f64::MAX,
             f64::INFINITY,
             f64::NAN,
@@ -515,8 +521,8 @@ mod tests {
 
     #[test]
     fn groups_keep_sorted_positions_distinct_from_piece_ids() {
-        let from = [0., 210., 10., 0., 0., 200., 0., 0.];
-        let to = [0., 300., 110., 0., 0., 310., 0., 130.];
+        let from = [0., 210., 10., 20., 0., 200., 0., 0.];
+        let to = [0., 300., 110., 120., 0., 310., 0., 130.];
         let s = Spans {
             from: &from,
             to: &to,
@@ -531,12 +537,60 @@ mod tests {
                 .map(|(&a, &b)| f64::max(a, b))
                 .collect(),
         };
-        let mut list = [1, 2, 5, 7];
+        let mut list = [1, 2, 3, 5, 7];
         let mut track = [-1; 8];
         let mut levels = [0; 8];
         lay(&s, &mut list, &mut track, &mut levels);
-        assert_eq!(list, [7, 5, 2, 1]);
-        assert_eq!(track, [-1, 1, 1, -1, -1, 0, -1, 0]);
-        assert_eq!(levels, [0, 2, 2, 0, 0, 2, 0, 2]);
+        assert_eq!(list, [7, 5, 2, 3, 1]);
+        assert_eq!(track, [-1, 1, 2, 1, -1, 0, -1, 0]);
+        assert_eq!(levels, [0, 2, 3, 3, 0, 2, 0, 3]);
+    }
+
+    #[test]
+    fn cycle_breaking_preserves_sorted_pick_order() {
+        let from = [0., 10., 20.];
+        let to = [10., 20., 0.];
+        let s = Spans {
+            from: &from,
+            to: &to,
+            lo: from
+                .iter()
+                .zip(&to)
+                .map(|(&a, &b)| f64::min(a, b))
+                .collect(),
+            hi: from
+                .iter()
+                .zip(&to)
+                .map(|(&a, &b)| f64::max(a, b))
+                .collect(),
+        };
+        let mut list = [0, 1, 2];
+        let mut track = [-1; 3];
+        let mut levels = [0; 3];
+        lay(&s, &mut list, &mut track, &mut levels);
+        assert_eq!(list, [2, 0, 1]);
+        assert_eq!(track, [2, 1, 0]);
+        assert_eq!(levels, [3, 3, 3]);
+    }
+
+    #[test]
+    fn unweighted_lay_keeps_singleton_group_bounds() {
+        let count = MAX_WEIGHED + 1;
+        let from: Vec<_> = (0..count).map(|i| i as f64).collect();
+        let to: Vec<_> = from.iter().map(|x| x + 1000.).collect();
+        let s = Spans {
+            from: &from,
+            to: &to,
+            lo: from.clone(),
+            hi: to.clone(),
+        };
+        let mut list: Vec<_> = (0..count).rev().collect();
+        let mut track = vec![-1; count];
+        let mut levels = vec![0; count];
+        lay(&s, &mut list, &mut track, &mut levels);
+        // The unweighted path leaves every piece in its own group, even
+        // though row placement needed multiple distinct absolute tracks.
+        assert!(track.iter().all(|&n| n == 0));
+        assert!(levels.iter().all(|&n| n == 1));
     }
 }
