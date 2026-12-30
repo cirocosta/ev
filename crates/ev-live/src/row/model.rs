@@ -167,8 +167,8 @@ pub enum Align {
 pub enum BlockKind {
     Paragraph,
     Heading(u8),
-    /// Up to 40 lines of a fenced or indented code block; `first_line`
-    /// numbers its first line from 1 in the whole block.
+    /// Up to 40 lines of code, or a whole SVG within the source limit.
+    /// `first_line` counts from 1 in the original block.
     Code {
         lang: Arc<str>,
         first_line: u32,
@@ -365,7 +365,7 @@ pub enum LinkTarget {
     Shell { id: Arc<str>, row: Option<RowId> },
 }
 
-/// One block of Markdown or plain text, at most 40 lines.
+/// One row of Markdown or plain text. A visual can span more than 40 lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // independent facts of one block
 pub struct TextBlock {

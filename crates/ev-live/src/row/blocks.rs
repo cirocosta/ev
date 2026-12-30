@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::model::{BlockKind, Role, Span, TextBlock};
 
-/// The most lines of text in a row.
+/// The line limit for rows of splittable text.
 pub const MAX_LINES: usize = 40;
 
 /// A top-level block: where it starts in the source, and the index of its
