@@ -49,6 +49,55 @@ fn running(id: &str, output: &str) -> Value {
 }
 
 #[test]
+fn shell_wait_indexes_each_matching_tail_once_without_a_single_lookup() {
+    let mut tools = Tools::new(true);
+    let mut recent = Recent::default();
+    let state = State::default();
+    for id in ["sh1", "sh2"] {
+        start(&mut tools, "", json!({"command":"run"}));
+        assert!(record(
+            &mut recent,
+            &mut tools,
+            "",
+            id,
+            &running(id, "part"),
+            &state
+        ));
+    }
+    for first in ["sh3", "sh1"] {
+        start(
+            &mut tools,
+            "parent",
+            json!({"action":"wait","ids":[first,"sh2"]}),
+        );
+        let text = json!({"complete":true,"results":[
+            {"id":"sh1","running":false,"exit_code":0,"output":"ial"},
+            {"id":"sh2","running":false,"exit_code":7,"output":" two"}
+        ]})
+        .to_string();
+        let result = Outcome {
+            id: "call",
+            text: &text,
+            ..Default::default()
+        };
+        let before = SHELL_DECODES.get();
+        assert!(recent.record(&tools, "parent", &result, &state).is_none());
+        tools.finish("parent", &result, 80);
+        assert!(SHELL_DECODES.get() - before <= 1);
+    }
+    for (id, output) in [("sh1", "partial"), ("sh2", "part two")] {
+        let view = recent.display(id, &state, false);
+        assert!(view.contains(output), "{view}");
+        assert!(
+            !view.contains("ialial") && !view.contains("two two"),
+            "{view}"
+        );
+    }
+    let view = recent.display("sh2", &state, false);
+    assert!(view.contains("exit 7"), "{view}");
+}
+
+#[test]
 fn direct_and_nested_calls_with_the_same_id_keep_distinct_processes_across_turns() {
     for compact in [true, false] {
         let mut tools = Tools::new(compact);

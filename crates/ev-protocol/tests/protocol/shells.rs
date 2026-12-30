@@ -129,6 +129,35 @@ fn wait_indexes_each_observation_without_aliasing_the_aggregate_call() {
 }
 
 #[test]
+fn shell_wait_replays_a_warning_only_on_a_confirmed_zero_exit() {
+    let mut log = start();
+    for id in ["a", "b"] {
+        call(&mut log, id, "shell", json!({"command":id}));
+        result(&mut log, id, &obs(id, "", true));
+    }
+    call(
+        &mut log,
+        "join",
+        "shell",
+        json!({"action":"wait","ids":["a","b"]}),
+    );
+    result(
+        &mut log,
+        "join",
+        &json!({"results":[
+            {"id":"a","running":false,"exit_code":0,"warning":"check output","output":""},
+            {"id":"b","running":false,"exit_code":7,"warning":"unexpected","output":""}
+        ]}),
+    );
+    let t = replay(&log);
+    assert_eq!(t.shells.origins((0, 2)), &[(0, 0), (0, 1)]);
+    for i in 0..2 {
+        let row = &t.shells.process((0, i)).unwrap().observations[1];
+        assert_eq!(row.output_warning, i == 0);
+    }
+}
+
+#[test]
 fn result_sequence_not_call_order_and_experiment_origin() {
     let mut log = start();
     call(&mut log, "a", "experiment", json!({"command":"a"}));

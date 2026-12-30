@@ -140,7 +140,7 @@ header names). CSV reads the whole file and rejects input or encoded data over
 
 ### shell{{if experiment}} and experiment{{end}}
 
-Data: `{id, running, exit_code, output}`, plus `truncated:true` only when output
+Run, poll and stop data: `{id, running, exit_code, output}`, plus `truncated:true` only when output
 passed 1 MiB and a `[N bytes omitted]` marker replaced its middle; a finished
 command never fails for its size. `output` merges stdout and stderr.
 
@@ -154,6 +154,11 @@ command never fails for its size. `output` merges stdout and stderr.
   and it is killed within 32 later commands, when its handle is evicted.
 - A poll returns only new output, and `running` may be true; action `list`
   returns an array.
+- To collect one to four known handles, use
+  `(call "shell" {"action":"wait","ids":["sh1","sh2"]})`. Data is
+  `{complete, results}` in request order. Check each row's `exit_code`,
+  `output_end` and `truncated`. A timeout leaves jobs running. The rows
+  share a 2 MiB encoded data limit. A later poll cannot recover clipped bytes.
 
 ### glob_files and grep_files
 

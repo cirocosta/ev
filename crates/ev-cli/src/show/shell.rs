@@ -58,6 +58,21 @@ impl<'a> Shell<'a> {
         })
     }
 
+    // A wait has no single exit of its own. Keep each outcome on its
+    // originating row, including in history without lifecycle events.
+    pub fn wait_exit(&self, transcript: &Transcript) -> Option<&ShellObservation> {
+        self.process.observations[self.index + 1..]
+            .iter()
+            .rev()
+            .find(|later| {
+                later.running == Some(false)
+                    && later.exit_code.is_some()
+                    && transcript
+                        .tool(later.at.0, later.at.1)
+                        .is_some_and(|call| call.call.arguments["action"] == "wait")
+            })
+    }
+
     pub fn reported_later(&self, transcript: &Transcript, code: i64, include_stop: bool) -> bool {
         self.process.observations[self.index + 1..]
             .iter()
@@ -66,7 +81,7 @@ impl<'a> Shell<'a> {
                     && later.exit_code == Some(code)
                     && transcript.tool(later.at.0, later.at.1).is_some_and(|call| {
                         let action = &call.call.arguments["action"];
-                        (action == "poll" || action == "wait" || include_stop && action == "stop")
+                        (action == "poll" || include_stop && action == "stop")
                             && call.result.as_ref().is_some_and(|result| {
                                 result.seq == later.seq && !result.interrupted && !result.skipped
                             })

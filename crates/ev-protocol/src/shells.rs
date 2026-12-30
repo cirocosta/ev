@@ -14,11 +14,17 @@ pub type ShellLocation = (usize, usize);
 pub struct Shells {
     processes: FxHashMap<ShellLocation, ShellProcess>,
     locations: FxHashMap<ShellLocation, ShellLocation>,
-    wait_locations: FxHashMap<ShellLocation, Vec<ShellLocation>>,
+    waits: FxHashMap<ShellLocation, WaitReport>,
     ids: FxHashMap<String, ShellLocation>,
     observed_backgrounds: BTreeSet<ShellLocation>,
     revision: u64,
     last_changed_entry: Option<usize>,
+}
+
+#[derive(Default, Clone, Debug, PartialEq)]
+struct WaitReport {
+    origins: Vec<ShellLocation>,
+    unmatched_failure: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,15 +86,31 @@ impl Shells {
         self.processes.get(self.locations.get(&at)?)
     }
 
+    /// The original calls updated by this report. A wait can report on
+    /// several processes while keeping a separate aggregate tool row.
+    pub fn origins(&self, at: ShellLocation) -> &[ShellLocation] {
+        if let Some(origin) = self.locations.get(&at) {
+            std::slice::from_ref(origin)
+        } else {
+            self.waits.get(&at).map_or(&[], |report| &report.origins)
+        }
+    }
+
+    /// The first nonzero exit with no originating command in this chapter.
+    /// All other exits belong to the matching process row.
+    pub fn wait_failure(&self, at: ShellLocation) -> Option<i64> {
+        self.waits.get(&at)?.unmatched_failure
+    }
+
     /// A reader that only needs process metadata can drop the output just
     /// indexed. This is local to the reader and leaves revisions unchanged.
     pub fn release_output(&mut self, at: ShellLocation, seq: u64) {
-        for origin in self
-            .locations
-            .get(&at)
-            .into_iter()
-            .chain(self.wait_locations.get(&at).into_iter().flatten())
-        {
+        for origin in self.locations.get(&at).into_iter().chain(
+            self.waits
+                .get(&at)
+                .into_iter()
+                .flat_map(|report| &report.origins),
+        ) {
             if let Some(process) = self.processes.get_mut(origin)
                 && let Some(last) = process.observations.last_mut()
                 && last.at == at
@@ -225,17 +247,22 @@ impl Shells {
         {
             return;
         }
-        let mut origins = Vec::new();
+        let mut report = WaitReport::default();
         for row in reply.results {
-            let Some(&origin) = self.ids.get(row.id.as_ref()) else {
-                continue;
-            };
-            if origins.contains(&origin) {
-                continue;
-            }
             let Some(output) = row.output.and_then(|raw| ShellOutput::from_json(raw.get())) else {
                 continue;
             };
+            let Some(&origin) = self.ids.get(row.id.as_ref()) else {
+                if row.running == Some(false)
+                    && let Some(code) = row.exit_code.filter(|&code| code != 0)
+                {
+                    report.unmatched_failure.get_or_insert(code);
+                }
+                continue;
+            };
+            if report.origins.contains(&origin) {
+                continue;
+            }
             if row.running == Some(true) {
                 self.observed_backgrounds.insert(origin);
             }
@@ -248,17 +275,19 @@ impl Shells {
                     seq,
                     running: row.running,
                     exit_code: row.exit_code,
-                    output_warning: false,
+                    output_warning: output_warning(row.running, row.exit_code, row.warning),
                     truncated: row.truncated,
                     output: Some(output),
                 });
-            origins.push(origin);
+            report.origins.push(origin);
             self.changed(origin);
         }
         // Keep the wait itself as a normal tool row, not a single-process alias.
-        if !origins.is_empty() {
-            self.last_changed_entry = origins.iter().map(|origin| origin.0).min();
-            self.wait_locations.insert(at, origins);
+        if !report.origins.is_empty() {
+            self.last_changed_entry = report.origins.iter().map(|origin| origin.0).min();
+        }
+        if !report.origins.is_empty() || report.unmatched_failure.is_some() {
+            self.waits.insert(at, report);
         }
     }
 }
@@ -268,6 +297,17 @@ fn argument<'a>(call: &'a ToolCall, key: &str) -> &'a str {
         .get(key)
         .and_then(|v| v.as_str())
         .unwrap_or_default()
+}
+
+// Only the presence of a nonempty advisory matters during replay.
+fn output_warning(
+    running: Option<bool>,
+    exit: Option<i64>,
+    warning: Option<&serde_json::value::RawValue>,
+) -> bool {
+    running == Some(false)
+        && exit == Some(0)
+        && warning.is_some_and(|raw| matches!(raw.get().as_bytes(), [b'"', _, .., b'"']))
 }
 
 fn decode_text(text: &str) -> (Option<Cow<'_, str>>, Option<Observation>) {
@@ -301,12 +341,7 @@ fn decode_text(text: &str) -> (Option<Cow<'_, str>>, Option<Observation>) {
             Some(id),
             output.map(|output| Observation {
                 output,
-                // Read only the presence of a nonempty string, without
-                // retaining advice or rejecting an unknown warning shape.
-                output_warning: running == Some(false)
-                    && exit_code == Some(0)
-                    && warning
-                        .is_some_and(|raw| matches!(raw.get().as_bytes(), [b'"', _, .., b'"'])),
+                output_warning: output_warning(running, exit_code, warning),
                 running,
                 exit_code,
                 truncated,

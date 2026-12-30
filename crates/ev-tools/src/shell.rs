@@ -47,10 +47,10 @@ impl Publication {
 
 const MAX_ACTIVE: usize = 8;
 const MAX_RETAINED: usize = 32;
-const MAX_BUFFERED: usize = 1 << 20;
+pub(crate) const MAX_BUFFERED: usize = 1 << 20;
 /// The first output an observation keeps once its buffer overflows. It
 /// covers the head a capped result shows, so that head is the command's.
-const HEAD: usize = crate::MAX_OUTPUT / 2;
+pub(crate) const HEAD: usize = crate::MAX_OUTPUT / 2;
 
 /// Whether the output pipe can still deliver bytes. Process exit alone
 /// does not prove that all output has been read.
@@ -1582,6 +1582,104 @@ mod construction_tests {
         assert_eq!(manager.running_count(), running(manager.list()));
         manager.close();
         assert_eq!(manager.running_count(), 0);
+    }
+
+    #[test]
+    fn shell_wait_preserves_output_on_a_busy_sibling_and_mid_wait_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        let cancelled = AtomicBool::new(false);
+        let start = |body: &str| {
+            manager
+                .run(
+                    &format!("while [ ! -f start ]; do sleep .01; done; {body}"),
+                    dir.path(),
+                    Duration::ZERO,
+                    &cancelled,
+                )
+                .unwrap()
+                .id
+        };
+        let ids = [
+            start("printf first"),
+            start("printf second; while [ ! -f done ]; do sleep .01; done"),
+        ];
+        std::fs::write(dir.path().join("start"), "").unwrap();
+        let first = manager.get(&ids[0]).unwrap();
+        let second = manager.get(&ids[1]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(
+            first
+                .await_state(deadline, &cancelled, true)
+                .ended
+                .is_some()
+        );
+        let held = lock(&second.observation);
+        assert!(
+            manager
+                .wait(&ids, Duration::ZERO, &cancelled)
+                .unwrap_err()
+                .0
+                .contains("being observed")
+        );
+        drop(held);
+        std::thread::scope(|scope| {
+            let refs = Arc::strong_count(&second);
+            let waiting = scope.spawn(|| manager.wait(&ids, Duration::from_secs(10), &cancelled));
+            while Arc::strong_count(&second) <= refs {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            cancelled.store(true, Ordering::Release);
+            manager.wake();
+            assert!(
+                waiting
+                    .join()
+                    .unwrap()
+                    .unwrap_err()
+                    .0
+                    .contains("interrupted")
+            );
+        });
+        assert_eq!(manager.running_count(), 1);
+        std::fs::write(dir.path().join("done"), "").unwrap();
+        let rows = manager
+            .wait(&ids, Duration::from_secs(5), &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(rows[0].output, "first");
+        assert_eq!(rows[1].output, "second");
+        assert!(rows.iter().all(|r| r.exit_code == Some(0)));
+        manager.close();
+    }
+
+    #[test]
+    fn shell_wait_counts_the_gap_in_a_flooded_buffer_only_once() {
+        let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        let observed = manager
+            .run(
+                r"head -c 2097152 /dev/zero | tr '\0' x",
+                Path::new("/"),
+                Duration::from_secs(10),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(observed.truncated);
+        let rows = vec![observed; 4];
+        let data = crate::cap::shell_wait(&rows, 0, false, crate::Returns::Data)
+            .unwrap()
+            .data
+            .unwrap();
+        for row in data["results"].as_array().unwrap() {
+            let text = row["output"].as_str().unwrap();
+            let (head, gap) = text.split_once("\n[").unwrap();
+            let (count, tail) = gap.split_once(" bytes omitted]\n").unwrap();
+            assert_eq!(text.matches("bytes omitted").count(), 1);
+            assert_eq!(
+                head.len() + count.parse::<usize>().unwrap() + tail.len(),
+                2 << 20
+            );
+        }
+        manager.close();
     }
 
     #[test]

@@ -302,8 +302,7 @@ pub(super) struct Deriver<'a> {
 
 impl Deriver<'_> {
     /// Notes that item `item` of turn `entry` may report on a process
-    /// that another call started. Looking is two lookups, and only a
-    /// `shell` call can be a report.
+    /// that another call started. A wait can update up to four origins.
     pub(super) fn note_report(&mut self, entry: usize, item: usize) {
         if self.prior_items == (0, 0) {
             return;
@@ -314,11 +313,10 @@ impl Deriver<'_> {
         if !matches!(turn.items.get(item), Some(Item::Tool(t)) if t.call.name == "shell") {
             return;
         }
-        if let Some(process) = self.transcript.shells.process((entry, item))
-            && process.origin != (entry, item)
-            && process.origin < self.prior_items
-        {
-            self.origins.push(process.origin);
+        for &origin in self.transcript.shells.origins((entry, item)) {
+            if origin != (entry, item) && origin < self.prior_items {
+                self.origins.push(origin);
+            }
         }
     }
 

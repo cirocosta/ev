@@ -415,6 +415,60 @@ fn distinct_failed_and_skipped_operations_stay_visible() {
 }
 
 #[test]
+fn shell_wait_reports_an_inherited_failure_without_an_origin() {
+    let recorded = history(&[
+        start("t2"),
+        message(&json!({"role":"assistant","tool_calls":[
+            {"id":"join","name":"shell","arguments":{"action":"wait","ids":["1:sh2"]}}]})),
+        message(&json!({"role":"tool","tool_call_id":"join","text":json!({
+            "complete":true,"results":[
+                {"id":"1:sh2","running":false,"exit_code":7,"output":"failed"}
+            ]
+        }).to_string()})),
+        end("t2", "done", ""),
+    ]);
+    assert_eq!(recorded.text(), "tool shell: failed (exit 7)\n");
+    assert_eq!(turns(&recorded)[0]["tools"][0]["exit_code"], 7);
+    assert!(recorded.terminal(100, 1).contains("exit 7"));
+}
+
+#[test]
+fn shell_wait_preserves_the_original_failure_in_every_replay() {
+    let mut events = yielded("sh1", "c1");
+    events.push(lifecycle(
+        "sh1",
+        json!({"phase":"exited","duration_ms":2000,"exit_code":7}),
+        "2026-11-13T00:00:02Z",
+    ));
+    events.push(start("t2"));
+    events.extend(process("c2", &json!({"command":"echo ok"}), "sh2", None));
+    events.push(message(&json!({"role":"assistant","tool_calls":[
+        {"id":"join","name":"shell","arguments":{"action":"wait","ids":["sh1","sh2"]}}]})));
+    events.push(message(
+        &json!({"role":"tool","tool_call_id":"join","text":json!({
+        "complete":true,"results":[
+            {"id":"sh1","running":false,"exit_code":7,"output":"failed"},
+            {"id":"sh2","running":false,"exit_code":0,"output":"ok"}
+        ]
+    }).to_string()}),
+    ));
+    events.push(end("t2", "done", ""));
+    let recorded = history(&events);
+    assert!(
+        recorded.text().contains("failed (exit 7)"),
+        "{}",
+        recorded.text()
+    );
+    assert_eq!(turns(&recorded)[0]["tools"][0]["exit_code"], 7);
+    let terminal = recorded.terminal(100, 2);
+    assert_eq!(terminal.matches("exit 7").count(), 1, "{terminal}");
+    events.retain(|e| e["type"] != "shell.lifecycle");
+    let legacy = history(&events);
+    assert_eq!(turns(&legacy)[0]["tools"][0]["exit_code"], 7);
+    assert!(legacy.terminal(100, 2).contains("exit 7"));
+}
+
+#[test]
 fn a_yield_takes_its_outcome_only_from_matching_evidence() {
     let time = "2026-11-13T00:00:02Z";
     let mut events = yielded("sh1", "c1");

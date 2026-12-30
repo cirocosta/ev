@@ -62,9 +62,10 @@ returned handle for `sh1`.
 
 Poll until `running` is false, then check `exit_code`. Each response
 contains only new output. A running command can report zero bytes.
-The [journal](http-api.md) records byte counts separately from the
-tool response. Sum `message.facts.shell.output_bytes` for the run and
-its polls to count original bytes, even if decoding replaced characters.
+To count original bytes in the [journal](http-api.md), sum
+`message.facts.shell.output_bytes` for the run and its polls or stops.
+Add `output_bytes` from each matching row in a grouped wait. These
+counts include bytes lost to clipping or character replacement.
 
 To collect several known handles together, use one `wait` call,
 including in Code Mode:
@@ -82,8 +83,10 @@ not that the commands succeeded. Check each `exit_code` and `output_end`
 
 Each row consumes unread output, like `poll`. If `truncated` is true,
 clipped bytes will not appear in a later poll. The aggregate reply keeps
-every status row even when it clips output. An invalid or busy handle,
-or cancellation before collection, leaves the buffers untouched.
+every status row even when it clips output. The displayed reply fits
+64 KiB. In Code Mode the structured result fits 2 MiB after JSON escaping.
+Check each row's `truncated` flag in the result you use. An invalid or busy
+handle, or cancellation before collection, leaves the buffers untouched.
 
 `{"action":"list"}` lists handles. A new assistant chapter inherits
 only the handles still running at handoff. Keep the chapter prefix

@@ -635,6 +635,13 @@ fn build_tool(
         process.map(|process| previews.surface(process, || hints::shared_hint(tool, cx.cwd)));
     let (state, reason) = match (&surface, result) {
         (Some(surface), Some(r)) if !(r.failed || r.interrupted || r.skipped) => surface.state(),
+        _ if call.name == "shell" && call.arguments["action"] == "wait" => {
+            if let Some(code) = cx.transcript.shells.wait_failure(location) {
+                (ToolState::Failed, Some(format!("exit {code}")))
+            } else {
+                tools::state(call, result)
+            }
+        }
         _ => tools::state(call, result),
     };
     let ok = tools::succeeded(result);
