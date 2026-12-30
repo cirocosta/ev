@@ -606,6 +606,38 @@ fn creation_ownership_is_not_recovered_after_interrupted_publication() {
     fs::remove_dir_all(input).unwrap();
 }
 
+#[test]
+fn delete_removes_a_workspace_that_archive_cannot_prove() {
+    let fixture = Fixture::new();
+    let inputs = json!([{"name":"app","repository":fixture.source,"branch":"main"}]);
+    let id = new_id();
+    INTERRUPT_AFTER_PUBLISH.with(|flag| flag.set(true));
+    assert!(fixture.create(&id, &inputs).is_err());
+    let session = fixture.create(&id, &inputs).unwrap();
+    let path = cwd(&session);
+    for _ in 0..2 {
+        let archive = ev_protocol::ArchiveRequest {
+            discard_owned_volume: true,
+            expected_incarnation: Some(text(&session.info(), "incarnation").to_owned()),
+            ..Default::default()
+        };
+        let error = fixture
+            .manager
+            .archive_session(&session, "client", archive, |_| {})
+            .unwrap_err();
+        assert!(error.message.contains("Delete the session"), "{error}");
+        assert!(session.is_closed());
+        assert!(path.exists());
+    }
+    drop(session);
+    fixture.manager.delete(&id).unwrap();
+    assert!(!path.parent().unwrap().exists());
+    assert_eq!(
+        fixture.manager.get(&id).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {

@@ -280,7 +280,7 @@ impl Manager {
                 None
             } else {
                 return Err(SessionError::conflict(
-                    "session volume creation ownership cannot be verified; workspace retained",
+                    "session volume creation ownership cannot be verified; workspace retained. Delete the session to remove both",
                 ));
             }
         };
