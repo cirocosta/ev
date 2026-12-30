@@ -448,6 +448,23 @@ fn a_deleted_sessions_images_are_kept_nowhere() {
     let request = script.requests().pop().unwrap();
     let blobs = request.blobs.clone().unwrap();
     assert!(blobs.read(&reference).is_ok());
+    // a warm adapter must see the same bytes as a fresh read, even if the
+    // file disappears or its contents change before the turn ends.
+    let adapter = codex("test-model");
+    let encode = || adapter.encode(&request, false).unwrap();
+    let shown = encode();
+    assert_eq!(shown, encode());
+    let path = session.blob_directory().join(&reference);
+    fs::remove_file(&path).unwrap();
+    let missing = serde_json::to_vec(&adapter.body(&request).unwrap()).unwrap();
+    assert_ne!(missing, shown);
+    assert_eq!(encode(), missing);
+    session.put_blob(gif).unwrap();
+    assert_eq!(encode(), shown);
+    fs::write(&path, vec![0; gif.len()]).unwrap();
+    assert_eq!(encode(), missing);
+    session.put_blob(gif).unwrap();
+    assert_eq!(encode(), shown);
     let id = session.id();
     // the test's, the factory's and the provider's.
     assert_eq!(Arc::strong_count(&alive), 3);
@@ -457,6 +474,7 @@ fn a_deleted_sessions_images_are_kept_nowhere() {
     manager.delete(&id).unwrap();
     assert!(!root.join(format!("sessions/{id}.blobs")).exists());
     assert!(blobs.read(&reference).is_err());
+    assert_eq!(encode(), missing);
     assert_eq!(script.requests().len(), 1);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

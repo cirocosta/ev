@@ -21,6 +21,24 @@ use std::{
     time::Instant,
 };
 
+struct SessionBlobs(std::sync::Weak<Session>);
+
+impl ev_provider::BlobReader for SessionBlobs {
+    fn read(&self, reference: &str) -> std::result::Result<Vec<u8>, ev_provider::Error> {
+        self.0
+            .upgrade()
+            .ok_or_else(|| ev_provider::Error::Protocol("session closed".into()))?
+            .blob(reference)
+            .map_err(|e| ev_provider::Error::Protocol(e.to_string()))
+    }
+
+    fn can_reuse(&self, reference: &str) -> bool {
+        // the session validates the content hash on every read. a successful
+        // read proves both current access and byte equality.
+        self.read(reference).is_ok()
+    }
+}
+
 /// What a request offers the model, which decides the prompt it carries.
 #[derive(Clone, Copy)]
 enum Offer<'a> {
@@ -600,7 +618,7 @@ impl Session {
         self: &Arc<Self>,
         target: ReplayTarget<'_>,
         offer: Offer<'_>,
-        decoded: Option<&mut RequestMessages>,
+        mut decoded: Option<&mut RequestMessages>,
     ) -> (Request, Range<usize>, u64) {
         let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
@@ -628,8 +646,13 @@ impl Session {
             )
         };
         // the records decode outside the session's lock.
-        let mut messages =
-            RequestMessages::project(self, decoded, conversation, &records, repeated);
+        let mut messages = RequestMessages::project(
+            self,
+            decoded.as_deref_mut(),
+            conversation,
+            &records,
+            repeated,
+        );
         // a checkpoint or summary already incorporates the historical prefix.
         if records.start == 0
             && messages.len() == records.len()
@@ -668,7 +691,11 @@ impl Session {
             instructions.push_str("\n\nPreviously delivered harness boundary, retained after compaction (historical context):\n");
             instructions.push_str(&notice);
         }
-        let weak = Arc::downgrade(self);
+        let reader =
+            || -> Arc<dyn ev_provider::BlobReader> { Arc::new(SessionBlobs(Arc::downgrade(self))) };
+        let blobs = decoded.map_or_else(reader, |cache| {
+            cache.blobs.get_or_insert_with(reader).clone()
+        });
         (
             Request {
                 session: text(&session, "id").into(),
@@ -680,12 +707,7 @@ impl Session {
                 instructions,
                 messages,
                 tools: specs,
-                blobs: Some(Arc::new(move |reference: &str| {
-                    weak.upgrade()
-                        .ok_or_else(|| ev_provider::Error::Protocol("session closed".into()))?
-                        .blob(reference)
-                        .map_err(|e| ev_provider::Error::Protocol(e.to_string()))
-                })),
+                blobs: Some(blobs),
                 single_attempt: false,
                 max_output_tokens: None,
                 reasoning_base: None,

@@ -186,16 +186,30 @@ impl Chat {
         let messages: Vec<_> = images::messages(request).collect();
         let mut images = Budget::new(request);
         let left_out: Vec<_> = messages.iter().map(|m| images.left_out(m)).collect();
-        // whether an image becomes a note, a text part, is known only once
-        // it is read.
+        // only an image-only message needs a read to select breakpoints.
+        // a missing image becomes text. validate other images when writing
+        // the message so a marked rebuild reads them just once.
+        let probe = |message: &Message, omitted| {
+            breakpoints
+                && !message.attachments.is_empty()
+                && message.text.is_empty()
+                && omitted == 0
+                && self.config.vision != Some(false)
+        };
         let mut shown = BTreeMap::new();
         for (index, message) in messages.iter().enumerate() {
-            if !message.attachments.is_empty()
-                && reused(sent, index, message, left_out[index]).is_none()
+            if !probe(message, left_out[index])
+                || reused(sent, index, message, left_out[index])
+                    .is_some_and(|entry| entry.available(request))
             {
-                let built = self.message(message, left_out[index], breakpoints, &images)?;
-                shown.insert(index, built);
+                continue;
             }
+            // the write pass must use this result, even if the read failed.
+            if let Some(entry) = sent.get_mut(index) {
+                *entry = None;
+            }
+            let built = self.message(message, left_out[index], breakpoints, &images)?;
+            shown.insert(index, built);
         }
         let marks = if breakpoints {
             marks(&messages, |index| {
@@ -230,7 +244,10 @@ impl Chat {
             let marked = marks.contains(&index);
             let left_out = left_out[index];
             let known = reused(sent, index, &message, left_out);
-            if let Some(known) = known.filter(|_| !marked) {
+            if !marked
+                && let Some(known) = known
+                && (probe(&message, left_out) || known.available(request))
+            {
                 json.extend_from_slice(&known.items);
                 continue;
             }
@@ -244,10 +261,11 @@ impl Chat {
             }
             let start = json.len();
             serde_json::to_writer(&mut *json, &value)?;
-            if known {
+            if known && message.attachments.is_empty() {
                 continue;
             }
             let entry = (complete && !marked).then(|| Encoded {
+                reader: images.reader(&message, left_out, self.config.vision),
                 message,
                 items: json[start..].to_vec(),
                 left_out,
@@ -879,6 +897,60 @@ mod tests {
             .map(|(i, _)| i)
             .collect()
     }
+    #[test]
+    fn a_missing_image_changes_the_last_breakpoint_and_drops_the_cached_bytes() {
+        let chat = Chat::new(Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/images".into(),
+            Arc::new(|| Ok(String::new())),
+        ))
+        .unwrap();
+        let reader: Arc<dyn crate::BlobReader> = Arc::new(|_: &str| Ok(vec![42]));
+        for caption in ["", "look"] {
+            let image = Arc::new(Message {
+                role: "user".into(),
+                text: caption.into(),
+                attachments: vec![Attachment {
+                    r#ref: "a".repeat(64),
+                    name: "private".into(),
+                    mime: "image/png".into(),
+                    size: 1,
+                    ..Attachment::default()
+                }],
+                ..Message::default()
+            });
+            let later = Arc::new(Message {
+                role: "user".into(),
+                text: "later".into(),
+                ..Message::default()
+            });
+            let mut request = Request {
+                messages: vec![image, later.clone()],
+                blobs: Some(reader.clone()),
+                ..Request::default()
+            };
+            let encode = |request: &Request| {
+                let bytes = chat.encode(request, true).unwrap();
+                assert_eq!(
+                    bytes,
+                    chat.encode_with(request, true, &mut Vec::new()).unwrap()
+                );
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            };
+            assert_eq!(marked(&encode(&request)), [1]);
+            assert!(crate::lock(&chat.sent).messages[0].is_some());
+            request.messages.pop();
+            request.blobs = None;
+            let missing = encode(&request);
+            assert_eq!(marked(&missing), [0]);
+            assert!(missing.to_string().contains("no longer available"));
+            assert!(crate::lock(&chat.sent).messages[0].is_none());
+            request.messages.push(later);
+            assert_eq!(marked(&encode(&request)), [1]);
+        }
+    }
+
     #[test]
     fn breakpoints_mark_the_system_the_end_and_where_the_last_request_ended() {
         let message = |role: &str, text: &str| Message {
