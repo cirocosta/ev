@@ -137,9 +137,10 @@ make -C apps/ios test-app SIMULATOR='iPhone 18 Pro'
 ```
 
 The first command tests [EvKit](../apps/apple/EvKit) on the Mac via
-`make -C apps/apple test`. The
-second runs the app's model tests on the simulator. Neither requires
-a live server.
+`make -C apps/apple test`. The second runs the app's model tests on the
+simulator. Neither requires a live server. Use `make -C apps/apple fmt`
+and `make -C apps/apple lint` to apply the shared package's Swift 6.0
+format and lint rules directly; the iOS targets also run these checks.
 
 | Test | Setup |
 | --- | --- |
