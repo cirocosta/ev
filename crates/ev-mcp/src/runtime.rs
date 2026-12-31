@@ -263,10 +263,36 @@ impl Manager {
             connection.dirty = false;
             // a failed listing leaves no list the server said is stale.
             peer.tools = None;
-            peer.tools = Some(peer.list(cancel)?);
+            match peer.list(cancel) {
+                Ok(tools) => peer.tools = Some(tools),
+                Err(error) => return Err(self.unlisted(name, error)),
+            }
+            if let Some(connection) = &mut peer.connection {
+                connection.unlisted = false;
+            }
         }
         peer.last = None;
         Ok(listing)
+    }
+    /// Note that `name` did not list its tools. A started server that is slow
+    /// the first time gets a second try. After that it is stopped, and the next
+    /// turn starts it again: kept, one that hangs would hold every search for
+    /// the whole timeout, turn after turn.
+    fn unlisted(&mut self, name: &str, error: crate::Error) -> crate::Error {
+        let peer = self.peers.get_mut(name).expect("listed peer");
+        let again = peer
+            .connection
+            .as_mut()
+            .is_some_and(|connection| std::mem::replace(&mut connection.unlisted, true));
+        if !again || peer.entry.transport != "stdio" {
+            return error;
+        }
+        if let Some(hung) = peer.connection.take() {
+            self.pool.retire(self.id, hung);
+        }
+        let error = format!("MCP server {name}: {error}; ev starts it again next turn");
+        peer.failure = Some(error.clone());
+        err(error)
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
         self.search_in(query, None, cancel)
@@ -1708,6 +1734,58 @@ done
         assert_eq!(lines(&dir.path().join("lists")).len(), 1);
         manager.close();
         assert!(!alive(&pids[0]));
+    }
+    /// The counted fixture, which does not answer its first `hangs` listings.
+    fn hanging_server(dir: &std::path::Path, hangs: usize) -> crate::Server {
+        let mut server = counted_server(dir);
+        server.operation_timeout_ms = Some(300);
+        let script = dir.join("server.sh");
+        let body = fs::read_to_string(&script).unwrap();
+        let lists = dir.join("lists").display().to_string();
+        let hung = body.replace(
+            &format!("echo >> '{lists}'; printf"),
+            &format!("echo >> '{lists}'; [ $(wc -l < '{lists}') -gt {hangs} ] && printf"),
+        );
+        assert_ne!(hung, body);
+        fs::write(&script, hung).unwrap();
+        server
+    }
+    #[test]
+    fn a_server_that_hangs_on_its_listing_is_started_again() {
+        let (dir, config) = fixture();
+        config.save("local", hanging_server(dir.path(), 2)).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let pids = || lines(&dir.path().join("pids"));
+        // it may only be slow, so the next turn asks the same process.
+        assert!(manager.search("echo", &off).unwrap().is_empty());
+        manager.renew();
+        let error = manager.select("local", "echo", &off).unwrap_err();
+        assert!(error.to_string().contains("starts it again"), "{error}");
+        assert_eq!(pids().len(), 1);
+        // the rest of the turn does not wait for it.
+        let start = Instant::now();
+        assert!(manager.search("echo", &off).unwrap().is_empty());
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert_eq!(manager.health()[0].status, "connection failed");
+        manager.renew();
+        assert_eq!(manager.search("echo", &off).unwrap().len(), 1);
+        assert_eq!(pids().len(), 2);
+        manager.close();
+    }
+    #[test]
+    fn a_server_that_lists_on_the_second_try_is_kept() {
+        let (dir, config) = fixture();
+        config.save("local", hanging_server(dir.path(), 1)).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        assert!(manager.search("echo", &off).unwrap().is_empty());
+        for _ in 0..2 {
+            assert_eq!(manager.search("echo", &off).unwrap().len(), 1);
+            manager.renew();
+        }
+        assert_eq!(lines(&dir.path().join("pids")).len(), 1);
+        manager.close();
     }
     #[test]
     fn a_kept_server_stops_once_idle_and_starts_again_on_next_use() {
