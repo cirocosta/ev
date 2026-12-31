@@ -210,17 +210,15 @@ fn canonical_workspace_location(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Whether the session of `links` has a volume of its own that is not made
-/// yet, beside the one of `workspace`, and takes no source from that one.
-/// Until its sources arrive, or for good when one fails, its directory is
-/// missing, which says nothing about where the path leads.
+/// A failed checkout and its neighbors share the same existing ancestor,
+/// `live`. Only exempt an unpublished sibling with independent sources.
 fn prepares_beside(links: &Value, workspace: &Path) -> bool {
     let volume = &links["volume"];
     let handle = text(volume, "handle");
-    let Some((own, live)) = workspace
-        .parent()
-        .and_then(|own| Some((own, own.parent()?)))
-    else {
+    let Some(own) = workspace.parent() else {
+        return false;
+    };
+    let Some(live) = own.parent() else {
         return false;
     };
     let directory = live.join(handle);
@@ -232,24 +230,26 @@ fn prepares_beside(links: &Value, workspace: &Path) -> bool {
     {
         return false;
     }
-    let overlaps = |path: &Path| path.starts_with(workspace) || workspace.starts_with(path);
+    let Some(resolved) = canonical_workspace_location(workspace) else {
+        return false;
+    };
     let reads = |source: &str| {
-        let path = match source.get(..7) {
-            // an escaped URL may spell any path.
-            Some(scheme) if scheme.eq_ignore_ascii_case("file://") => {
-                if source.contains('%') {
-                    return true;
-                }
-                Path::new(&source[7..])
-            }
-            _ => Path::new(source),
-        };
-        path.is_absolute()
-            && (overlaps(path)
-                || match path.canonicalize() {
-                    Ok(path) => overlaps(&path),
-                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-                })
+        let path = Path::new(source);
+        if path.is_absolute() {
+            return source_may_overlap(path, workspace, &resolved);
+        }
+        if !source
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
+        {
+            return false;
+        }
+        // Decode localhost and escaped paths with the same URL parser
+        // that validates Git endpoints. Retain on an ambiguous binding.
+        reqwest::Url::parse(source)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .is_none_or(|path| source_may_overlap(&path, workspace, &resolved))
     };
     !["requested", "inputs"]
         .iter()
@@ -260,6 +260,23 @@ fn prepares_beside(links: &Value, workspace: &Path) -> bool {
                 || reads(text(input, "directory"))
                 || reads(text(input, "repository"))
         })
+}
+
+fn source_may_overlap(source: &Path, workspace: &Path, resolved: &Path) -> bool {
+    if source.starts_with(workspace) || workspace.starts_with(source) {
+        return true;
+    }
+    let location = match source.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let Some(path) = canonical_workspace_location(source) else {
+                return true;
+            };
+            path
+        }
+        Err(_) => return true,
+    };
+    location.starts_with(resolved) || resolved.starts_with(location)
 }
 
 impl Manager {
@@ -1357,15 +1374,15 @@ impl Manager {
     /// use the owned workspace. A damaged journal may only rule out a known
     /// disjoint binding, never prove an occupied workspace settled.
     pub(crate) fn check_reclaim_users(&self, id: &str, path: &Path) -> Result<()> {
-        let may_use = |cwd: &str| {
-            let cwd = Path::new(cwd);
+        let works_there = |links: &Value| {
+            let cwd = Path::new(text(links, "cwd"));
             if !cwd.is_absolute() || cwd.starts_with(path) {
                 return true;
             }
             match cwd.canonicalize() {
                 Ok(canonical) => canonical.starts_with(path),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    !missing_cwd_disjoint(cwd, path)
+                    !missing_cwd_disjoint(cwd, path) && !prepares_beside(links, path)
                 }
                 Err(_) => true,
             }
@@ -1378,8 +1395,6 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let works_there =
-                |links: &Value| may_use(text(links, "cwd")) && !prepares_beside(links, path);
             let uses = |closed: bool, links: &Value| !closed && works_there(links);
             let loaded = self.loaded(other);
             let active = if let Some(other) = loaded.as_ref() {
