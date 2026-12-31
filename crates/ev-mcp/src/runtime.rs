@@ -67,6 +67,15 @@ struct Selection {
     remote: String,
     spec: ToolDefinition,
 }
+impl Selection {
+    fn offered(&self) -> ToolDefinition {
+        if self.entry.is_some() {
+            crate::schema::offered(&self.spec)
+        } else {
+            self.spec.clone()
+        }
+    }
+}
 struct Peer {
     entry: Entry,
     connection: Option<Connection>,
@@ -415,16 +424,21 @@ impl Manager {
         self.admit(selection)
     }
     fn admit(&mut self, selection: Selection) -> Result<()> {
-        let spec = &selection.spec;
-        let mut all: Vec<_> = self
+        // a pending selection replaces the active one with the same name.
+        // both the journaled specs and the expanded offer must fit.
+        let all: BTreeMap<_, _> = self
             .active
             .iter()
             .chain(&self.pending)
-            .map(|s| &s.spec)
-            .filter(|s| s.name != spec.name)
+            .chain([&selection])
+            .map(|s| (&s.spec.name, s))
             .collect();
-        all.push(spec);
-        if serde_json::to_vec(&all)?.len() > 256 << 10 {
+        let stored: Vec<_> = all.values().map(|s| &s.spec).collect();
+        if serde_json::to_vec(&stored)?.len() > 256 << 10 {
+            return Err(err("MCP selected schema limit exceeded"));
+        }
+        let offered: Vec<_> = all.into_values().map(Selection::offered).collect();
+        if serde_json::to_vec(&offered)?.len() > 256 << 10 {
             return Err(err("MCP selected schema limit exceeded"));
         }
         place(&mut self.pending, selection);
@@ -444,13 +458,7 @@ impl Manager {
             self.active
                 .retain(|s| s.entry.is_none() || peers.contains_key(&s.server));
         }
-        self.active
-            .iter()
-            .map(|selected| match selected.entry {
-                Some(_) => crate::schema::offered(&selected.spec),
-                None => selected.spec.clone(),
-            })
-            .collect()
+        self.active.iter().map(Selection::offered).collect()
     }
     pub fn lookup(&self, name: &str) -> Option<(&str, &str)> {
         if self.closed {
@@ -2169,6 +2177,29 @@ done
         );
         assert!(started.exists());
         manager.close();
+    }
+    #[test]
+    fn expanded_schemas_must_fit_the_selection_limit_together() {
+        let (dir, config) = fixture();
+        config.save("local", stdio_server(dir.path())).unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        // the offer retains the definition and copies its properties to the root.
+        let tool = |name: &str| ToolDefinition {
+            name: tool_name("local", name),
+            description: String::new(),
+            parameters: json!({"$ref":"#/$defs/input", "$defs":{"input":{"properties":{
+                "arg":{"type":"string","description":"x".repeat(50 << 10)}
+            }}}}),
+        };
+        manager.restore("local", "a", tool("a")).unwrap();
+        assert_eq!(manager.definitions().len(), 1);
+        manager.restore("local", "a", tool("a")).unwrap();
+        manager.restore("local", "b", tool("b")).unwrap();
+        let error = manager.restore("local", "c", tool("c")).unwrap_err();
+        assert!(error.to_string().contains("schema limit"), "{error}");
+        let offered = manager.definitions();
+        assert_eq!(offered.len(), 2);
+        assert!(serde_json::to_vec(&offered).unwrap().len() <= 256 << 10);
     }
     #[test]
     fn a_restored_selection_keeps_the_schema_limit_and_a_stale_schema_is_refused() {
