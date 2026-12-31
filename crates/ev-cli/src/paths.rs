@@ -12,6 +12,8 @@ use crate::{BUILD, Error, Result};
 
 /// How long a server may take to stop, and to start.
 const WAIT: Duration = Duration::from_secs(15);
+/// Allow another command a full stop and start plus a little scheduling time.
+const LAUNCH_WAIT: Duration = Duration::from_secs(35);
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -53,13 +55,16 @@ impl Paths {
 
     pub fn local(&self, id: &str, upgrade: bool) -> Result<Client> {
         let client = self.client(id);
-        if self.current(client.info(), upgrade)? {
+        // Another launcher may be stopping the server. Retry a dropped
+        // reply under the lock before deciding whether to replace it.
+        let info = client.info();
+        if !matches!(&info, Err(ev_client::Error::Io(error)) if gone(error))
+            && self.current(info, upgrade)?
+        {
             return Ok(client);
         }
-        // commands that start together after an update all see the server
-        // that the first of them replaces. take turns, then look again.
         self.create_state()?;
-        let _turn = self.turn()?;
+        let _launch = self.launch_lock(LAUNCH_WAIT)?;
         match client.info() {
             Err(error) if absent(&error) => self.start(&client)?,
             info => {
@@ -72,9 +77,7 @@ impl Paths {
         Ok(client)
     }
 
-    /// Whether the server that answered `info` can be used as it is. An
-    /// absent one, one being stopped, and one of another build when
-    /// `upgrade` is set need a second look.
+    /// Only a successful probe of a different, compatible build can return false.
     fn current(
         &self,
         info: std::result::Result<ev_client::Info, ev_client::Error>,
@@ -86,7 +89,6 @@ impl Paths {
                 info.api
             ))),
             Ok(info) => Ok(!upgrade || BUILD.contains("-dirty") || info.build == BUILD),
-            Err(ev_client::Error::Io(error)) if gone(&error) => Ok(false),
             // the client names a path too long to connect to.
             Err(ev_client::Error::Io(error)) if error.kind() != io::ErrorKind::InvalidInput => {
                 Err(Error::at(self.state.join("ev.sock").display(), error))
@@ -95,31 +97,33 @@ impl Paths {
         }
     }
 
-    /// The turn to start, replace or stop the local server, held until
-    /// dropped. `None` without a state directory, or when another command
-    /// keeps it for longer than a stop and a start may take.
-    fn turn(&self) -> Result<Option<fs::File>> {
+    /// Serialize the decision and the entire stop/start sequence. A timeout
+    /// cannot tell us whether the holder is still replacing the daemon.
+    fn launch_lock(&self, timeout: Duration) -> Result<fs::File> {
         let path = self.state.join("launch.lock");
-        let lock = match OpenOptions::new()
+        let lock = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
             .open(&path)
-        {
-            Ok(lock) => lock,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(Error::at(path.display(), error)),
-        };
-        let until = Instant::now() + 2 * WAIT + Duration::from_secs(5);
+            .map_err(|error| Error::at(path.display(), error))?;
+        let until = Instant::now() + timeout;
         loop {
             match lock.try_lock() {
-                Ok(()) => return Ok(Some(lock)),
+                Ok(()) => return Ok(lock),
                 Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(40));
+                    // After an upgrade each waiter holds the lock for one
+                    // local probe. Long sleeps compound across a burst.
+                    std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(Error::Message(format!(
+                        "timed out waiting for another ev command to release {}",
+                        path.display()
+                    )));
+                }
                 Err(fs::TryLockError::Error(error)) => {
                     return Err(Error::at(path.display(), error));
                 }
@@ -138,7 +142,8 @@ impl Paths {
     }
 
     pub fn restart(&self, client: &Client, force: bool) -> Result<()> {
-        let _turn = self.turn()?;
+        self.create_state()?;
+        let _launch = self.launch_lock(LAUNCH_WAIT)?;
         match shutdown_probe(client) {
             Ok(()) if !force && !Self::replaceable(client)? => {
                 return Err(Error::Message(
@@ -153,7 +158,6 @@ impl Paths {
     }
 
     fn start(&self, client: &Client) -> Result<()> {
-        self.create_state()?;
         let log_path = self.state.join("server.log");
         let log = OpenOptions::new()
             .append(true)
@@ -188,7 +192,10 @@ impl Paths {
     }
 
     pub fn stop(&self, client: &Client) -> Result<()> {
-        let _turn = self.turn()?;
+        if !self.state.try_exists()? {
+            return Ok(());
+        }
+        let _launch = self.launch_lock(LAUNCH_WAIT)?;
         self.halt(client)
     }
 
@@ -416,43 +423,100 @@ mod tests {
     }
 
     #[test]
-    fn a_command_waits_for_its_turn_and_uses_the_server_started_meanwhile() {
+    fn a_second_truncated_probe_never_authorizes_an_upgrade() {
         let root = tempfile::tempdir().unwrap();
         let paths = in_dir(root.path());
-        // another command is starting the server.
-        let turn = paths.turn().unwrap().expect("free");
-        let (done, finished) = mpsc::channel();
-        let waiting = paths.clone();
-        let command = std::thread::spawn(move || {
-            done.send(waiting.local("turn-test", true).map(|_| ()))
-                .unwrap();
-        });
-        assert!(
-            finished.recv_timeout(Duration::from_millis(300)).is_err(),
-            "started a second server beside the one being started"
-        );
         let listener = UnixListener::bind(root.path().join("ev.sock")).unwrap();
         listener.set_nonblocking(true).unwrap();
         let fixture = std::thread::spawn(move || {
-            let body = format!(
-                r#"{{"api":{},"build":{}}}"#,
-                ev_protocol::API,
-                serde_json::json!(BUILD)
-            );
+            drop(accept(&listener, "GET /v1/info"));
+            let mut probe = accept(&listener, "GET /v1/info");
+            // Any further requests would now get connection refused.
+            drop(listener);
             write!(
-                accept(&listener, "GET /v1/info").get_mut(),
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
+                probe.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{{"
             )
             .unwrap();
         });
-        drop(turn);
-        finished
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        command.join().unwrap();
+        let error = paths.local("viewer-test", false).err().unwrap().to_string();
         fixture.join().unwrap();
+        assert!(
+            error.contains("connection closed inside a content-length body"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn launch_lock_timeout_does_not_grant_a_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = in_dir(root.path());
+        let _held = paths.launch_lock(Duration::ZERO).unwrap();
+        let error = paths.launch_lock(Duration::ZERO).unwrap_err().to_string();
+        assert!(error.contains("launch.lock"), "{error}");
+    }
+
+    #[test]
+    fn restart_locks_a_new_state_directory_before_probing() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = in_dir(&root.path().join("new"));
+        // A separate socket lets us pause restart at its first probe.
+        let client = in_dir(root.path()).client("restart-test");
+        let listener = UnixListener::bind(root.path().join("ev.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let restart = std::thread::spawn(move || paths.restart(&client, false));
+        let mut probe = accept(&listener, "GET /v1/info");
+        let lock = fs::File::open(root.path().join("new/launch.lock"));
+        let held =
+            lock.is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        write!(
+            probe.get_mut(),
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        drop(probe);
+        restart.join().unwrap().unwrap_err();
+        assert!(held, "restart probed without holding launch.lock");
+    }
+
+    #[test]
+    fn stopping_before_first_launch_leaves_no_state() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = in_dir(&root.path().join("unused"));
+        paths.stop(&paths.client("stop-test")).unwrap();
+        assert!(!paths.state.exists());
+    }
+
+    #[test]
+    fn a_command_rechecks_the_build_under_the_launch_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = in_dir(root.path());
+        let listener = UnixListener::bind(root.path().join("ev.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let previous = paths.launch_lock(Duration::ZERO).unwrap();
+        let waiting = paths.clone();
+        let command = std::thread::spawn(move || waiting.local("turn-test", true).map(|_| ()));
+        // The old daemon exits during the first request. The next probe
+        // must hold the lock until the new daemon answers.
+        drop(accept(&listener, "GET /v1/info"));
+        drop(previous);
+        let mut probe = accept(&listener, "GET /v1/info");
+        assert!(matches!(
+            fs::File::open(root.path().join("launch.lock"))
+                .unwrap()
+                .try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        let body = serde_json::json!({"api":ev_protocol::API,"build":BUILD}).to_string();
+        write!(
+            probe.get_mut(),
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        drop(probe);
+        command.join().unwrap().unwrap();
+        paths.launch_lock(Duration::ZERO).unwrap();
         assert!(!root.path().join("server.log").exists());
     }
 
