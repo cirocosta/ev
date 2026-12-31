@@ -20,6 +20,7 @@ pulldown-cmark.workspace = true
 flume = "0.11"
 futures-util = "0.3"
 memchr = "2"
+percent-encoding = "2"
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
