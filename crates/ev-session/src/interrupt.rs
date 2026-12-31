@@ -114,6 +114,7 @@ impl Session {
                 self.claim_locked(&mut owner, client);
             }
         }
+        owner.interrupted = owner.state.turn.is_some();
         if owner.cancel.is_some() {
             self.cancel_work(&owner);
         } else if owner.broken.is_some() && owner.state.turn.is_some() {

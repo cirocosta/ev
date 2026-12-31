@@ -253,6 +253,7 @@ impl Session {
             .map(|g| g.id.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         owner.cancel = Some(cancel.clone());
+        owner.interrupted = false;
         let session = self.clone();
         thread::Builder::new()
             .name("ev-turn".into())

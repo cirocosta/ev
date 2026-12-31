@@ -2310,3 +2310,27 @@ fn a_parent_that_restarts_leaves_a_later_turn_of_its_child_alone() {
     wait(|| turn_ends(child) == ["done", "done"]);
     remote.close();
 }
+
+#[test]
+fn a_remote_child_that_a_failed_write_stopped_still_reports() {
+    let remote = TwoServers::new();
+    let id = id_of(&remote.child);
+    lock(&remote.child.inner).journal.fail_next_sync();
+    remote
+        .child
+        .set_meta(
+            "parent",
+            serde_json::from_value(json!({"title":"new"})).unwrap(),
+        )
+        .unwrap_err();
+    wait(|| lock(&remote.child.inner).cancel.is_none());
+    // its parent's server has nothing to end and leaves it running.
+    remote.near.settle_stopped_work();
+    assert_eq!(status_of(&remote.parent, &id), "running");
+    remote.far.settle_stopped_work();
+    assert_eq!(turn_ends(&remote.child), ["error"]);
+    wait(|| status_of(&remote.parent, &id) == "error");
+    idle_after_turns(&remote.parent, 2);
+    assert_eq!(remote.worker().requests().len(), 1);
+    remote.close();
+}

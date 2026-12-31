@@ -1,9 +1,13 @@
 //! Admit, publish, and repair durable session writes.
 
 use crate::{
-    AppendClass, Arc, Inner, Ordering, Result, Session, SessionError, Value, async_questions,
-    check_loaded, durable_state, journal, json, lock, now, refuse_disabled_reclaim, text,
+    AppendClass, Arc, Inner, Manager, Ordering, Result, Session, SessionError, Value,
+    async_questions, check_loaded, durable_state, journal, json, lock, now,
+    refuse_disabled_reclaim, text,
 };
+
+/// Why input queued behind a turn that a failed write stopped never runs.
+const STORAGE_STOPPED: &str = "the session stopped after a storage failure";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplayMode {
@@ -37,6 +41,16 @@ fn check_storage_replay(owner: &Inner) -> Result<()> {
 enum GroupRefusal {
     KeepAdmittedPrefix,
     RejectGroup,
+}
+
+impl Manager {
+    /// End the work that failed writes stopped, in every loaded session.
+    pub(crate) fn settle_stopped_work(&self) {
+        let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        for session in loaded {
+            session.settle_stopped_work();
+        }
+    }
 }
 
 impl Session {
@@ -266,6 +280,54 @@ impl Session {
         self.repair_storage_pending(owner)
     }
 
+    /// End what a failed write stopped, once writes succeed again. Only a
+    /// person's next message would otherwise, and a subagent gets none: its
+    /// parent would wait for good. This starts no turn of its own: one whose
+    /// opening failed ends as failed. An uncertain request of a client was
+    /// refused, so it waits for its sender.
+    fn settle_stopped_work(&self) {
+        // a busy session is not one of these.
+        let Ok(mut owner) = self.inner.try_lock() else {
+            return;
+        };
+        if owner.broken.is_none() || owner.cancel.is_some() || owner.ending() || owner.cascading {
+            return;
+        }
+        let pending = owner.journal.pending_first();
+        let pending = pending.as_ref().map_or("", |event| text(event, "type"));
+        let opening = owner.state.turn.is_none() && pending == "turn.start";
+        let settling = opening || owner.state.turn.is_some() || owner.settling;
+        if !settling && pending != "delegation" {
+            return;
+        }
+        let refused = opening && owner.opening_refusal.is_none();
+        if refused {
+            let cause = owner.broken.clone();
+            owner.opening_refusal = cause;
+        }
+        let settled = self.repair_storage(&mut owner).and_then(|()| {
+            if settling {
+                self.discard_interrupted(&mut owner, STORAGE_STOPPED)?;
+            }
+            Ok(())
+        });
+        if settled.is_ok() {
+            return;
+        }
+        // the disk is full again: the next pass goes on from here. An
+        // opening still not written stays one that a message can run.
+        let unwritten = opening
+            && owner.state.turn.is_none()
+            && owner
+                .journal
+                .pending_first()
+                .is_some_and(|event| text(&event, "type") == "turn.start");
+        owner.settling = settling && !unwritten;
+        if unwritten && refused {
+            owner.opening_refusal = None;
+        }
+    }
+
     /// Repair a broken journal only for a matching async operation retry.
     pub(super) fn repair_async_operation(
         &self,
@@ -337,11 +399,11 @@ impl Session {
                         .as_ref()
                         .map_or("session storage failed", |error| error.message.as_str()),
                 ),
-                false,
+                owner.interrupted,
             )?;
         }
         if interrupted_turn {
-            self.discard_interrupted(owner, "the session stopped after a storage failure")?;
+            self.discard_interrupted(owner, STORAGE_STOPPED)?;
         } else if let Some(input) = queued_input
             && owner.state.queue().iter().any(|queued| queued.id == input)
             && let Some(session) = self.me.upgrade()
@@ -416,6 +478,7 @@ impl Session {
             );
         }
         owner.broken = None;
+        owner.settling = false;
         Ok(ReplayedRecords {
             opens_turn,
             has_delegation,
