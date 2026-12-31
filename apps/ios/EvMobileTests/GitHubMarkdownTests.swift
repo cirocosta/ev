@@ -36,6 +36,41 @@ struct GitHubMarkdownTests {
         #expect(String(first.characters).hasSuffix("unsafe"))
     }
 
+    @Test func discussionLinksSurviveBothCacheOrders() {
+        for order in [[24, 25], [25, 24]] {
+            let source = "order \(order) [section](#notes)"
+            for number in order + order {
+                let result = MarkdownText.styled(source, gitHub: context(number: number))
+                #expect(links(result)["section"] == "\(host)/acme/checkout/issues/\(number)#notes")
+            }
+        }
+    }
+
+    @Test func discussionRetriesFailedParsingAndQuestionsCacheTheLiteral() {
+        let source = "**fallback** #313"
+        let gitHub = context(number: 24)
+        let failed = Inline.styled(source, cache: true, gitHub: gitHub) { _, _ in throw CocoaError(.coderReadCorrupt) }
+        #expect(failed == AttributedString(source))
+        let retry = MarkdownText.styled(source, gitHub: gitHub)
+        #expect(links(retry)["#313"] == "\(host)/acme/checkout/issues/313")
+
+        let question = inlineMarkdown(source) { _ in throw CocoaError(.coderReadCorrupt) }
+        #expect(question == failed)
+        #expect(inlineMarkdown(source) == failed)
+        #expect(String(MarkdownText.styled(source).characters) == "fallback #313")
+    }
+
+    @Test func unsettledProseBypassesCacheInBothDirections() {
+        let source = "growing *prefix*"
+        let prefix = Inline.styled(source, cache: false) { _, _ in AttributedString("live") }
+        #expect(prefix == AttributedString("live"))
+        let finished = MarkdownText.styled(source)
+        #expect(String(finished.characters) == "growing prefix")
+        let repeated = Inline.styled(source, cache: false) { _, _ in AttributedString("live again") }
+        #expect(repeated == AttributedString("live again"))
+        #expect(MarkdownText.styled(source) == finished)
+    }
+
     @Test func tasksKeepLiteralBracketedText() {
         #expect(GitHubMarkdown.task("[X] Reviewed #24")?.checked == true)
         #expect(GitHubMarkdown.task("[ ]  Send the PR")?.label == "Send the PR")

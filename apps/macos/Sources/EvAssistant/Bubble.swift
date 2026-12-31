@@ -357,37 +357,26 @@ struct Prose: View {
         }
     }
 
-    private final class Parsed {
-        let text: AttributedString
-        init(_ text: AttributedString) {
-            self.text = text
-        }
-    }
+    private static let cache = InlineMarkdown.Cache(costLimit: 4 << 20, countLimit: 2048)
 
-    private static let cache: NSCache<NSString, Parsed> = {
-        let cache = NSCache<NSString, Parsed>()
-        cache.totalCostLimit = 4 << 20
-        cache.countLimit = 2048
-        return cache
-    }()
-
-    private func styled(_ source: String) -> Text {
+    func styled(
+        _ source: String,
+        parse: (String) throws -> AttributedString = {
+            try InlineMarkdown.parse($0, failurePolicy: .returnPartiallyParsedIfPossible)
+        },
+    ) -> Text {
         // Bound the work per inline run on the main thread. A pasted log
         // can be many megabytes even when it is one paragraph.
         guard source.utf8.count <= 32 * 1024 else { return Text(source) }
         let key = source as NSString
-        if let hit = Self.cache.object(forKey: key) {
-            return Text(hit.text)
+        if let hit = Self.cache.value(for: key) {
+            return Text(hit)
         }
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible,
-        )
-        let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        let parsed = (try? parse(source)) ?? AttributedString(source)
         let text = SourceLinks.adding(to: parsed)
         // Don't let every prefix of a streaming reply evict saved messages.
         if !streaming {
-            Self.cache.setObject(Parsed(text), forKey: key, cost: source.utf8.count)
+            Self.cache.insert(text, for: key, cost: source.utf8.count)
         }
         return Text(text)
     }
