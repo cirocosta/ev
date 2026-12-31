@@ -167,6 +167,11 @@ existing compatible server. Replacement starts a background server
 with the caller's environment. To restore a TCP listener, stop that
 server and repeat the original `ev serve` command.
 
+Concurrent commands share a launch lock. Each command that needs to
+start or replace a server checks again after taking the lock. If a
+command waits 35 seconds for the lock, it exits without changing the
+server. Use `ev status` to check the running build before retrying.
+
 ## Check unfinished work
 
 After a restart, the first listing can still show a cached count.
