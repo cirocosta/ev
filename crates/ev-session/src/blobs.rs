@@ -280,6 +280,11 @@ impl Session {
             ));
         }
         let mut description = describe(data)?;
+        // an older server could have stored a damaged upload under its
+        // correct hash. validate before reusing it. tools encode their own.
+        if expected.is_some() {
+            check_pixels(data)?;
+        }
         let reference = sha256_hex(data);
         description["ref"] = json!(reference);
         let directory = self.blob_directory();
@@ -293,10 +298,6 @@ impl Session {
         // a stored copy that no longer matches its hash is replaced.
         if self.blob(&reference).is_ok() {
             return Ok(description);
-        }
-        // a tool's own image was encoded here; an uploaded file may be damaged.
-        if expected.is_some() {
-            check_pixels(data)?;
         }
         let used = fs::read_dir(&directory)?
             .filter_map(std::result::Result::ok)

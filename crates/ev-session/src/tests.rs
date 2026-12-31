@@ -527,6 +527,11 @@ fn an_upload_cut_short_is_refused_before_it_joins_the_history() {
             refused.message.contains("damaged or incomplete"),
             "{refused}"
         );
+        // an older server may have stored this file without using it.
+        session.put_blob(damaged).unwrap();
+        let repeated = session.put_blob_guarded(damaged, &incarnation).unwrap_err();
+        assert_eq!(repeated.code, ErrorCode::Invalid);
+        assert_eq!(repeated.message, refused.message);
     }
     let stored = session.put_blob_guarded(&png, &incarnation).unwrap();
     assert_eq!(stored["width"], 64);
