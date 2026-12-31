@@ -612,6 +612,9 @@ fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error 
                 }
                 401 | 403 => "check the API key in provider settings",
                 402 => "add credits to the account, then retry",
+                429 if code == crate::DAILY_QUOTA => {
+                    "a daily quota is used up; use another model until it resets"
+                }
                 429 => "rate limited; wait, then retry",
                 500..=599 => "the provider failed; retry later",
                 _ => "",
@@ -2078,6 +2081,16 @@ mod tests {
             let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
             assert!(stream.record_call(&call).is_err(), "accepted {call}");
         }
+    }
+    #[test]
+    fn a_used_up_daily_quota_is_not_called_a_rate_limit() {
+        let body = json!([{"error":{"code":429,"message":"You exceeded your current quota","details":[{
+            "@type":"type.googleapis.com/google.rpc.QuotaFailure",
+            "violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}],
+        }]}}]);
+        let error = rejected(429, &body, None).to_string();
+        assert!(error.contains("a daily quota is used up"), "{error}");
+        assert!(!error.contains("wait, then retry"), "{error}");
     }
     #[test]
     fn a_call_with_non_string_arguments_is_rejected() {

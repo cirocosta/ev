@@ -790,8 +790,16 @@ const RATE_LIMIT_MAX_DELAY: Duration = Duration::from_secs(60);
 /// An Anthropic account past its spend cap: a 429 of the same type as a rate
 /// limit, that keeps failing until the cap resets.
 const SPEND_CAP: &str = "enforced_spend_limit_reached";
+/// A Gemini project past a daily quota, which is refused until the next day.
+/// Google sends a delay with that too, but it says nothing of the quota's end.
+pub(crate) const DAILY_QUOTA: &str = "daily_quota_exhausted";
 /// 429 codes that waiting cannot fix: the account is out of quota.
-const QUOTA_CODES: [&str; 3] = ["insufficient_quota", "usage_limit_reached", SPEND_CAP];
+const QUOTA_CODES: [&str; 4] = [
+    "insufficient_quota",
+    "usage_limit_reached",
+    SPEND_CAP,
+    DAILY_QUOTA,
+];
 
 /// A response's `Retry-After` in seconds, at most the longest wait.
 pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
@@ -803,6 +811,46 @@ pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Durati
         .parse()
         .ok()?;
     Some(Duration::from_secs(secs).min(RATE_LIMIT_MAX_DELAY))
+}
+/// The wait that Google puts in the body of a refusal, such as `"58s"` or
+/// `"34.07s"`: Gemini sends it there and not as a `Retry-After` header.
+fn google_retry_delay(error: &serde_json::Value) -> Option<Duration> {
+    let secs = google_details(error, "RetryInfo").find_map(|detail| {
+        detail["retryDelay"]
+            .as_str()?
+            .strip_suffix('s')?
+            .parse()
+            .ok()
+    })?;
+    Some(
+        Duration::try_from_secs_f64(secs)
+            .ok()?
+            .min(RATE_LIMIT_MAX_DELAY),
+    )
+}
+/// Whether a daily quota is among those that Google says a request exceeded.
+fn over_daily_quota(error: &serde_json::Value) -> bool {
+    google_details(error, "QuotaFailure")
+        .filter_map(|detail| detail["violations"].as_array())
+        .flatten()
+        .filter_map(|violation| violation["quotaId"].as_str())
+        .any(|quota| quota.contains("PerDay"))
+}
+/// The parts of a Google error with this `google.rpc` type.
+fn google_details<'a>(
+    error: &'a serde_json::Value,
+    kind: &'a str,
+) -> impl Iterator<Item = &'a serde_json::Value> {
+    error["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |detail| {
+            detail["@type"]
+                .as_str()
+                .and_then(|name| name.rsplit_once('.'))
+                .is_some_and(|(_, name)| name == kind)
+        })
 }
 
 #[cfg(test)]
@@ -977,6 +1025,36 @@ mod retry_tests {
     }
 
     #[test]
+    fn a_wait_that_google_puts_in_the_body_is_kept() {
+        // Gemini's compatible endpoint wraps the refusal in an array.
+        let refused = |quota: &str, delay: &str| {
+            serde_json::json!([{"error":{"code":429,"message":"You exceeded your current quota","status":"RESOURCE_EXHAUSTED","details":[
+                {"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":quota}]},
+                {"@type":"type.googleapis.com/google.rpc.Help","links":[]},
+                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":delay}
+            ]}}])
+        };
+        let minute = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier";
+        let wait =
+            |delay: &str, header| retry_delay(1, &fault(429, &refused(minute, delay), header));
+        let s = Duration::from_secs_f64;
+        assert_eq!(wait("58s", None), Some(s(58.0)));
+        assert_eq!(wait("34.5s", None), Some(s(34.5)));
+        assert_eq!(wait("600s", None), Some(RATE_LIMIT_MAX_DELAY));
+        // a shorter one, or none that can be read, leaves the backoff.
+        for delay in ["0s", "", "s", "-1s", "NaNs", "infs", "1e400s", "soon"] {
+            assert_eq!(wait(delay, None), Some(s(2.0)), "{delay}");
+        }
+        // a header speaks for the whole response.
+        assert_eq!(wait("58s", Some(s(7.0))), Some(s(7.0)));
+        // no wait of a minute outlasts a daily quota.
+        let day = refused("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "1s");
+        assert_eq!(retry_delay(1, &fault(429, &day, None)), None);
+        let bare = serde_json::json!({"error":{"code":429,"details":"slow down"}});
+        assert_eq!(retry_delay(1, &fault(429, &bare, None)), Some(s(2.0)));
+    }
+
+    #[test]
     fn upstream_details_are_selected_and_bounded_without_truncating_secrets() {
         let secret = "credential".repeat(300);
         let error = fault(
@@ -1079,7 +1157,10 @@ pub(crate) fn fault_with_context(
     // the code may be its own field or inside a relayed JSON string.
     if body.to_string().contains(SPEND_CAP) {
         code = SPEND_CAP.into();
+    } else if over_daily_quota(e) {
+        code = DAILY_QUOTA.into();
     }
+    let retry_after = retry_after.or_else(|| google_retry_delay(e));
     let mut message = e
         .get("message")
         .and_then(serde_json::Value::as_str)
