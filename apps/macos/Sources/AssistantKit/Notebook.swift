@@ -89,7 +89,7 @@ package final class Notebook {
             if draft.pending != nil, !draft.needsControl {
                 return draft.notice != nil
             }
-            return (draft !== page?.draft || page?.view?.closed == true || newer != nil) && draft.hasContent
+            return (draft !== page?.draft || page?.closed == true || newer != nil) && draft.hasContent
         }
     }
 

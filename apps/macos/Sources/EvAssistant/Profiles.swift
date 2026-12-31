@@ -91,8 +91,8 @@ struct AssistantDetails: View {
                 Divider()
                 ModelPicker(book: book, page: page, settings: settings)
                     .id(page.id)
-                if let view = page.view, !view.controller.isEmpty {
-                    if view.controller == book.daemon.client {
+                if !page.controller.isEmpty {
+                    if page.controller == book.daemon.client {
                         Button("Release Control") {
                             dismiss()
                             Task {
@@ -119,7 +119,7 @@ struct AssistantDetails: View {
                         } else {
                             Text("Session")
                         }
-                        if let turns = page.view?.endedTurns {
+                        if let turns = page.endedTurns {
                             Text("·")
                             Text(turns == 1 ? "1 turn" : "\(turns) turns")
                         }

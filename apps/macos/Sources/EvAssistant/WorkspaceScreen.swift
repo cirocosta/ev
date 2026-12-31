@@ -39,7 +39,7 @@ struct WorkspaceScreen: View {
                 await browser.review()
             }
         }
-        .onChange(of: browser.page.view?.turn) { old, new in
+        .onChange(of: browser.page.turn) { old, new in
             if old != nil, new == nil {
                 browser.refresh()
             }

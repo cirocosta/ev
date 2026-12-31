@@ -14,7 +14,26 @@ package final class Page: Identifiable {
         draft.target
     }
 
-    package private(set) var view: Conversation?
+    /// The thread observes the whole snapshot. Keep window controls on
+    /// equatable values so a text delta only invalidates the thread.
+    package private(set) var view: Conversation? {
+        didSet {
+            workspaceKey = view.map(WorkspaceKey.init)
+            turn = view?.turn
+            endedTurns = view?.endedTurns
+            controller = view?.controller ?? ""
+            closed = view?.closed == true
+            hasUnfinishedChildren = view?.hasUnfinishedChildren == true
+        }
+    }
+
+    package private(set) var workspaceKey: WorkspaceKey?
+    package private(set) var turn: String?
+    package private(set) var endedTurns: Int?
+    package private(set) var controller = ""
+    package private(set) var closed = false
+    package private(set) var hasUnfinishedChildren = false
+
     private enum Connection: Equatable {
         case offline, live, reconnecting, failed(String)
     }
