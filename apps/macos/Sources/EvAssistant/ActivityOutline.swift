@@ -45,19 +45,35 @@ struct ActivityOutline {
         }
     }
 
-    func position(_ index: Int, line: String? = nil) -> Int {
-        if let line, let group = groups.first(where: { $0.index == index }),
-           let child = group.lines.firstIndex(where: { $0.id == line })
-        {
-            return group.header + 1 + child
+    /// Groups are ordered by both message index and table header.
+    /// Most lookups are at the streaming tail. Check it before searching.
+    private func prefixCount(while matches: (Group) -> Bool) -> Int {
+        guard let last = groups.last, !matches(last) else { return groups.count }
+        var low = 0, high = groups.count - 1
+        while low < high {
+            let middle = low + (high - low) / 2
+            if matches(groups[middle]) {
+                low = middle + 1
+            } else {
+                high = middle
+            }
         }
-        return index + (groups.last { $0.index < index }?.shift ?? 0)
+        return low
+    }
+
+    func position(_ index: Int, line: String? = nil) -> Int {
+        let end = prefixCount { $0.index <= index }
+        guard end > 0 else { return index }
+        let group = groups[end - 1]
+        guard group.index == index else { return index + group.shift }
+        guard let line, let child = group.lines.firstIndex(where: { $0.id == line }) else { return group.header }
+        return group.header + 1 + child
     }
 
     func locate(_ position: Int) -> Location {
-        guard let group = groups.last(where: { $0.header <= position }) else {
-            return Location(index: position)
-        }
+        let end = prefixCount { $0.header <= position }
+        guard end > 0 else { return Location(index: position) }
+        let group = groups[end - 1]
         if position == group.header {
             return Location(index: group.index, expanded: true)
         }
@@ -70,7 +86,8 @@ struct ActivityOutline {
     /// A preamble can replace several paragraphs and move the run.
     /// Follow its stable key through the journal's changed suffix.
     mutating func update(_ rows: [ChatRow], from first: Int) {
-        guard let start = groups.firstIndex(where: { $0.index >= first }) else { return }
+        let start = prefixCount { $0.index < first }
+        guard start < groups.count else { return }
         var open = Set(groups[start...].map(\.key.message))
         groups.removeSubrange(start...)
         for index in first ..< rows.count {
@@ -125,7 +142,7 @@ struct ActivityOutline {
             return nil
         }
         let next = group(key, index: index, run: run)
-        let i = groups.firstIndex { $0.index > index } ?? groups.endIndex
+        let i = prefixCount { $0.index <= index }
         groups.insert(next, at: i)
         reindex(from: i + 1)
         return next.header
