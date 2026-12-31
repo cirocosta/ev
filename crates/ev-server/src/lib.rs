@@ -1028,8 +1028,13 @@ mod tests {
         use std::os::unix::fs::MetadataExt as _;
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("server-token");
-        // a server that ran out of space left an empty file.
-        std::fs::write(&path, "").unwrap();
+        // match the old writer's private mode even with a group-writable umask.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
         let token = load_token(root.path()).unwrap();
         assert_eq!(token.len(), 64);
         assert_eq!(
