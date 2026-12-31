@@ -425,9 +425,9 @@ struct Inner {
     refold_failed: bool,
     /// A refused opening has no worker, even if its prefix needs repair.
     opening_refusal: Option<SessionError>,
-    /// The background pass started to end stopped work and is not done, as
-    /// on a disk that filled up again meanwhile.
-    settling: bool,
+    /// The original write failure until the turn ends and its queue is
+    /// discarded. Replaying the journal alone may leave both still to do.
+    storage_stop: Option<String>,
     partial: String,
     thinking: Option<OpenThinking>,
     /// Ends of shells that a failed journal could not take. No other event
@@ -453,6 +453,10 @@ struct Inner {
     unloaded: bool,
 }
 impl Inner {
+    fn needs_storage_repair(&self) -> bool {
+        self.broken.is_some() || self.storage_stop.is_some()
+    }
+
     /// Whether the session is closing, stopping or closed, and so refuses new work.
     fn ending(&self) -> bool {
         self.closing || self.stopping || self.state.closed
@@ -652,7 +656,7 @@ impl Session {
                 refold_failed: false,
                 interrupted: false,
                 opening_refusal: None,
-                settling: false,
+                storage_stop: None,
                 partial: String::new(),
                 thinking: None,
                 shell_ends: Vec::new(),

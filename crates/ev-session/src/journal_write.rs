@@ -13,11 +13,13 @@ const STORAGE_STOPPED: &str = "the session stopped after a storage failure";
 enum ReplayMode {
     JournalOnly,
     SettleWork,
+    Background,
 }
 
 struct ReplayedRecords {
     opens_turn: bool,
     has_delegation: bool,
+    unstarted_child: Option<String>,
     queued_input: Option<String>,
 }
 
@@ -269,6 +271,10 @@ impl Session {
     }
 
     pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
+        self.repair_storage_in(owner, ReplayMode::SettleWork)
+    }
+
+    fn repair_storage_in(&self, owner: &mut Inner, mode: ReplayMode) -> Result<()> {
         // only an exact async question retry may settle its uncertain receipt.
         if owner
             .journal
@@ -277,55 +283,36 @@ impl Session {
         {
             return check_loaded(owner);
         }
-        self.repair_storage_pending(owner)
+        self.repair_storage_pending(owner, mode)
     }
 
     /// End what a failed write stopped, once writes succeed again. Only a
     /// person's next message would otherwise, and a subagent gets none: its
-    /// parent would wait for good. This starts no turn of its own: one whose
-    /// opening failed ends as failed. An uncertain request of a client was
-    /// refused, so it waits for its sender.
+    /// parent would wait for good. Only a recovered child report may wake
+    /// an idle parent. A refused client request waits for its sender.
     fn settle_stopped_work(&self) {
         // a busy session is not one of these.
         let Ok(mut owner) = self.inner.try_lock() else {
             return;
         };
-        if owner.broken.is_none() || owner.cancel.is_some() || owner.ending() || owner.cascading {
+        if !owner.needs_storage_repair()
+            || owner.cancel.is_some()
+            || owner.ending()
+            || owner.cascading
+        {
             return;
         }
-        let pending = owner.journal.pending_first();
-        let pending = pending.as_ref().map_or("", |event| text(event, "type"));
-        let opening = owner.state.turn.is_none() && pending == "turn.start";
-        let settling = opening || owner.state.turn.is_some() || owner.settling;
-        if !settling && pending != "delegation" {
-            return;
-        }
-        let refused = opening && owner.opening_refusal.is_none();
-        if refused {
-            let cause = owner.broken.clone();
-            owner.opening_refusal = cause;
-        }
-        let settled = self.repair_storage(&mut owner).and_then(|()| {
-            if settling {
-                self.discard_interrupted(&mut owner, STORAGE_STOPPED)?;
-            }
-            Ok(())
-        });
-        if settled.is_ok() {
-            return;
-        }
-        // the disk is full again: the next pass goes on from here. An
-        // opening still not written stays one that a message can run.
-        let unwritten = opening
-            && owner.state.turn.is_none()
-            && owner
+        if owner.state.turn.is_none()
+            && owner.storage_stop.is_none()
+            && !owner
                 .journal
                 .pending_first()
-                .is_some_and(|event| text(&event, "type") == "turn.start");
-        owner.settling = settling && !unwritten;
-        if unwritten && refused {
-            owner.opening_refusal = None;
+                .is_some_and(|event| matches!(text(&event, "type"), "turn.start" | "delegation"))
+        {
+            return;
         }
+        // A second failure leaves the remaining work for the next pass.
+        let _ = self.repair_storage_in(&mut owner, ReplayMode::Background);
     }
 
     /// Repair a broken journal only for a matching async operation retry.
@@ -343,43 +330,42 @@ impl Session {
         {
             return Err(check_loaded(owner).expect_err("broken session"));
         }
-        self.repair_storage_pending(owner)
+        self.repair_storage_pending(owner, ReplayMode::SettleWork)
     }
 
-    fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
-        self.replay_and_settle(owner)?;
+    fn repair_storage_pending(&self, owner: &mut Inner, mode: ReplayMode) -> Result<()> {
+        self.replay_and_settle(owner, mode)?;
         // last: a write that fails here must not keep a queued input waiting.
         self.record_shell_ends(owner)
     }
 
-    fn replay_and_settle(&self, owner: &mut Inner) -> Result<()> {
+    fn replay_and_settle(&self, owner: &mut Inner, mode: ReplayMode) -> Result<()> {
         check_storage_replay(owner)?;
-        let cause = owner.broken.clone();
-        let interrupted_turn = owner.state.turn.is_some();
+        let broken = owner.broken.is_some();
         let ReplayedRecords {
             opens_turn,
             has_delegation,
+            unstarted_child,
             queued_input,
-        } = self.replay_records(owner, ReplayMode::SettleWork)?;
-        if cause.is_some() || has_delegation {
+        } = self.replay_records(owner, mode)?;
+        if let Some(child) = &unstarted_child {
+            // A failed start never reached the launcher. Do not leave a
+            // phantom child or dispatch new work from the background pass.
+            self.append(
+                owner,
+                "delegation",
+                "delegation",
+                json!({"action":"update","child":child,"status":"error","text":"storage failed before the subagent could start"}),
+                AppendClass::Finalization,
+            )?;
+        }
+        if broken || has_delegation {
             self.enable_remote_refill();
         }
-        if let Some(refusal) = &owner.opening_refusal {
-            // retain the refusal if finalizing also fails. On the next repair
-            // this still isn't an interrupted worker, so leave its queue alone.
-            let refusal = refusal.clone();
-            self.end_turn(
-                owner,
-                ev_protocol::model::Usage::default(),
-                Some(&refusal.message),
-                false,
-            )?;
-            owner.opening_refusal = None;
-            return Ok(());
-        }
-        // a fully admitted opening never ran before repair: run it now.
-        if !interrupted_turn
-            && opens_turn
+        // Only a foreground retry may run a fully admitted opening.
+        if opens_turn
+            && owner.storage_stop.is_none()
+            && owner.opening_refusal.is_none()
             && let Some(id) = owner.state.turn.clone()
             && !owner.ending()
             && !owner.cascading
@@ -389,23 +375,38 @@ impl Session {
             session.run_turn(owner, id);
             return Ok(());
         }
-        let usage = std::mem::take(&mut owner.recovery_usage);
         if owner.state.turn.is_some() {
+            let cause = owner
+                .opening_refusal
+                .as_ref()
+                .map(|error| &error.message)
+                .or(owner.storage_stop.as_ref())
+                .cloned();
             self.end_turn(
                 owner,
-                usage,
-                Some(
-                    cause
-                        .as_ref()
-                        .map_or("session storage failed", |error| error.message.as_str()),
-                ),
+                owner.recovery_usage,
+                Some(cause.as_deref().unwrap_or("session storage failed")),
                 owner.interrupted,
             )?;
         }
-        if interrupted_turn {
+        // An earlier write in end_turn can fail again before usage is durable.
+        owner.recovery_usage = ev_protocol::model::Usage::default();
+        owner.opening_refusal = None;
+        if owner.storage_stop.is_some() {
             self.discard_interrupted(owner, STORAGE_STOPPED)?;
-        } else if let Some(input) = queued_input
-            && owner.state.queue().iter().any(|queued| queued.id == input)
+            owner.storage_stop = None;
+            return Ok(());
+        }
+        let queue = owner.state.queue();
+        let admitted =
+            queued_input.is_some_and(|input| queue.iter().any(|queued| queued.id == input));
+        // A remote observer exits when it sees the replayed report. Wake
+        // the idle parent here without also admitting unrelated input.
+        let reported = has_delegation
+            && unstarted_child.is_none()
+            && queue.is_empty()
+            && Self::has_delegation_result(owner);
+        if (admitted || reported)
             && let Some(session) = self.me.upgrade()
         {
             session.start_turn_locked(owner);
@@ -425,6 +426,7 @@ impl Session {
     }
 
     fn replay_records(&self, owner: &mut Inner, mode: ReplayMode) -> Result<ReplayedRecords> {
+        let interrupted_turn = owner.state.turn.is_some() && owner.opening_refusal.is_none();
         // a group repairs as a unit: all of its records, then each applied
         // and published in order.
         if owner.journal.pending() {
@@ -457,6 +459,7 @@ impl Session {
             .map(|_| Vec::with_capacity(retried.len()));
         let mut opens_turn = false;
         let mut has_delegation = false;
+        let mut unstarted_child = None;
         for (index, (event, line)) in retried.enumerate() {
             owner.state.apply_line(&event, &line)?;
             let kind = text(&event, "type");
@@ -464,7 +467,17 @@ impl Session {
                 owner.partial.clear();
             }
             opens_turn |= index == 0 && kind == "turn.start";
-            has_delegation |= kind == "delegation";
+            if kind == "delegation" {
+                has_delegation = true;
+                let intent = &event["delegation"];
+                if text(intent, "action") == "start"
+                    && (interrupted_turn
+                        || mode == ReplayMode::Background
+                        || text(intent, "machine").is_empty())
+                {
+                    unstarted_child = Some(text(intent, "child").to_owned());
+                }
+            }
             if let Some(callbacks) = &mut callbacks {
                 callbacks.push(Arc::clone(&event));
             }
@@ -477,11 +490,20 @@ impl Session {
                 callbacks.iter().flatten().map(|event| text(event, "type")),
             );
         }
-        owner.broken = None;
-        owner.settling = false;
+        if opens_turn {
+            owner.interrupted = false;
+        }
+        // Until the opening is durable a foreground retry can still run it.
+        // A journal-only retry must remember the worker it could not finish.
+        if let Some(error) = owner.broken.take()
+            && (interrupted_turn || (opens_turn && mode == ReplayMode::Background))
+        {
+            owner.storage_stop.get_or_insert(error.message);
+        }
         Ok(ReplayedRecords {
             opens_turn,
             has_delegation,
+            unstarted_child,
             queued_input,
         })
     }

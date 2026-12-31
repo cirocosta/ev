@@ -145,7 +145,7 @@ impl Session {
                 owner.recovery_usage = ev_protocol::model::Usage::default();
                 owner.opening_refusal = None;
             }
-        } else if owner.broken.is_some() {
+        } else if owner.needs_storage_repair() {
             self.repair_storage(&mut owner)?;
         }
         self.discard_pending(&mut owner, "the session closed")?;

@@ -94,7 +94,7 @@ impl Session {
             // the authority would refuse the turn, and a refused opening
             // discards the queue.
             || owner.state.workspace_pending()
-            || owner.broken.is_some()
+            || owner.needs_storage_repair()
             || (owner.state.queue().is_empty() && !Self::has_delegation_result(owner))
             || owner.state.view.compaction_paused.is_some()
         {
@@ -2011,7 +2011,11 @@ impl Session {
         owner.activity.clear();
         owner.provider_retry = None;
         self.summary_changed();
-        if interrupted && owner.state.view.delegations().iter().any(|d| !d.paused) {
+        // A late report must not restart a parent stopped by a failed write.
+        // As after an interrupt, its next input resumes delivery.
+        if (interrupted || owner.storage_stop.is_some())
+            && owner.state.view.delegations().iter().any(|d| !d.paused)
+        {
             self.append(
                 owner,
                 "delegation",

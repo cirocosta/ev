@@ -292,7 +292,7 @@ impl Session {
         } else {
             self.admit_with_control(&owner, client, options.take_control)?
         };
-        if owner.broken.is_some() {
+        if owner.needs_storage_repair() {
             self.repair_storage(&mut owner)?;
             if let Some(receipt) = recorded(&owner, &input, incarnation, lineage)? {
                 return Ok(Some(receipt));
@@ -354,7 +354,7 @@ impl Session {
         if options.take_control {
             // Never repair as part of takeover. After attachment I/O we
             // repeat this check under the same lock as the final append.
-            if owner.broken.is_some() || owner.journal.pending() {
+            if owner.needs_storage_repair() || owner.journal.pending() {
                 return Err(SessionError::unavailable(
                     "input takeover cannot repair pending storage",
                 ));
