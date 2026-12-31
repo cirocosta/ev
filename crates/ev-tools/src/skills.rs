@@ -144,7 +144,7 @@ fn walk(
             if depth < 5 && entry.file_name() != ".git" && entry.file_name() != "node_modules" {
                 walk(root, &path, boundary, seen, found);
             }
-        } else if entry.file_name() == "SKILL.md" {
+        } else if let Some(path) = skill_file(entry.file_name() == "SKILL.md", path, kind) {
             let canonical = match fs::canonicalize(&path) {
                 Ok(path) => path,
                 Err(error) => {
@@ -171,6 +171,16 @@ fn walk(
             }
         }
     }
+}
+/// The skill at an entry that is no folder: a SKILL.md, or a link to a folder
+/// with one, as installers make for each skill from one shared copy. Nothing
+/// else behind a link is searched, since it could lead back up or to a disk.
+fn skill_file(named: bool, path: PathBuf, kind: fs::FileType) -> Option<PathBuf> {
+    if named {
+        return Some(path);
+    }
+    let inside = path.join("SKILL.md");
+    (kind.is_symlink() && inside.is_file()).then_some(inside)
 }
 #[derive(Default, Deserialize)]
 struct Header {
@@ -327,6 +337,38 @@ mod tests {
                 .iter()
                 .any(|skill| skill.name == "ancestor")
         );
+    }
+    #[test]
+    fn a_linked_skill_folder_is_found_once_and_kept_in_a_managed_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        let shared = workspace.join(".agents/skills/shared");
+        let outside = directory.path().join("dotfiles/outside");
+        let linked = workspace.join(".claude/skills");
+        for path in [&shared, &outside, &linked] {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::write(shared.join("SKILL.md"), "shared").unwrap();
+        fs::write(shared.join("notes.md"), "notes").unwrap();
+        fs::write(outside.join("SKILL.md"), "outside").unwrap();
+        symlink("../../.agents/skills/shared", linked.join("shared")).unwrap();
+        symlink(&outside, linked.join("outside")).unwrap();
+        // neither a loop nor a link to something else is a skill.
+        symlink("..", linked.join("loop")).unwrap();
+        symlink("missing", linked.join("dangling")).unwrap();
+        let home = Path::new("/nonexistent-home");
+        let names = |found: &Discovery| -> Vec<_> {
+            let names = found.catalog.iter().map(|skill| skill.name.clone());
+            names.collect()
+        };
+        let found = discover(&workspace, home, Path::new(""), false);
+        assert_eq!(names(&found), ["outside", "shared"]);
+        assert_eq!(found.warnings, [] as [String; 0]);
+        let shared = &found.catalog[1].path;
+        assert_eq!(read(&found.catalog, shared, "notes.md").unwrap(), "notes");
+        let managed = discover(&workspace, home, Path::new(""), true);
+        assert_eq!(names(&managed), ["shared"]);
+        assert!(managed.warnings[0].contains("outside/SKILL.md: repository skill escapes"));
     }
     #[test]
     fn catalog_read_confines_resources_and_rejects_fifo_and_large_files() {
