@@ -1659,10 +1659,14 @@ fn archive_keeps_a_workspace_that_an_unprepared_session_reads() {
     let local = format!("file://localhost{}", checkout.display());
     let alias = fixture.root.join("alias");
     std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let parent = format!("file://{}/../data/app", alias.display());
+    let encoded = format!("file://{}/%2e%2E/data/app", alias.display());
     for inputs in [
         json!([{"name":"app","repository":checkout,"branch":"missing"}]),
         json!([{"name":"app","repository":url,"branch":"missing"}]),
         json!([{"name":"app","repository":local,"branch":"missing"}]),
+        json!([{"name":"app","repository":parent,"branch":"missing"}]),
+        json!([{"name":"app","repository":encoded,"branch":"missing"}]),
         json!([{"name":"app","repository":alias.join("missing"),"branch":"main"}]),
         json!([
             {"name":"copy","volume":handle,"path":"app"},

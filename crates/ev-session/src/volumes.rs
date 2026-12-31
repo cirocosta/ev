@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
@@ -238,18 +239,21 @@ fn prepares_beside(links: &Value, workspace: &Path) -> bool {
         if path.is_absolute() {
             return source_may_overlap(path, workspace, &resolved);
         }
-        if !source
+        let Some((_, local)) = source
             .split_once("://")
-            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
-        {
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
+        else {
             return false;
-        }
-        // Decode localhost and escaped paths with the same URL parser
-        // that validates Git endpoints. Retain on an ambiguous binding.
-        reqwest::Url::parse(source)
-            .ok()
-            .and_then(|url| url.to_file_path().ok())
-            .is_none_or(|path| source_may_overlap(&path, workspace, &resolved))
+        };
+        // Git decodes file URLs before the filesystem resolves symlinks
+        // and `..`. URL normalization would erase those parent components.
+        let decoded: std::borrow::Cow<'_, [u8]> =
+            percent_encoding::percent_decode_str(local).into();
+        let Some(start) = decoded.iter().position(|&byte| byte == b'/') else {
+            return true;
+        };
+        let path = Path::new(std::ffi::OsStr::from_bytes(&decoded[start..]));
+        source_may_overlap(path, workspace, &resolved)
     };
     !["requested", "inputs"]
         .iter()
