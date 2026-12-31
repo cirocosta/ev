@@ -1,6 +1,6 @@
 //! Validated builtin reads for deferred execution.
 
-use crate::{Result, ToolError, ToolResult, ToolSet, cap, codemode, decode, files, search};
+use crate::{Result, ToolError, ToolResult, ToolSet, cap, codemode, files, read_arguments, search};
 use ev_protocol::model::ToolCall;
 use files::coordination::Seen;
 use std::path::PathBuf;
@@ -54,22 +54,22 @@ impl ToolSet {
         }
         let read = match call.name.as_str() {
             "read_file" => {
-                let args: files::ReadArgs = decode(&call.arguments)?;
+                let args: files::ReadArgs = read_arguments(&call.arguments)?;
                 args.validate()?;
                 Read::File(args)
             }
             "glob_files" => {
-                let args: search::GlobArgs = decode(&call.arguments)?;
+                let args: search::GlobArgs = read_arguments(&call.arguments)?;
                 args.validate_recipe()?;
                 Read::Glob(args)
             }
             "grep_files" => {
-                let args: search::GrepArgs = decode(&call.arguments)?;
+                let args: search::GrepArgs = read_arguments(&call.arguments)?;
                 args.validate_recipe()?;
                 Read::Grep(args)
             }
             "skill" if !from_call && !self.skills.is_empty() => {
-                let args: crate::SkillArgs = decode(&call.arguments)?;
+                let args: crate::SkillArgs = read_arguments(&call.arguments)?;
                 let skill = self
                     .skills
                     .iter()

@@ -292,7 +292,7 @@ impl ToolSet {
                 })
             }
             "experiment" => {
-                let mut a: ExperimentArgs = decode(&call.arguments)?;
+                let mut a: ExperimentArgs = read_arguments(&call.arguments)?;
                 a.validate()?;
                 Ok(Some(format!(
                     "run {} in {}",
@@ -301,14 +301,14 @@ impl ToolSet {
                 )))
             }
             "write_file" => {
-                let a: files::WriteArgs = decode(&call.arguments)?;
+                let a: files::WriteArgs = read_arguments(&call.arguments)?;
                 Ok(Some(format!(
                     "write {}",
                     resolve(&self.directory, &a.path).display()
                 )))
             }
             "edit_file" => {
-                let a: files::EditArgs = decode(&call.arguments)?;
+                let a: files::EditArgs = read_arguments(&call.arguments)?;
                 a.hunks()?;
                 let path = resolve(&self.directory, &a.path);
                 let mut effect = format!("edit {}", path.display());
@@ -321,7 +321,7 @@ impl ToolSet {
             }
             "read_file" | "glob_files" | "grep_files" | "plan" => Ok(None),
             "skill" if !self.skills.is_empty() => {
-                let _: SkillArgs = decode(&call.arguments)?;
+                let _: SkillArgs = read_arguments(&call.arguments)?;
                 Ok(None)
             }
             _ => self
@@ -416,15 +416,15 @@ impl ToolSet {
             );
         }
         let (result, data) = match call.name.as_str() {
-            "read_file" => with_data(decode(&call.arguments).and_then(|a| {
+            "read_file" => with_data(read_arguments(&call.arguments).and_then(|a| {
                 files::read_window(&self.directory, a, Returns::Data, &self.observations)
             })),
             "glob_files" => with_data(
-                decode(&call.arguments)
+                read_arguments(&call.arguments)
                     .and_then(|a| search::glob(&self.directory, &a, cancelled, Returns::Data)),
             ),
             "grep_files" => with_data(
-                decode(&call.arguments)
+                read_arguments(&call.arguments)
                     .and_then(|a| search::grep(&self.directory, &a, cancelled, Returns::Data)),
             ),
             _ => result_with_data(
@@ -438,36 +438,36 @@ impl ToolSet {
         match call.name.as_str() {
             "read_file" => files::read(
                 &self.directory,
-                decode(&call.arguments)?,
+                read_arguments(&call.arguments)?,
                 &self.observations,
             ),
             "write_file" => files::write(
                 &self.directory,
-                decode(&call.arguments)?,
+                read_arguments(&call.arguments)?,
                 &self.observations,
             ),
             "edit_file" => files::edit(
                 &self.directory,
-                &decode(&call.arguments)?,
+                &read_arguments(&call.arguments)?,
                 &self.observations,
             ),
             "glob_files" => search::glob(
                 &self.directory,
-                &decode(&call.arguments)?,
+                &read_arguments(&call.arguments)?,
                 cancelled,
                 Returns::Text,
             )
             .map(|(result, _)| result),
             "grep_files" => search::grep(
                 &self.directory,
-                &decode(&call.arguments)?,
+                &read_arguments(&call.arguments)?,
                 cancelled,
                 Returns::Text,
             )
             .map(|(result, _)| result),
-            "plan" => plan(decode(&call.arguments)?),
+            "plan" => plan(read_arguments(&call.arguments)?),
             "skill" if !self.skills.is_empty() => {
-                let args: SkillArgs = decode(&call.arguments)?;
+                let args: SkillArgs = read_arguments(&call.arguments)?;
                 Ok(ToolResult::text(skills::read(
                     &self.skills,
                     &args.location,
@@ -480,7 +480,7 @@ impl ToolSet {
                 self.run_shell(&a, action, cancelled, &call.id, returns)
             }
             "experiment" => {
-                let mut a: ExperimentArgs = decode(&call.arguments)?;
+                let mut a: ExperimentArgs = read_arguments(&call.arguments)?;
                 a.validate()?;
                 self.run_shell(
                     &ShellArgs {
@@ -705,7 +705,7 @@ fn command_yield(call: &ToolCall) -> Result<Option<u64>> {
                 .flatten())
         }
         "experiment" => {
-            let mut a: ExperimentArgs = decode(&call.arguments)?;
+            let mut a: ExperimentArgs = read_arguments(&call.arguments)?;
             a.validate()?;
             Ok(a.yield_ms)
         }
@@ -756,7 +756,7 @@ struct ShellArgs {
 const MAX_YIELD_MS: u64 = 30000;
 /// Models often omit `action`; with a command, run is the only meaning.
 fn shell_args(arguments: &Value) -> Result<ShellArgs> {
-    let mut a: ShellArgs = decode(arguments)?;
+    let mut a: ShellArgs = read_arguments(arguments)?;
     if a.action.is_empty() && !a.command.is_empty() {
         a.action = "run".into();
     }
@@ -862,6 +862,44 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
     Ok(T::deserialize(value)?)
 }
 
+/// The arguments of a call to a workspace tool. Models also write two harmless
+/// variants of a valid call: `null` for a field they leave out, and an array, a
+/// number, or a boolean as a string. A call that does not decode is read again
+/// that way, which saves the model a round trip. Text that looks like JSON
+/// stays text, as a string field takes no second reading.
+fn read_arguments<T: DeserializeOwned>(value: &Value) -> Result<T> {
+    let refused = match T::deserialize(value) {
+        Ok(arguments) => return Ok(arguments),
+        Err(error) => error,
+    };
+    let Some(mut fields) = value.as_object().cloned() else {
+        return Err(refused.into());
+    };
+    fields.retain(|_, field| !field.is_null());
+    // without the nulls, the error names a required field that was one.
+    let refused = match T::deserialize(&Value::Object(fields.clone())) {
+        Ok(arguments) => return Ok(arguments),
+        Err(error) => error,
+    };
+    let quoted: Vec<(String, Value)> = fields
+        .iter()
+        .filter_map(|(name, field)| {
+            let read = serde_json::from_str::<Value>(field.as_str()?).ok()?;
+            (!read.is_string() && !read.is_null()).then(|| (name.clone(), read))
+        })
+        .collect();
+    // all at once, then each alone: a path or a command can read as JSON too.
+    let alone = quoted.iter().map(std::slice::from_ref);
+    std::iter::once(&quoted[..])
+        .chain(alone)
+        .find_map(|readings| {
+            let mut fields = fields.clone();
+            fields.extend(readings.iter().cloned());
+            T::deserialize(&Value::Object(fields)).ok()
+        })
+        .ok_or_else(|| refused.into())
+}
+
 /// `path` joined to `directory`, with `.` dropped and `..` applied
 /// lexically where that names what the kernel would. After a link or a
 /// file, the kernel's `..` differs, so the rest is left for it to resolve.
@@ -899,6 +937,53 @@ pub fn resolve(directory: &Path, path: impl AsRef<Path>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_call_with_nulls_or_quoted_values_runs_as_meant() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let path = directory.path().join("10");
+        std::fs::write(&path, "a\nb\nc\n").unwrap();
+        for (arguments, text) in [
+            (
+                json!({"path":"10","start_line":null,"line_count":null,"format":null}),
+                "1: a\n2: b\n3: c\n",
+            ),
+            (
+                json!({"path":"./10","start_line":"2","line_count":"1"}),
+                "2: b\n",
+            ),
+            // its path reads as a number too.
+            (json!({"path":"10","start_line":"3"}), "3: c\n"),
+        ] {
+            let result = run(&tools, "read_file", arguments);
+            assert!(!result.failed, "{}", result.text);
+            assert!(result.text.starts_with(text), "{}", result.text);
+        }
+        let edits =
+            r#"[{"old_string":"a","new_string":"[1]"},{"old_string":"b","new_string":"2"}]"#;
+        let edited = run(&tools, "edit_file", json!({"path":"10","edits":edits}));
+        assert!(!edited.failed, "{}", edited.text);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1]\n2\nc\n");
+        // text stays text, and a mistake is still refused.
+        let content = r#"{"n":[1]}"#;
+        run(
+            &tools,
+            "write_file",
+            json!({"path":"new","content":content}),
+        );
+        let new = directory.path().join("new");
+        assert_eq!(std::fs::read_to_string(new).unwrap(), content);
+        for (arguments, reason) in [
+            (json!({"path":null}), "missing field `path`"),
+            (json!({"path":"10","limit":"1"}), "unknown field `limit`"),
+            (json!({"path":"10","start_line":"two"}), "expected u64"),
+        ] {
+            let result = run(&tools, "read_file", arguments);
+            assert!(result.failed);
+            assert!(result.text.contains(reason), "{}", result.text);
+        }
+    }
+
     use super::*;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1577,7 +1662,7 @@ mod tests {
     fn argument_errors_tell_the_model_what_to_fix() {
         fn error<T: DeserializeOwned>(arguments: &str) -> String {
             let value = serde_json::from_str(arguments).unwrap();
-            decode::<T>(&value).map_or_else(|error| error.0, |_| "decoded".into())
+            read_arguments::<T>(&value).map_or_else(|error| error.0, |_| "decoded".into())
         }
         for (message, names) in [
             (
@@ -1590,7 +1675,7 @@ mod tests {
                 "string",
             ),
             (
-                error::<files::ReadArgs>(r#"{"path":"a","start_line":"2"}"#),
+                error::<files::ReadArgs>(r#"{"path":"a","start_line":"two"}"#),
                 "u64",
             ),
         ] {

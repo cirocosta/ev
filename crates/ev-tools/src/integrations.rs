@@ -331,7 +331,7 @@ impl ToolExtension for ArtifactViewer {
         }
         Some(
             (|| -> Result<ToolResult> {
-                let args: ViewArtifact = crate::decode(&call.arguments)?;
+                let args: ViewArtifact = crate::read_arguments(&call.arguments)?;
                 let (data, source) = match (args.path, args.r#ref) {
                     (Some(path), None) => {
                         let (path, file) = self.contained(&path)?;
@@ -466,7 +466,7 @@ struct Select {
     tools: Option<Vec<String>>,
 }
 fn select_args(value: &Value) -> Result<Select> {
-    let args: Select = crate::decode(value).map_err(|error| ToolError(format!(
+    let args: Select = crate::read_arguments(value).map_err(|error| ToolError(format!(
         "{error}; no tools selected. Call mcp_select_tool with server and tool (a name) or tools (a list of names)"
     )))?;
     if !matches!((&args.tool, &args.tools), (Some(_), None) | (None, Some(_)))
@@ -517,7 +517,7 @@ impl ToolExtension for McpTools {
     }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
         if call.name == "mcp_search" {
-            return Some(crate::decode::<Search>(&call.arguments).map(|_| None));
+            return Some(crate::read_arguments::<Search>(&call.arguments).map(|_| None));
         }
         if call.name == "mcp_select_tool" {
             return Some(select_args(&call.arguments).map(|_| None));
@@ -560,7 +560,7 @@ impl ToolExtension for McpTools {
             (|| -> Result<ToolResult> {
                 match call.name.as_str() {
                     "mcp_search" => {
-                        let args: Search = crate::decode(&call.arguments)?;
+                        let args: Search = crate::read_arguments(&call.arguments)?;
                         let items = manager
                             .search_in(&args.query, args.server.as_deref(), cancelled)
                             .map_err(|e| ToolError(e.to_string()))?;
