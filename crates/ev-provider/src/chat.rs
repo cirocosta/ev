@@ -483,7 +483,7 @@ fn mark(message: &mut Value) {
 /// Few compatible endpoints send `OpenAI`'s code for it, so each phrase is
 /// one that some endpoint uses and that names the length of the input.
 fn refuses_length(message: &str) -> bool {
-    const PHRASES: [&str; 11] = [
+    const PHRASES: [&str; 10] = [
         "context length",               // vLLM, OpenRouter, Together, LM Studio, Mistral
         "exceeds the context window",   // OpenAI
         "context window exceeds limit", // MiniMax
@@ -491,16 +491,19 @@ fn refuses_length(message: &str) -> bool {
         "prompt is too long",           // Anthropic
         "exceed context limit",         // Anthropic, counting the output too
         "input is too long",            // Bedrock
-        "input token count",            // Gemini
         "maximum prompt length",        // xAI
         "maximum allowed input length", // Poolside
         "exceeded model token limit",   // Kimi
     ];
     let message = message.to_ascii_lowercase();
-    PHRASES.iter().any(|phrase| message.contains(phrase))
+    // a token count alone could describe a minimum, which a summary cannot fix.
+    let over_limit = message
+        .split_once("input token count")
+        .is_some_and(|(_, rest)| rest.contains("exceeds the maximum"));
+    over_limit || PHRASES.iter().any(|phrase| message.contains(phrase))
 }
 fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error {
-    let fault = crate::fault(status, value, retry_after);
+    let fault = crate::fault_with_context(status, value, retry_after, status == 400);
     match fault {
         Error::Provider {
             status,

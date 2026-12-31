@@ -1372,6 +1372,21 @@ fn prose_only_context_refusal_can_trigger_safe_compaction_before_output() {
 }
 
 #[test]
+fn a_temporary_failure_with_a_context_code_still_retries() {
+    for body in [
+        json!([{"error":{"code":"context_length_exceeded","message":"busy"}}]),
+        json!({"error":"busy","code":"context_length_exceeded"}),
+    ] {
+        let (address, handle, _) = server(vec![(503, body.to_string()), (200, finish())]);
+        let response = chat(address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        assert_eq!(response.message.text, "answer");
+        assert_eq!(handle.join().unwrap().len(), 2);
+    }
+}
+
+#[test]
 fn each_endpoint_s_words_for_a_long_conversation_can_trigger_compaction() {
     let refuse = |body: Value| {
         let (address, handle, _) = server(vec![(400, body.to_string())]);
@@ -1404,6 +1419,7 @@ fn each_endpoint_s_words_for_a_long_conversation_can_trigger_compaction() {
     for message in [
         "max_tokens: 300000 > 200000, which is the maximum allowed number of output tokens",
         "tools.0.function.name is too long",
+        "The input token count must be at least 1",
     ] {
         let error = refuse(json!({"error":{"code":400,"message":message}}));
         assert!(!matches!(error.cause(), Error::ContextLimit(_)), "{error}");
