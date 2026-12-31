@@ -28,6 +28,9 @@ private func workspaceKey(_ sample: SampleChapter) throws -> WorkspaceKey {
     let url = try #require(URL(string: "file:///Volumes/My%20Project+1/Sources/Cards.swift#L18-L20"))
     #expect(FileReference.link(url, root: project) == expected)
     #expect(FileReference.parse("file:21:3", root: project)?.location == "file:21")
+    for path in ["src/v2", "notes:today.md", "章#L2.md", "part#12"] {
+        #expect(FileReference.parse(path, root: project) == FileReference(path))
+    }
     for value in [
         "src/../note", ".GiT/config", project + "-other/a", "a\\b", "/x", "/Volumes/x",
         "a\nbad", "a//b", "a:0", "a:10-1", "dir/.git/HEAD", "", "https://example.org/page",
