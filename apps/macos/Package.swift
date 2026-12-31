@@ -9,7 +9,7 @@ let voice = Target.Dependency.product(name: "EvVoice", package: "EvKit")
 let package = Package(
     name: "EvAssistant",
     platforms: [.macOS(.v26)],
-    dependencies: [.package(path: "../ios/EvKit")],
+    dependencies: [.package(path: "../apple/EvKit")],
     targets: [
         .target(name: "LocalHTTP", linkerSettings: [.linkedLibrary("curl")]),
         .target(name: "AssistantKit", dependencies: ["EvKit", "LocalHTTP", voice]),

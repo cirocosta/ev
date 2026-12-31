@@ -1,13 +1,10 @@
 # lint what SwiftFormat does not format; rules that fight its output are off.
 included:
-  - EvKit/Sources
-  - EvKit/Tests
   - EvMobile
   - EvMobileTests
   - EvMobileUITests
 excluded:
   - build
-  - EvKit/.build
 disabled_rules:
   - trailing_comma # SwiftFormat adds trailing commas
   - opening_brace # SwiftFormat wraps multiline conditions

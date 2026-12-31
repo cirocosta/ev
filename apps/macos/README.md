@@ -229,8 +229,8 @@ composer and scroll back while the response is still arriving.
 | [EvAssistant](Sources/EvAssistant) | Window, sidebar, composer, task panel and sheets. |
 | [AssistantKit](Sources/AssistantKit) | Assistant selection, chapter history, command receipts and the outbox. |
 | [LocalHTTP](Sources/LocalHTTP) | HTTP over a Unix socket, streaming callbacks and cancellation. |
-| [EvKit](../ios/EvKit/Sources/EvKit) | Shared wire types, transcript and Markdown parsing. |
-| [EvVoice](../ios/EvKit/Sources/EvVoice) | Shared call lifecycle, caption updates, mute and interruption. |
+| [EvKit](../apple/EvKit/Sources/EvKit) | Shared wire types, transcript and Markdown parsing. |
+| [EvVoice](../apple/EvKit/Sources/EvVoice) | Shared call lifecycle, caption updates, mute and interruption. |
 | [Tests](Tests/AssistantKitTests) | Scripted transport, replay, identity checks, write recovery and daemon tests. |
 
 [Catalog](Sources/AssistantKit/Catalog.swift) combines the assistant

@@ -5,15 +5,17 @@ DESTINATION = platform=iOS Simulator,name=$(SIMULATOR)
 .PHONY: hang-report mac fmt lint check test test-app project build
 
 fmt:
+	$(MAKE) -C ../apple fmt
 	swiftformat . --cache ignore
 	swiftlint lint --fix --quiet
 
 lint:
+	$(MAKE) -C ../apple lint
 	swiftformat . --cache ignore --lint
 	swiftlint lint --strict --quiet
 
 test:
-	cd EvKit && swift test
+	$(MAKE) -C ../apple test
 
 # model tests in the app, without a server; the ui tests need one.
 test-app: project
