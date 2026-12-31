@@ -146,7 +146,10 @@ document in TextEdit. The text edits are real.
 2. Repeat and release Space. Only the final sentence should replace
    the selection. Try releasing Option first, then dictating at the
    end of the document. Check that neither key inserts an extra space.
-3. Move the cursor during a hold. Then switch apps during another hold.
+3. In ev Assistant, type a short draft and select one word. Hold left
+   Option-Space and release it. Check that only the selected word changes.
+   Press Cmd-Z once. The draft should match the original. Leave it unsent.
+4. Move the cursor during a hold. Then switch apps during another hold.
    Neither should insert text. Disable the switch and check that
    Option-Space reaches the editor.
 
@@ -233,23 +236,35 @@ composer and scroll back while the response is still arriving.
 | [EvVoice](../apple/EvKit/Sources/EvVoice) | Shared call lifecycle, caption updates, mute and interruption. |
 | [Tests](Tests/AssistantKitTests) | Scripted transport, replay, identity checks, write recovery and daemon tests. |
 
-[Catalog](Sources/AssistantKit/Catalog.swift) combines the assistant
-profiles and the session list. The [sidebar](Sources/EvAssistant/ConversationList.swift)
-groups both by label. [Label edits](Sources/AssistantKit/ConversationWrites.swift)
+[Catalog](Sources/AssistantKit/Catalog.swift) combines assistant profiles
+and sessions. It orders active and archived sessions once for both the
+[sidebar](Sources/EvAssistant/ConversationList.swift) and
+[Quick Switch](Sources/EvAssistant/QuickSwitch.swift). The sidebar
+groups assistants and sessions by label.
+[Label edits](Sources/AssistantKit/ConversationWrites.swift)
 check the revision that the user saw, including on Undo.
 
 [Notebook](Sources/AssistantKit/Notebook.swift) owns the selection and
-drafts. A [follower](Sources/AssistantKit/Follow.swift) reads one session
-or assistant chapter. Its [journal](Sources/AssistantKit/Conversation.swift) applies
-complete events in order before publishing a view. The UI can skip a
-redraw without losing a record.
+drafts. [Page](Sources/AssistantKit/Page.swift) tracks the connection
+and model receipts for one chapter. During a reconnect it can show the
+last live view. Writes wait for the next live frame to confirm control.
+
+The [follower](Sources/AssistantKit/Follow.swift) reads one session or
+assistant chapter. Its [journal](Sources/AssistantKit/Conversation.swift)
+applies every event in order, even if the UI skips a redraw. The thread
+observes the full snapshot. Bind window controls to the individual page
+properties they need to avoid redrawing them on every text delta.
+[ActivityOutline](Sources/EvAssistant/ActivityOutline.swift)
+indexes only expanded groups to map messages to table rows.
 
 [Workspace](Sources/EvAssistant/WorkspaceWindow.swift) binds both
 windows to the current chapter. [WorkspaceFiles](Sources/AssistantKit/WorkspaceFiles.swift)
 checks the server and sends the expected root and incarnation on each
 request. [SourceLines](Sources/AssistantKit/SourceLines.swift) indexes
 text and diff hunks off the main actor. The [reader](Sources/EvAssistant/SourceReader.swift)
-draws visible rows and restores the top line separately for each view.
+draws visible rows and restores the top line separately for source and diff.
+[Reading history](Sources/EvAssistant/ReadingPositions.swift) keeps up to
+20 conversation positions and 40 document positions per window.
 
 The [model picker](Sources/EvAssistant/ModelPicker.swift) reads the
 available models from `/v1/models`. The chapter journal supplies the
@@ -264,7 +279,9 @@ Only the confirmed text can edit the draft.
 [DictateAnywhere](Sources/EvAssistant/DictateAnywhere.swift) owns the
 optional global shortcut. Each [hold](Sources/EvAssistant/DictationHold.swift)
 uses the same recognizer and checks the [focused field](Sources/EvAssistant/FocusedText.swift)
-again before inserting text.
+again before inserting text. Accessibility can call our editor
+synchronously, so local fields use the main actor. A separate serial
+queue handles calls to other apps.
 [LocalRoom](Sources/AssistantKit/LocalRoom.swift)
 binds admission, control and release to one chapter. [RoomMedia](Sources/AssistantKit/RoomMedia.swift)
 uses a WebSocket on the local Unix socket for audio. The server

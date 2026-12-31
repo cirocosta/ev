@@ -124,6 +124,7 @@ resumes preparation. Most other sessions load on demand.
 | Diagram parsing and validation | [ev-mermaid](../crates/ev-mermaid/src), [ev-visuals](../crates/ev-visuals/src), [ev-validate](../crates/ev-validate/src) |
 | Audio capture and transcription | [ev-voice](../crates/ev-voice/src) |
 | Shared Apple Swift library and iPhone app | [EvKit](../apps/apple/EvKit), [EvMobile](../apps/ios/EvMobile) |
+| Mac conversation, workspace and dictation | [ev Assistant source map](../apps/macos/README.md#source-map) |
 
 ## Test the boundary
 
