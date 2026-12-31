@@ -538,6 +538,7 @@ impl Manager {
     /// running ends as interrupted: until then the session is listed as
     /// running and holds back a server upgrade.
     pub(crate) fn recover_unfinished(&self) -> Result<()> {
+        let mut retry = None;
         for info in &*self.list_shared()? {
             let id = text(info, "id");
             let preparing = text(info, "status") == "provisioning"
@@ -552,9 +553,14 @@ impl Manager {
             };
             if let Err(error) = recovered {
                 eprintln!("ev: session {id}: {error}");
+                // Finish the pass, but retry transient storage errors on
+                // the next tick. A live writer reports a conflict.
+                if !preparing && error.code == ErrorCode::Unavailable {
+                    retry = Some(error);
+                }
             }
         }
-        Ok(())
+        retry.map_or(Ok(()), Err)
     }
 
     /// Try a failed preparation again. Returns once the attempt is recorded;
