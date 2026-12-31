@@ -57,17 +57,59 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     }
     tool.parameters = Value::Object(root);
     if !rule.is_empty() {
-        let rule = Value::Object(rule).to_string();
-        if rule.len() <= MAX_RULE {
+        let mut rule = Value::Object(rule);
+        let description = rule.to_string();
+        if description.len() <= MAX_RULE {
             tool.description
                 .push_str("\n\nThe arguments must also match this JSON schema: ");
-            tool.description.push_str(&rule);
+            tool.description.push_str(&description);
+        }
+        // keep a removed branch reachable only if an offered schema refers
+        // to it. moving the rule once also works for recursive definitions.
+        let mut name = String::from("evRule");
+        while tool.parameters["$defs"].get(&name).is_some() {
+            name.push('_');
+        }
+        if redirect(&mut tool.parameters, &name) {
+            redirect(&mut rule, &name);
+            if !tool.parameters["$defs"].is_object() {
+                tool.parameters["$defs"] = json!({});
+            }
+            tool.parameters["$defs"][&name] = rule;
         }
     }
     tool
 }
+/// Redirects local references into the removed top-level keywords.
+fn redirect(value: &mut Value, name: &str) -> bool {
+    let mut changed = false;
+    match value {
+        Value::Object(fields) => {
+            if let Some(Value::String(reference)) = fields.get_mut("$ref")
+                && let Some(path) = reference.strip_prefix("#/")
+                && REFUSED.contains(&path.split('/').next().unwrap_or_default())
+            {
+                *reference = format!("#/$defs/{name}/{path}");
+                changed = true;
+            }
+            for child in fields.values_mut() {
+                changed |= redirect(child, name);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                changed |= redirect(child, name);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
 /// The fields of a schema, with those of the definition it refers to.
 fn follow(schema: &Value, document: &Value) -> Option<Map<String, Value>> {
+    if schema == true {
+        return Some(Map::new());
+    }
     let mut fields = schema.as_object()?.clone();
     for _ in 0..8 {
         let Some(Value::String(reference)) = fields.remove("$ref") else {
@@ -199,6 +241,45 @@ mod tests {
                 )
             );
         }
+    }
+    #[test]
+    fn a_property_can_refer_to_a_removed_branch() {
+        let offer = offer_of(json!({
+            "type":"object", "$defs":{"evRule":{"type":"number"}},
+            "allOf":[{"properties":{
+                "a":{"type":"string"},
+                "b":{"$ref":"#/allOf/0/properties/a"},
+                "c":{"$ref":"#/$defs/evRule"}
+            }}]
+        }));
+        let schema = offer.parameters;
+        assert!(schema.get("allOf").is_none());
+        for (name, kind) in [("b", "string"), ("c", "number")] {
+            let reference = schema["properties"][name]["$ref"].as_str().unwrap();
+            let target = schema.pointer(reference.strip_prefix('#').unwrap());
+            assert_eq!(target, Some(&json!({"type":kind})), "{schema}");
+        }
+    }
+    #[test]
+    fn a_recursive_branch_remains_reachable_with_no_definitions_map() {
+        for defs in [json!(null), json!([])] {
+            let schema = offer_of(json!({
+                "type":"object","$defs":defs,
+                "oneOf":[{"properties":{"next":{"$ref":"#/oneOf/0"}}}]
+            }))
+            .parameters;
+            let path = schema["properties"]["next"]["$ref"].as_str().unwrap();
+            let target = schema.pointer(path.strip_prefix('#').unwrap()).unwrap();
+            assert_eq!(target["properties"]["next"]["$ref"], path);
+        }
+    }
+    #[test]
+    fn an_unconstrained_alternative_requires_nothing() {
+        let offer = offer_of(json!({"type":"object","anyOf":[
+            true, {"properties":{"a":{"type":"string"}}, "required":["a"]}
+        ]}));
+        assert!(offer.parameters.get("required").is_none());
+        assert_eq!(offer.parameters["properties"]["a"]["type"], "string");
     }
     #[test]
     fn every_part_of_all_of_is_required() {
