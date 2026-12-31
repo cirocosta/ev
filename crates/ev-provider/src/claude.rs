@@ -231,6 +231,7 @@ impl Claude {
                     approved: HashMap::new(),
                     proposed: HashMap::new(),
                     denied: HashMap::new(),
+                    saw_thinking: false,
                     streamed: HashMap::new(),
                     message_id: "".into(),
                     blocks: HashMap::new(),
@@ -269,6 +270,7 @@ impl Claude {
                                 // one Claude process can make several calls. replaying
                                 // a later refusal could repeat a tool's effects.
                                 if !protocol.blocks.is_empty()
+                                    || protocol.saw_thinking
                                     || !protocol.streamed.is_empty()
                                     || !protocol.proposed.is_empty()
                                     || !protocol.approved.is_empty()

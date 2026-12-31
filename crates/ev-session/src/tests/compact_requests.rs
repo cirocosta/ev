@@ -1347,6 +1347,8 @@ fn a_claude_session_compacts_on_request() {
 fn a_claude_refusal_after_output_does_not_repeat_the_turn() {
     for frame in [
         json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"partial"}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}),
         json!({"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","id":"call","name":"Read","input":{}}]}}),
     ] {
         let (root, manager, session, log) = claude_fixture(None);

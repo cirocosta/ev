@@ -21,6 +21,7 @@ pub(super) struct Protocol<'a> {
     pub approved: HashMap<String, ToolCall>,
     pub proposed: HashMap<String, ToolCall>,
     pub denied: HashMap<String, ToolCall>,
+    pub saw_thinking: bool,
     pub streamed: HashMap<(Arc<str>, u64), String>,
     pub message_id: Arc<str>,
     pub blocks: HashMap<String, u64>,
@@ -217,6 +218,7 @@ impl Protocol<'_> {
             self.message_id = event["message"]["id"].as_str().unwrap_or_default().into();
         }
         if event["content_block"]["type"] == "thinking" {
+            self.saw_thinking = true;
             self.host.progress(Progress::Thinking);
         }
         if event["type"] != "content_block_delta" {
@@ -239,6 +241,7 @@ impl Protocol<'_> {
             && let Some(thinking) = delta["thinking"].as_str()
             && !thinking.is_empty()
         {
+            self.saw_thinking = true;
             self.host.progress(Progress::Reasoning(thinking.into()));
         }
     }
@@ -529,6 +532,7 @@ mod tests {
             approved: HashMap::new(),
             proposed: HashMap::new(),
             denied: HashMap::new(),
+            saw_thinking: false,
             streamed: HashMap::new(),
             message_id: "".into(),
             blocks: HashMap::new(),
