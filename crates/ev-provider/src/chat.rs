@@ -172,7 +172,8 @@ impl Chat {
         json: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let messages: Vec<_> = images::messages(request).collect();
-        let mut images = Budget::new(request);
+        // the connection marks breakpoints for Anthropic's models alone.
+        let mut images = Budget::new(request).for_anthropic(self.config.cache_control);
         let left_out: Vec<_> = messages.iter().map(|m| images.left_out(m)).collect();
         // only an image-only message needs a read to select breakpoints.
         // a missing image becomes text. validate other images when writing
