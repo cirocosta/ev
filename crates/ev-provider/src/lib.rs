@@ -972,6 +972,8 @@ mod retry_tests {
         let limited =
             serde_json::json!({"error":{"type":"rate_limit_error","message":"slow down"}});
         assert!(retry_delay(1, &fault(429, &limited, None)).is_some());
+        let batch = serde_json::json!([limited, capped]);
+        assert_eq!(retry_delay(1, &fault(429, &batch, None)), None);
     }
 
     #[test]
@@ -1057,12 +1059,12 @@ pub(crate) fn fault(
 
 pub(crate) fn fault_with_context(
     status: u16,
-    value: &serde_json::Value,
+    body: &serde_json::Value,
     retry_after: Option<Duration>,
     recognize_context: bool,
 ) -> Error {
     // Gemini's compatible endpoint wraps the refusal in an array.
-    let value = value.get(0).unwrap_or(value);
+    let value = body.get(0).unwrap_or(body);
     // the words may be `error` itself, with the code beside them.
     let e = value.get("error").filter(|e| e.is_object());
     let prose = value.get("error").and_then(serde_json::Value::as_str);
@@ -1075,7 +1077,7 @@ pub(crate) fn fault_with_context(
             v.as_str().map_or_else(|| v.to_string(), str::to_owned)
         });
     // the code may be its own field or inside a relayed JSON string.
-    if value.to_string().contains(SPEND_CAP) {
+    if body.to_string().contains(SPEND_CAP) {
         code = SPEND_CAP.into();
     }
     let mut message = e
