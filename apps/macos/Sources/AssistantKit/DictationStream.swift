@@ -37,8 +37,9 @@ package final class DictationStream: Sendable {
         }
     }
 
+    /// Deliver previews in order. The consumer chooses where to display them.
     package func transcribe(
-        _ audio: Audio, preview: @escaping @MainActor @Sendable (String) -> Void,
+        _ audio: Audio, preview: @escaping @Sendable (String) async -> Void,
     ) async throws -> String {
         defer { close() }
         return try await withThrowingTaskGroup(of: String?.self) { group in

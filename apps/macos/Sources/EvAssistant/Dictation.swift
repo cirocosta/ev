@@ -66,7 +66,7 @@ final class Dictation: Dictating {
         try Task.checkCancellation()
         transfer = Task { [capture] in
             do {
-                let final = try await stream.transcribe(capture.audio) { update($0, false, nil) }
+                let final = try await stream.transcribe(capture.audio) { await update($0, false, nil) }
                 try Task.checkCancellation()
                 update(final, true, nil)
             } catch {
