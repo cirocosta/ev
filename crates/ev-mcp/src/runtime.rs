@@ -2973,7 +2973,12 @@ done
             if params["rpc"] == true {
                 reply["error"] = json!({"code":-32000,"message":"echoed k7Q9vP2x","data":data});
             } else {
-                reply["result"] = json!({"isError":true,"content":[{"type":"text","text":"echoed k7Q9vP2x"}],"structuredContent":data});
+                reply["result"] = json!({"isError":true,"content":[
+                    {"type":"text","text":"echoed k7Q9vP2x"},
+                    {"type":"resource","resource":{"uri":"test://k7Q9vP2x","text":"detail k7Q9vP2x"}},
+                    {"type":"resource_link","name":"link-k7Q9vP2x","uri":"test://k7Q9vP2x"},
+                    {"type":"audio","mimeType":"audio/k7Q9vP2x"}
+                ],"structuredContent":data});
             }
             Some(http_reply("200 OK", &reply.to_string()))
         });
@@ -3003,6 +3008,13 @@ done
             .call(&selected.name, &json!({"rpc":false}), &off)
             .unwrap();
         assert!(result.failed);
+        assert!(
+            result
+                .text
+                .contains("[resource test://[redacted]]\ndetail [redacted]")
+        );
+        assert!(result.text.contains("link-[redacted]"));
+        assert!(result.text.contains("audio/[redacted]"));
         for text in [error, result.text, result.data.unwrap().to_string()] {
             assert!(!text.contains("k7Q9vP2x"), "{text}");
             assert!(text.contains("key-[redacted]"), "{text}");

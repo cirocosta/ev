@@ -337,8 +337,9 @@ impl Connection {
         if result["isError"] == true {
             if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
                 for item in content {
-                    if let Some(text) = item.get_mut("text") {
-                        redact(text, &secrets);
+                    redact_content(item, &secrets);
+                    if let Some(resource) = item.get_mut("resource") {
+                        redact_content(resource, &secrets);
                     }
                 }
             }
@@ -575,6 +576,15 @@ fn timed_out(timeout: Duration) -> Error {
         "MCP operation timed out after {} ms",
         timeout.as_millis()
     ))
+}
+// keep the content type and encoded data intact while filtering the
+// fields displayed in error messages, including embedded resources.
+fn redact_content(item: &mut Value, secrets: &[&str]) {
+    for key in ["text", "uri", "name", "mimeType"] {
+        if let Some(value) = item.get_mut(key) {
+            redact(value, secrets);
+        }
+    }
 }
 fn redact(value: &mut Value, secrets: &[&str]) {
     if secrets.is_empty() {
