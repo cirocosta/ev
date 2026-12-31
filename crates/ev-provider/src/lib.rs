@@ -1118,12 +1118,7 @@ pub(crate) fn fault_with_context(
             }
         }
     }
-    // ChatGPT's Codex endpoint and FastAPI servers give the reason as `detail`,
-    // words or an object, with no `error`.
-    if let Some(detail) = value.get("detail").filter(|detail| !detail.is_null()) {
-        let detail = detail
-            .as_str()
-            .map_or_else(|| detail.to_string(), str::to_owned);
+    if let Some(detail) = value.get("detail").and_then(refusal_detail) {
         message.push_str(": ");
         // as above, omit rather than truncate.
         message.push_str(if detail.len() > 2048 {
@@ -1156,6 +1151,31 @@ pub(crate) fn fault_with_context(
         code,
         message,
         retry_after,
+    }
+}
+
+/// Codex gives a reason in words. `FastAPI` can also echo the request in
+/// validation errors. Keep only the diagnostic fields because chat reads
+/// these words when deciding whether to shorten or retry a request.
+fn refusal_detail(detail: &serde_json::Value) -> Option<String> {
+    use serde_json::{Map, Value};
+    let reason = |item: &Value| {
+        let fields: Map<_, _> = ["code", "type", "msg", "message", "reason"]
+            .into_iter()
+            .filter_map(|key| {
+                let value = item.get(key)?;
+                (value.is_string() || value.is_number()).then(|| (key.to_owned(), value.clone()))
+            })
+            .collect();
+        (!fields.is_empty()).then_some(Value::Object(fields))
+    };
+    match detail {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let reasons: Vec<_> = items.iter().filter_map(reason).collect();
+            (!reasons.is_empty()).then(|| Value::Array(reasons).to_string())
+        }
+        _ => reason(detail).map(|value| value.to_string()),
     }
 }
 
