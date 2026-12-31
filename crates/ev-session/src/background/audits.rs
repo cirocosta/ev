@@ -31,7 +31,11 @@ impl Background {
             if !listed_marker.is_empty() && !self.due(listed_marker, previous.as_ref()) {
                 continue;
             }
-            let session = self.manager.get(id)?;
+            let Some(session) =
+                self.open_target("jev", id, listed_marker, previous.as_ref(), cancel)?
+            else {
+                continue;
+            };
             let Some(AuditTarget {
                 marker,
                 events,

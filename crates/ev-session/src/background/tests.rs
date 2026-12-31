@@ -231,6 +231,69 @@ fn tick_labels_general_roots_but_skips_children() {
     assert!(lock(&child.inner).state.view.label.is_none());
     cleanup(root, manager, background);
 }
+/// Two finished sessions the manager cannot open, as another process writes
+/// their journals, and a healthy one listed between them.
+fn unopenable_around_a_healthy_one(manager: &Manager, root: &Path) -> (Vec<fs::File>, [String; 3]) {
+    let mut ids = std::array::from_fn(|_| {
+        let session = source_session(manager, root);
+        record_turn(&session, "turn", "build a thing");
+        session.shutdown().unwrap();
+        let id = session.id();
+        lock(&manager.sessions).remove(&id);
+        id
+    });
+    let at = |id: &String| {
+        let listed = manager.list_shared().unwrap();
+        listed.iter().position(|info| text(info, "id") == id)
+    };
+    ids.sort_by_key(at);
+    let held = [&ids[0], &ids[2]].map(|id| {
+        let journal = fs::File::open(manager.path(id)).unwrap();
+        journal.try_lock().unwrap();
+        journal
+    });
+    (held.into(), ids)
+}
+#[test]
+fn a_session_that_cannot_be_opened_holds_no_other_label_back() {
+    let script = Script::default();
+    script.reply(said(&label_reply()));
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let (held, [first, healthy, last]) = unopenable_around_a_healthy_one(&manager, &root);
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert!(manager.describe(&healthy).unwrap()["label"].is_object());
+    let kept = |id: &str| background.results.get("label", id).unwrap().unwrap();
+    for id in [&first, &last] {
+        assert_eq!(kept(id).error, "session journal already has a writer");
+    }
+    // each waits out the retry delay, and is labelled once it opens again.
+    drop(held);
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert_eq!(lock(&script.requests).len(), 1);
+    for id in [&first, &last] {
+        let mut failed = kept(id);
+        failed.time = Time::from(Utc::now() - ChronoDuration::days(1));
+        background.results.put(failed).unwrap();
+        script.reply(said(&label_reply()));
+    }
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert_eq!(lock(&script.requests).len(), 3);
+    assert!(manager.describe(&last).unwrap()["label"].is_object());
+    assert_eq!(kept(&last).error, "");
+    cleanup(root, manager, background);
+}
+#[test]
+fn a_session_that_cannot_be_opened_holds_no_other_audit_back() {
+    let (root, manager, background, auditor) = audit_fixture(false);
+    let (_held, [first, _, last]) = unopenable_around_a_healthy_one(&manager, &root);
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert_eq!(lock(&auditor.requests).len(), 1);
+    for id in [&first, &last] {
+        let result = background.results.get("jev", id).unwrap().unwrap();
+        assert_eq!(result.error, "session journal already has a writer");
+    }
+    cleanup(root, manager, background);
+}
 #[test]
 fn refresh_rejects_closed_or_broken_sessions_without_calling_a_provider() {
     let script = Script::default();
