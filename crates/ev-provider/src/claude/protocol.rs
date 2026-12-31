@@ -23,6 +23,8 @@ pub(super) struct Protocol<'a> {
     pub streamed: HashMap<(Arc<str>, u64), String>,
     pub message_id: Arc<str>,
     pub blocks: HashMap<String, u64>,
+    /// What Claude Code said in the model's place when a call failed.
+    pub failure: String,
 }
 impl Protocol<'_> {
     pub fn consume(&mut self, frame: &Value) -> Result<Option<Usage>, Error> {
@@ -67,8 +69,17 @@ impl Protocol<'_> {
             }
             "control_request" => self.control(frame)?,
             "stream_event" => self.stream(&frame["event"]),
+            // not the model's words, so not an answer to record or to repeat
+            // to it in the next turn.
+            "assistant" if frame["error"].is_string() => {
+                self.failure = block_text(&frame["message"]["content"]);
+                if frame["error"] == "authentication_failed" {
+                    // its own advice, /login, is for its terminal.
+                    self.failure.push_str("; run claude auth login");
+                }
+            }
             "assistant" | "user" => self.message(kind, &frame["message"])?,
-            "result" => return result(frame).map(Some),
+            "result" => return result(frame, &self.failure).map(Some),
             _ => {}
         }
         Ok(None)
@@ -314,15 +325,7 @@ impl Protocol<'_> {
                         "Claude returned an unapproved tool result".into(),
                     ));
                 }
-                let mut text = block["content"].as_str().map_or_else(
-                    || {
-                        block["content"]
-                            .as_array()
-                            .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
-                            .unwrap_or_default()
-                    },
-                    str::to_owned,
-                );
+                let mut text = block_text(&block["content"]);
                 if rejected {
                     // a late hook for this call is denied without asking the host.
                     self.denied
@@ -346,7 +349,32 @@ impl Protocol<'_> {
         Ok(())
     }
 }
-fn result(frame: &Value) -> Result<Usage, Error> {
+/// The text of a message's or a tool result's content.
+fn block_text(content: &Value) -> String {
+    content.as_str().map_or_else(
+        || {
+            content
+                .as_array()
+                .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
+                .unwrap_or_default()
+        },
+        str::to_owned,
+    )
+}
+/// Why a turn failed: what Claude Code `said` of a failed call, or its result.
+fn failure(frame: &Value, said: &str) -> String {
+    if frame["terminal_reason"] == "prompt_too_long" {
+        // ev sends the history as one message, which Claude Code can't compact.
+        return "the conversation no longer fits this model; start a new session or fork from an earlier message".into();
+    }
+    [said, frame["result"].as_str().unwrap_or_default()]
+        .into_iter()
+        .map(|reason| reason[..reason.floor_char_boundary(2048)].trim())
+        .find(|reason| !reason.is_empty())
+        .unwrap_or("inspect the recorded transcript and check claude auth status")
+        .into()
+}
+fn result(frame: &Value, said: &str) -> Result<Usage, Error> {
     let usage = &frame["usage"];
     let counts = [
         "input_tokens",
@@ -377,11 +405,10 @@ fn result(frame: &Value) -> Result<Usage, Error> {
         cost_usd: cost,
     };
     if frame["is_error"].as_bool() == Some(true) || frame["subtype"].as_str() != Some("success") {
-        return Err(Error::Protocol(
-            "Claude turn failed; inspect the recorded transcript and check claude auth status"
-                .into(),
-        )
-        .with_usage(usage));
+        return Err(
+            Error::Protocol(format!("Claude turn failed: {}", failure(frame, said)))
+                .with_usage(usage),
+        );
     }
     Ok(usage)
 }
@@ -465,6 +492,7 @@ mod tests {
             streamed: HashMap::new(),
             message_id: "".into(),
             blocks: HashMap::new(),
+            failure: String::new(),
         };
         frames
             .into_iter()
@@ -664,11 +692,52 @@ mod tests {
         assert_eq!(last["response"]["response"]["behavior"], "deny");
     }
     #[test]
+    fn a_failed_call_gives_the_turn_its_reason_and_no_answer() {
+        let failed = |said: &str, error: Value, result: Value| {
+            let (host, _, outcome) = try_run(
+                vec![
+                    json!({"type":"assistant","error":error,"message":{"id":"m","model":"<synthetic>","content":[{"type":"text","text":said}]}}),
+                    result,
+                ],
+                false,
+            );
+            assert_eq!(host.messages, [] as [Message; 0]);
+            assert_eq!(host.text, "");
+            outcome.unwrap_err().to_string()
+        };
+        let low = "Credit balance is too low";
+        let result = json!({"type":"result","subtype":"success","is_error":true,"result":low});
+        assert_eq!(
+            failed(low, json!("billing_error"), result.clone()),
+            "Claude turn failed: Credit balance is too low"
+        );
+        assert_eq!(
+            failed("Not logged in", json!("authentication_failed"), result),
+            "Claude turn failed: Not logged in; run claude auth login"
+        );
+        assert_eq!(
+            failed(
+                "Prompt is too long",
+                json!("invalid_request"),
+                json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"prompt_too_long"})
+            ),
+            "Claude turn failed: the conversation no longer fits this model; start a new session or fork from an earlier message"
+        );
+        let (_, _, unexplained) = try_run(
+            vec![json!({"type":"result","subtype":"error_during_execution","is_error":true})],
+            false,
+        );
+        assert_eq!(
+            unexplained.unwrap_err().to_string(),
+            "Claude turn failed: inspect the recorded transcript and check claude auth status"
+        );
+    }
+    #[test]
     fn failed_results_retain_usage_and_missing_success_marker_fails() {
-        let failed=result(&json!({"type":"result","subtype":"error_max_turns","is_error":true,"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":3},"total_cost_usd":0.5})).unwrap_err();
+        let failed=result(&json!({"type":"result","subtype":"error_max_turns","is_error":true,"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":3},"total_cost_usd":0.5}), "").unwrap_err();
         assert_eq!(failed.usage().input_tokens, 8);
         assert_eq!(failed.usage().cost_usd, 0.5);
-        let usage = result(&json!({"subtype":"success","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":30,"cache_creation_input_tokens":40}})).unwrap();
+        let usage = result(&json!({"subtype":"success","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":30,"cache_creation_input_tokens":40}}), "").unwrap();
         assert_eq!(
             (
                 usage.input_tokens,
@@ -677,8 +746,14 @@ mod tests {
             ),
             (75, 30, 40)
         );
-        assert!(result(&json!({"type":"result"})).is_err());
-        assert!(result(&json!({"subtype":"success","usage":{"input_tokens":-1}})).is_err());
+        assert!(result(&json!({"type":"result"}), "").is_err());
+        assert!(
+            result(
+                &json!({"subtype":"success","usage":{"input_tokens":-1}}),
+                ""
+            )
+            .is_err()
+        );
     }
     #[test]
     fn tool_result_cap_preserves_utf8_head_and_tail() {
