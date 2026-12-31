@@ -252,7 +252,7 @@ func `dictation explains an old daemon, a busy microphone and shutdown`(status: 
     _ = try await reply
 }
 
-@Test @MainActor func `dictation streams whole samples and keeps the final separate from the preview`() async throws {
+@Test func `dictation streams whole samples and keeps the final separate from the preview`() async throws {
     let peer = try Peer()
     let stream = try DictationStream(daemon: Daemon(socket: peer.path))
     defer { stream.close() }
@@ -277,11 +277,15 @@ func `dictation explains an old daemon, a busy microphone and shutdown`(status: 
     let input = DictationStream.Audio.makeStream()
     input.continuation.yield(samples)
     input.continuation.finish()
-    var preview = ""
-    let final = try await stream.transcribe(input.stream) { preview = $0 }
+    let final = try await confirmation("one preview") { preview in
+        try await stream.transcribe(input.stream) { text in
+            #expect(text == words)
+            preview()
+        }
+    }
     let received = try await reply
     #expect(received == samples)
-    #expect(preview == words && final == "confirmed")
+    #expect(final == "confirmed")
 }
 
 /// Exercise the actual Network.framework protocol stack. A plain Unix
@@ -333,8 +337,7 @@ private final class Peer: Sendable {
         let fd = accept(listener, nil, nil)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { Darwin.close(fd) }
-        // Some clients wait for the main actor, shared with AppKit
-        // layout tests. Keep a watchdog without timing that work.
+        // Bound a stalled protocol exchange independently of AppKit layout.
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -381,7 +384,7 @@ private final class Peer: Sendable {
 }
 
 @Test(arguments: ["early", "malformed", "conflicting", "oversized", "disconnect", "cancel"])
-@MainActor func `dictation refuses unconfirmed text over the socket`(failure: String) async throws {
+func `dictation refuses unconfirmed text over the socket`(failure: String) async throws {
     let peer = try Peer()
     let stream = try DictationStream(daemon: Daemon(socket: peer.path))
     defer { stream.close() }
@@ -414,19 +417,18 @@ private final class Peer: Sendable {
     try await stream.ready()
     let input = DictationStream.Audio.makeStream()
     input.continuation.yield(Data([0, 0]))
-    var observed = ""
-    do {
-        _ = try await stream.transcribe(input.stream) { text in
-            observed = text
-            if failure == "cancel" {
-                stream.close()
-            } else if failure != "early" {
-                input.continuation.finish()
+    await #expect(throws: (any Error).self) {
+        try await confirmation("temporary text before refusal") { preview in
+            _ = try await stream.transcribe(input.stream) { text in
+                #expect(text == "temporary")
+                preview()
+                if failure == "cancel" {
+                    stream.close()
+                } else if failure != "early" {
+                    input.continuation.finish()
+                }
             }
         }
-        Issue.record("Accepted a final for \(failure)")
-    } catch {
-        #expect(observed == "temporary")
     }
     _ = try await reply
 }
