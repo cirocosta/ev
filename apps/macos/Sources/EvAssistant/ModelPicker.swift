@@ -12,22 +12,21 @@ struct ModelPicker: View {
     @State private var custom: ModelProvider?
 
     private var canEdit: Bool {
-        let controller = page.view?.controller ?? ""
-        return book.writable && book.page === page &&
-            (controller.isEmpty || controller == book.daemon.client)
+        book.writable && book.page === page &&
+            (page.controller.isEmpty || page.controller == book.daemon.client)
     }
 
     private var hint: String? {
         if book.newer != nil {
             return "Show the latest chapter to change settings."
         }
-        if page.view?.closed == true {
+        if page.closed {
             return "Continue in a new chapter to change settings."
         }
         if !book.writable {
             return "Waiting for the assistant to reconnect."
         }
-        if page.view?.turn != nil, canEdit {
+        if page.turn != nil, canEdit {
             return "Changes apply to the next turn."
         }
         return nil

@@ -355,7 +355,7 @@ struct Home: View {
                     TaskPanel(book: book, presented: $tasks).frame(width: 320, height: 390)
                 }
                 .overlay(alignment: .topTrailing) {
-                    if book.page?.view?.hasUnfinishedChildren == true {
+                    if book.page?.hasUnfinishedChildren == true {
                         Circle().fill(.blue).frame(width: 7, height: 7)
                     }
                 }
@@ -392,7 +392,7 @@ struct Home: View {
             .task(id: requested?.id) {
                 guard let requested, !Task.isCancelled else { return }
                 await requested.read(from: book.daemon) { book.present(requested) }
-                if requested === book.page, requested.view?.closed == true, !Task.isCancelled {
+                if requested === book.page, requested.closed, !Task.isCancelled {
                     await book.refresh(afterWrite: true)
                 }
             }
@@ -449,13 +449,13 @@ struct Home: View {
                     voice.leave()
                 }
             }
-            .onChange(of: book.writable && book.page?.view?.closed == false) { _, ready in
+            .onChange(of: book.writable) { _, ready in
                 if !ready, voice.dictating || voice.live {
                     voice.stop()
                     voice.notice = "Voice stopped. The chapter is no longer connected."
                 }
             }
-            .onChange(of: book.page?.view?.lineage) { old, new in
+            .onChange(of: book.page?.workspaceKey?.lineage) { old, new in
                 if old != nil, old != new {
                     voice.leave()
                 }

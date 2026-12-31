@@ -40,13 +40,12 @@ final class WorkspaceBrowser {
     }
 
     var current: Bool {
-        book.page === page && !book.suspended && book.item?.archived == false &&
-            book.catalog?.host.owner == files.key.target.domain &&
-            page.view.map(WorkspaceKey.init) == files.key
+        guard let scope = Workspace.Scope(book) else { return false }
+        return scope.id == page.id && scope.key == files.key
     }
 
     var canAsk: Bool {
-        current && book.writable && page.view?.closed == false && !page.draft.busy && page.draft.pending == nil
+        current && book.writable && !page.draft.busy && page.draft.pending == nil
     }
 
     func ask() {

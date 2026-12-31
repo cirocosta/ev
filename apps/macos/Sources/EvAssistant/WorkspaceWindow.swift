@@ -10,10 +10,10 @@ final class Workspace {
         let key: WorkspaceKey
 
         @MainActor init?(_ book: Notebook) {
-            guard let page = book.page, let view = page.view, !book.suspended, book.item?.archived == false,
-                  book.catalog?.host.owner == view.target.domain, !view.cwd.isEmpty else { return nil }
+            guard let page = book.page, let key = page.workspaceKey, !key.root.isEmpty, !book.suspended,
+                  book.item?.archived == false, book.catalog?.host.owner == key.target.domain else { return nil }
             id = page.id
-            key = WorkspaceKey(view)
+            self.key = key
         }
     }
 

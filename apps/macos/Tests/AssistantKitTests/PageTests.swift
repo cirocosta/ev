@@ -1,0 +1,132 @@
+@testable import AssistantKit
+@testable import EvAssistant
+import Observation
+import Synchronization
+import Testing
+
+@MainActor struct PageTests {
+    private let sample: SampleChapter
+    private let book: Notebook
+    private let page: Page
+
+    init() async throws {
+        let server = CatalogServer()
+        sample = server.first
+        let book = Notebook(daemon: Daemon(http: server))
+        await book.refresh()
+        page = try #require(book.page)
+        self.book = book
+    }
+
+    @Test func `text deltas update the thread without invalidating window controls`() async throws {
+        var journal = try sample.journal()
+        let start = #"{"seq":1,"type":"session","session":{\#(sample.identity),"cwd":"/Root"}}"#
+        let bytes = sample.line(start + "\n" + sample.live)
+        let initial = try #require(try journal.receive(lineage: sample.log, bytes: bytes))
+        try await page.apply(.conversation(initial), from: book.daemon)
+        page.draft.text = "unfinished"
+
+        let workspace = Workspace()
+        workspace.attach(book)
+        let browser = try #require(workspace.browser)
+        #expect(browser.canAsk)
+        let thread = Mutex(false)
+        withObservationTracking {
+            _ = page.view
+        } onChange: {
+            thread.withLock { $0 = true }
+        }
+        let window = Mutex(false)
+        withObservationTracking {
+            _ = Workspace.Scope(book)
+            _ = browser.current
+            _ = browser.canAsk
+            _ = book.savedDrafts
+            _ = book.writable
+            _ = page.turn
+            _ = page.controller
+            _ = page.endedTurns
+            _ = page.hasUnfinishedChildren
+        } onChange: {
+            window.withLock { $0 = true }
+        }
+
+        let text = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"hi"}}"#
+        let next = try #require(try journal.receive(lineage: sample.log, bytes: sample.line(text)))
+        try await page.apply(.conversation(next), from: book.daemon)
+        #expect(page.view?.reply?.blocks == [.paragraph("hi")])
+        #expect(thread.withLock { $0 })
+        #expect(!window.withLock { $0 })
+
+        try await page.apply(.reconnecting(next), from: book.daemon)
+        #expect(window.withLock { $0 })
+        #expect(browser.current)
+        #expect(!browser.canAsk)
+        try await page.apply(.reconnecting(nil), from: book.daemon)
+        #expect(!browser.current)
+        #expect(Workspace.Scope(book) == nil)
+        try await page.apply(.conversation(next), from: book.daemon)
+        #expect(browser.canAsk)
+        let close = sample.line(#"{"seq":2,"type":"close"}"#)
+        let end = try #require(try journal.receive(lineage: sample.log, bytes: close))
+        try await page.apply(.conversation(end), from: book.daemon)
+        #expect(!browser.canAsk)
+        #expect(book.savedDrafts.first === page.draft)
+    }
+
+    @Test func `page controls follow turn, ownership and worker transitions`() async throws {
+        var journal = try sample.journal()
+        let records = [
+            sample.start,
+            #"{"seq":2,"type":"turn.start","turn_start":{"id":"a"}}"#,
+            sample.delegation(seq: 3, task: "Check the results"),
+            sample.live,
+        ]
+        let running = try #require(try journal.receive(
+            lineage: sample.log,
+            bytes: sample.line(records.joined(separator: "\n")),
+        ))
+        try await page.apply(.conversation(running), from: book.daemon)
+        #expect(page.turn == "a")
+        #expect(page.endedTurns == 0)
+        #expect(page.hasUnfinishedChildren)
+        #expect(page.workspaceKey?.lineage == sample.log)
+
+        let control = sample.line(#"{"type":"control","control":{"client":"other"}}"#)
+        let held = try #require(try journal.receive(lineage: sample.log, bytes: control))
+        try await page.apply(.conversation(held), from: book.daemon)
+        #expect(page.controller == "other")
+        let child = sample.worker
+        let done = [
+            #"{"seq":4,"type":"turn.end","turn_end":{"id":"a","status":"done"}}"#,
+            #"{"seq":5,"type":"delegation","delegation":{"action":"update","child":"\#(child)","status":"done"}}"#,
+        ]
+        let ended = try #require(try journal.receive(
+            lineage: sample.log,
+            bytes: sample.line(done.joined(separator: "\n")),
+        ))
+        try await page.apply(.conversation(ended), from: book.daemon)
+        #expect(page.turn == nil)
+        #expect(page.endedTurns == 1)
+        #expect(!page.hasUnfinishedChildren)
+        try await page.apply(.reconnecting(nil), from: book.daemon)
+        #expect(page.controller.isEmpty)
+        #expect(page.endedTurns == nil)
+        #expect(page.workspaceKey == nil)
+    }
+
+    @Test func `the page rejects both kinds of updates for a different chapter`() async throws {
+        let otherChapter = SampleChapter()
+        var journal = try otherChapter.journal()
+        let records = [otherChapter.start, otherChapter.live].joined(separator: "\n")
+        let other = try #require(try journal.receive(lineage: otherChapter.log, bytes: otherChapter.line(records)))
+        for update in [FollowUpdate.reconnecting(other), .conversation(other)] {
+            await #expect(throws: DaemonError.self) {
+                try await page.apply(update, from: book.daemon)
+            }
+            #expect(page.view == nil)
+            #expect(!page.connected)
+            #expect(!page.reconnecting)
+        }
+    }
+}
