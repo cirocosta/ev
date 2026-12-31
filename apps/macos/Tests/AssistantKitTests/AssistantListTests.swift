@@ -305,6 +305,22 @@ func `quick switch reveals a destination hidden by a sidebar filter`(count: Int)
 }
 
 @MainActor @Test func `a newer sidebar search supersedes pending results`() async throws {
+    // Observe every reload, including a stale result immediately replaced
+    // by the right one. NSTableView reads its row count synchronously.
+    final class Reloads: NSObject, NSTableViewDataSource {
+        let sidebar: AssistantScroll
+        var counts: [Int] = []
+
+        init(_ sidebar: AssistantScroll) {
+            self.sidebar = sidebar
+        }
+
+        func numberOfRows(in table: NSTableView) -> Int {
+            let count = sidebar.numberOfRows(in: table)
+            counts.append(count)
+            return count
+        }
+    }
     let catalog = try sidebarCatalog(numberedAssistants(460))
     let sidebar = AssistantScroll(frame: NSRect(x: 0, y: 0, width: 236, height: 420))
     func search(_ text: String) {
@@ -313,6 +329,10 @@ func `quick switch reveals a destination hidden by a sidebar filter`(count: Int)
             select: { _ in Issue.record("unexpected navigation") }, action: { _ in },
         ))
     }
+    search("Default")
+    await sidebar.preparing?.value
+    let reloads = Reloads(sidebar)
+    sidebar.table.dataSource = reloads
     // Submit both searches before the main actor can install either result.
     search("Assistant")
     let first = try #require(sidebar.preparing)
@@ -321,6 +341,7 @@ func `quick switch reveals a destination hidden by a sidebar filter`(count: Int)
     #expect(first.isCancelled)
     await latest.value
     await first.value
+    #expect(Set(reloads.counts) == [2])
     #expect(sidebar.table.numberOfRows == 2)
     #expect(sidebar.list.positions == [.primary: 1])
     #expect(sidebar.table.selectedRow == 1)
