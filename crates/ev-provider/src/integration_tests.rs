@@ -1766,6 +1766,34 @@ fn codex_context_refusals_before_output_can_trigger_compaction() {
 }
 
 #[test]
+fn codex_refusals_give_the_reason_the_service_put_in_detail() {
+    let unsupported =
+        "The 'gpt-old' model is not supported when using Codex with a ChatGPT account.";
+    let long = "x".repeat(2049);
+    for (detail, shown) in [
+        (json!(unsupported), unsupported),
+        (
+            json!({"code":"deactivated_workspace"}),
+            r#"{"code":"deactivated_workspace"}"#,
+        ),
+        (json!(long), "omitted (detail exceeds 2048 bytes)"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (address, handle, _) = server(vec![(400, json!({"detail":detail}).to_string())]);
+        let error = codex_fixture(&temp, &address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .ends_with(&format!(": model request failed: {shown}")),
+            "{error}"
+        );
+        assert_eq!(handle.join().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn codex_compresses_large_bodies_and_falls_back_when_refused() {
     let _compression = start_codex_compression_test();
     let temp = tempfile::tempdir().unwrap();

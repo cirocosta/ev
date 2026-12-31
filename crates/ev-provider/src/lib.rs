@@ -1110,6 +1110,20 @@ pub(crate) fn fault_with_context(
             }
         }
     }
+    // ChatGPT's Codex endpoint and FastAPI servers give the reason as `detail`,
+    // words or an object, with no `error`.
+    if let Some(detail) = value.get("detail").filter(|detail| !detail.is_null()) {
+        let detail = detail
+            .as_str()
+            .map_or_else(|| detail.to_string(), str::to_owned);
+        message.push_str(": ");
+        // as above, omit rather than truncate.
+        message.push_str(if detail.len() > 2048 {
+            "omitted (detail exceeds 2048 bytes)"
+        } else {
+            &detail
+        });
+    }
     if let Some(id) = value
         .get("request_id")
         .or_else(|| e.get("request_id"))
