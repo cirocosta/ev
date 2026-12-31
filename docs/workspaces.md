@@ -79,6 +79,10 @@ The files print `blue` and `red`. The recorded answer still says `blue`.
 * A completed older archive can retain a workspace. Repeating `ev close`
   preserves that decision. If the server reports `archive reclamation
   is disabled`, read the history and leave the journal intact.
+* If ev stopped after publishing the workspace but before recording
+  ownership, closing the session keeps the files. If ev offers to delete
+  the session, save any files and history you need first. Deletion checks
+  that the volume belongs to the session and no other session needs it.
 
 ## Delete history
 

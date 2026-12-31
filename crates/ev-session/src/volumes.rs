@@ -1367,7 +1367,7 @@ impl Manager {
             };
             if active {
                 return Err(SessionError::conflict(format!(
-                    "close session {other}, which may work in this volume, before retrying archive cleanup"
+                    "close session {other}, which may work in this volume, before retrying cleanup"
                 )));
             }
         }
@@ -1396,20 +1396,49 @@ impl Manager {
         Ok(binding)
     }
 
-    /// Take a deleted session's volume out of use. Its data is removed by
-    /// the caller once it holds no manager lock; a retried delete may find
-    /// the volume already gone.
-    pub(crate) fn retire_session_volume(&self, description: &Value) -> Result<Option<Retired>> {
-        let handle = text(&description["volume"], "handle");
+    /// An early session reserves a handle before its checkout exists.
+    /// A later upload or import at that handle does not belong to it.
+    pub(crate) fn session_volume_for_delete(
+        &self,
+        id: &str,
+        handle: &str,
+        cwd: &str,
+    ) -> Result<Option<Volume>> {
         if handle.is_empty() {
             return Ok(None);
         }
+        let store = self.volume_store()?;
+        let Some(volume) = store.get(handle).map_err(dirty_as_conflict)? else {
+            if store
+                .has_workspace_entry(handle)
+                .map_err(dirty_as_conflict)?
+            {
+                return Err(SessionError::conflict(
+                    "workspace metadata is missing. Inspect the volume before deleting the session",
+                ));
+            }
+            return Ok(None);
+        };
+        if volume.handle != handle
+            || volume.path != Path::new(cwd)
+            || volume.labels.len() != 1
+            || volume.labels.get("session").map(String::as_str) != Some(id)
+        {
+            return Err(SessionError::conflict(
+                "the volume does not match the session's workspace. Retaining both",
+            ));
+        }
+        Ok(Some(volume))
+    }
+
+    /// Recheck the inspected volume under its lease. The manager fence
+    /// excludes session admissions, but an upload can still reuse a handle.
+    pub(crate) fn retire_session_volume(&self, volume: &Volume) -> Result<Option<Retired>> {
         #[cfg(test)]
         if let Some(hook) = BEFORE_FENCED_VOLUME_LOCK.take() {
             hook();
         }
-        // The lifecycle fence excludes unrelated session loads and creates.
-        match self.volume_store()?.retire_now(handle) {
+        match self.volume_store()?.retire_current_now(volume) {
             Ok(retired) => Ok(Some(retired)),
             Err(ev_store::Error::NotFound(_)) => Ok(None),
             Err(error) => Err(dirty_as_conflict(error)),
