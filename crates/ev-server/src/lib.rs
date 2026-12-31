@@ -41,7 +41,7 @@ mod volumes;
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -746,6 +746,9 @@ fn remove_stale_socket(path: &Path) -> Result<(), ServerError> {
     Ok(())
 }
 
+/// The token of `directory`, made on first use. An empty file is one that an
+/// older server could not finish, as on a full disk: nothing accepts it, so a
+/// new token takes its place.
 fn load_token(directory: &Path) -> Result<String, ServerError> {
     let path = directory.join("server-token");
     let flags = rustix::fs::OFlags::NOFOLLOW.bits().cast_signed();
@@ -765,22 +768,17 @@ fn load_token(directory: &Path) -> Result<String, ServerError> {
             if token.len() >= 4096 {
                 return Err(ServerError::invalid("server-token is too large"));
             }
-            Ok(token.trim().to_owned())
+            let token = token.trim();
+            if !token.is_empty() {
+                return Ok(token.to_owned());
+            }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let token = ev_store::random_id(32)?;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(flags)
-                .open(&path)?;
-            writeln!(file, "{token}")?;
-            file.sync_all()?;
-            Ok(token)
-        }
-        Err(e) => Err(e.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
+    let token = ev_store::random_id(32)?;
+    ev_store::fs::replace(&path, format!("{token}\n").as_bytes())?;
+    Ok(token)
 }
 
 struct SocketGuard(PathBuf);
@@ -1023,6 +1021,27 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("xxxxxxxx"), "{error}");
+    }
+
+    #[test]
+    fn an_unfinished_token_is_replaced_and_a_whole_one_is_kept() {
+        use std::os::unix::fs::MetadataExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("server-token");
+        // a server that ran out of space left an empty file.
+        std::fs::write(&path, "").unwrap();
+        let token = load_token(root.path()).unwrap();
+        assert_eq!(token.len(), 64);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{token}\n")
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(load_token(root.path()).unwrap(), token);
+        std::fs::remove_file(&path).unwrap();
+        assert_ne!(load_token(root.path()).unwrap(), token);
+        // nothing but the whole file is left.
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]
