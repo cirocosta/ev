@@ -28,9 +28,9 @@ import Testing
     }
 
     @discardableResult
-    func replace(_ text: String, count: Int = 1, id: String) -> Timeline {
-        var rows: [ChatRow] = []
-        for index in 0 ..< count {
+    func replace(_ text: String, count: Int = 1, id: String, retaining prefix: ArraySlice<ChatRow> = []) -> Timeline {
+        var rows = Array(prefix)
+        for index in rows.count ..< count {
             ChatRow.append(
                 FeedItem(id: "\(id)-\(index)", seq: UInt64(index + 1), time: "", kind: .assistant(text)),
                 index: index,
@@ -77,6 +77,50 @@ import Testing
         #expect(!scroll.needsLayout)
         #expect(!table.needsLayout)
     }
+}
+
+@MainActor @Test(arguments: [2, 302])
+func `replacing a suffix keeps the anchor and untouched selection`(first: Int) async throws {
+    let reader = try AttachmentReader()
+    defer { reader.window.contentView = nil }
+    let count = 12000
+    let old = reader.replace("Keep this selection.", count: count, id: "old")
+    reader.settle()
+    let anchor = 300
+    reader.show(0)
+    let firstHost = try reader.visible(0)
+    try await reader.evict(firstHost, showing: anchor)
+    let clip = reader.scroll.contentView
+    let table = reader.table
+    clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: anchor).minY + 4))
+    reader.scroll.reflectScrolledClipView(clip)
+    reader.settle()
+    let original = try reader.visible(anchor)
+    let changed = try reader.visible(anchor + 2)
+    let field = try #require(selectableText(original))
+    let checkSelection = first > anchor ? try field.select("this") : nil
+    let text = String(repeating: "A replacement with a different height. ", count: 6)
+    reader.replace(text, count: count, id: "new", retaining: old.view.rows.prefix(first))
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: anchor).minY - 4) <= 0.5)
+    reader.settle()
+    #expect(table.numberOfRows == count)
+    #expect(abs(clip.bounds.minY - table.rect(ofRow: anchor).minY - 4) <= 0.5)
+    let current = try reader.visible(anchor)
+    if let checkSelection {
+        #expect(current === original)
+        try checkSelection()
+    } else {
+        #expect(current !== original)
+        #expect(selectableText(current, containing: "replacement") != nil)
+    }
+    let replacement = try reader.visible(anchor + 2)
+    #expect(replacement !== changed)
+    #expect(selectableText(replacement, containing: "replacement") != nil)
+    reader.check(anchor + 2, host: replacement)
+    reader.show(700)
+    let later = try reader.visible(700)
+    #expect(selectableText(later, containing: "replacement") != nil)
+    reader.check(700, host: later)
 }
 
 @MainActor @Test func `prepared row heights settle on first visit and stay idle`() throws {
