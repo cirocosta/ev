@@ -123,7 +123,7 @@ resumes preparation. Most other sessions load on demand.
 | Desk windows, input, editing and rendering | [ev-desk](../crates/ev-desk/src), [ev-edit](../crates/ev-edit/src), [ev-raster](../crates/ev-raster/src) |
 | Diagram parsing and validation | [ev-mermaid](../crates/ev-mermaid/src), [ev-visuals](../crates/ev-visuals/src), [ev-validate](../crates/ev-validate/src) |
 | Audio capture and transcription | [ev-voice](../crates/ev-voice/src) |
-| iPhone protocol client and views | [EvKit](../apps/ios/EvKit), [EvMobile](../apps/ios/EvMobile) |
+| Shared Apple Swift library and iPhone app | [EvKit](../apps/apple/EvKit), [EvMobile](../apps/ios/EvMobile) |
 
 ## Test the boundary
 

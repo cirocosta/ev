@@ -10,7 +10,7 @@ or [read audio from a pipe](dictation.md).
 
 [Room routes](http-api-routes.md#session-voice-rooms) |
 [Rust client](../crates/ev-client/src/room.rs) |
-[Swift call state](../apps/ios/EvKit/Sources/EvVoice/VoiceCall.swift) |
+[Swift call state](../apps/apple/EvKit/Sources/EvVoice/VoiceCall.swift) |
 [Mac transport](../apps/macos/Sources/AssistantKit/LocalRoom.swift) |
 [iOS transport](../apps/ios/EvMobile/Voice/RoomParts.swift) |
 [Server](../crates/ev-server/src/voice/room.rs)

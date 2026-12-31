@@ -136,7 +136,7 @@ make -C apps/ios test
 make -C apps/ios test-app SIMULATOR='iPhone 18 Pro'
 ```
 
-The first command tests [EvKit](../apps/ios/EvKit) on the Mac. The
+The first command tests [EvKit](../apps/apple/EvKit) on the Mac. The
 second runs the app's model tests on the simulator. Neither requires
 a live server.
 
@@ -151,7 +151,7 @@ disposable working directory.
 
 ## Measure feed updates
 
-[EvKit](../apps/ios/EvKit/Sources/EvKit/Transcript.swift) records
+[EvKit](../apps/apple/EvKit/Sources/EvKit/Transcript.swift) records
 the earliest item changed by an event. A tool result can update a
 much earlier call. [FeedProjection](../apps/ios/EvMobile/SessionDetail/FeedLines.swift)
 keeps the prefix before a safe user-message boundary and rebuilds the

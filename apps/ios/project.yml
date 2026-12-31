@@ -8,7 +8,7 @@ options:
   createIntermediateGroups: true
 packages:
   EvKit:
-    path: EvKit
+    path: ../apple/EvKit
 settings:
   base:
     SWIFT_VERSION: "6.0"

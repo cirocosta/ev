@@ -6,4 +6,4 @@
 --wrap-arguments before-first
 --wrap-parameters before-first
 --wrap-collections before-first
---exclude build,EvKit/.build,*.xcodeproj
+--exclude build,*.xcodeproj
