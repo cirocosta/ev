@@ -4053,6 +4053,22 @@ fn a_parent_named_through_this_machine_still_binds_its_child() {
             parent.id()
         );
     }
+    // a parent of another machine with the same name is not here to bind.
+    let absent = |machine: &str| {
+        let parent = Parent {
+            session: new_id(),
+            call: "call".into(),
+            machine: machine.into(),
+        };
+        let id = new_id();
+        let refused = manager.create(&id, directory, vec![], settings_for_test(), Some(parent));
+        assert!(!manager.path(&id).exists());
+        refused.err().unwrap()
+    };
+    let error = absent("Here");
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("also named \"Here\""));
+    assert_eq!(absent("").code, ErrorCode::NotFound);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

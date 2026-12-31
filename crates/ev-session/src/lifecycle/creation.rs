@@ -62,6 +62,20 @@ enum CreateIdentity<'a> {
     },
 }
 
+/// The error for a parent that this server does not have. A caller that
+/// names the parent's machine by this server's own name most likely runs on
+/// another machine with that name. Asking again cannot help it, so it gets a
+/// conflict that says what to change.
+fn missing_parent(description: &Value, error: SessionError) -> SessionError {
+    let machine = text(&description["parent"], "machine");
+    if error.code != ErrorCode::NotFound || machine.is_empty() {
+        return error;
+    }
+    SessionError::conflict(format!(
+        "this machine is also named {machine:?} and does not have the parent session; give the two machines different names to start a subagent on this one"
+    ))
+}
+
 impl Manager {
     /// Create a session, or return the one `id` already names. Discovery,
     /// `git config`, and the journal's creation and first record run
@@ -124,7 +138,8 @@ impl Manager {
                     // could exhaust the bound and deadlock.
                     drop(running);
                     drop(reservation);
-                    self.get(parent_id)?;
+                    self.get(parent_id)
+                        .map_err(|error| missing_parent(&description, error))?;
                     continue;
                 }
             }
@@ -170,7 +185,9 @@ impl Manager {
             let loaded = self.loaded(parent_id);
             parent = Some(match loaded {
                 Some(parent) => parent,
-                None => self.load_locked(parent_id)?,
+                None => self
+                    .load_locked(parent_id)
+                    .map_err(|error| missing_parent(&description, error))?,
             });
         }
         self.discover(&mut description)?;
