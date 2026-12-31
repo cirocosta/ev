@@ -862,42 +862,70 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
     Ok(T::deserialize(value)?)
 }
 
-/// The arguments of a call to a workspace tool. Models also write two harmless
-/// variants of a valid call: `null` for a field they leave out, and an array, a
-/// number, or a boolean as a string. A call that does not decode is read again
-/// that way, which saves the model a round trip. Text that looks like JSON
-/// stays text, as a string field takes no second reading.
+/// retry a malformed workspace call once, using the fields of its argument
+/// struct. other tools still require the exact arguments they advertised.
 fn read_arguments<T: DeserializeOwned>(value: &Value) -> Result<T> {
-    let refused = match T::deserialize(value) {
-        Ok(arguments) => return Ok(arguments),
-        Err(error) => error,
-    };
-    let Some(mut fields) = value.as_object().cloned() else {
-        return Err(refused.into());
-    };
-    fields.retain(|_, field| !field.is_null());
-    // without the nulls, the error names a required field that was one.
-    let refused = match T::deserialize(&Value::Object(fields.clone())) {
-        Ok(arguments) => return Ok(arguments),
-        Err(error) => error,
-    };
-    let quoted: Vec<(String, Value)> = fields
-        .iter()
-        .filter_map(|(name, field)| {
-            let read = serde_json::from_str::<Value>(field.as_str()?).ok()?;
-            (!read.is_string() && !read.is_null()).then(|| (name.clone(), read))
-        })
-        .collect();
-    // all at once, then each alone: a path or a command can read as JSON too.
-    let alone = quoted.iter().map(std::slice::from_ref);
-    std::iter::once(&quoted[..])
-        .chain(alone)
-        .find_map(|readings| {
-            let mut fields = fields.clone();
-            fields.extend(readings.iter().cloned());
-            T::deserialize(&Value::Object(fields)).ok()
-        })
-        .ok_or_else(|| refused.into())
+    Ok(T::deserialize(value).or_else(|_| T::deserialize(WorkspaceFields(value)))?)
+}
+
+struct WorkspaceFields<'a>(&'a Value);
+impl<'de> serde::Deserializer<'de> for WorkspaceFields<'de> {
+    type Error = serde_json::Error;
+
+    fn deserialize_struct<V: serde::de::Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> serde_json::Result<V::Value> {
+        // keep text such as a numeric path or a JSON file's contents intact.
+        const NON_TEXT: &[&str] = &[
+            "start_line",
+            "line_count",
+            "limit",
+            "edits",
+            "steps",
+            "ids",
+            "yield_ms",
+            "yield_time_ms",
+            "force",
+            "tools",
+            "crop",
+            "downsample",
+        ];
+        let Some(mut args) = self.0.as_object().cloned() else {
+            return self.deserialize_any(visitor);
+        };
+        // only declared fields may be omitted. a misspelling must still
+        // reach deny_unknown_fields, even when the model supplied null.
+        for &name in fields {
+            let Some(value) = args.get_mut(name) else {
+                continue;
+            };
+            if value.is_null() {
+                args.remove(name);
+            } else if NON_TEXT.contains(&name)
+                && let Some(text) = value.as_str()
+                && let Ok(parsed) = serde_json::from_str::<Value>(text)
+                && !parsed.is_null()
+                && !parsed.is_string()
+            {
+                *value = parsed;
+            }
+        }
+        Value::Object(args).deserialize_any(visitor)
+    }
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> serde_json::Result<V::Value> {
+        self.0.deserialize_any(visitor)
+    }
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
+        map enum identifier ignored_any
+    }
 }
 
 /// `path` joined to `directory`, with `.` dropped and `..` applied
@@ -938,6 +966,20 @@ pub fn resolve(directory: &Path, path: impl AsRef<Path>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn an_unknown_null_field_cannot_enable_a_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let result = run(
+            &tools,
+            "write_file",
+            json!({"path":"new","content":"hello","unexpected":null}),
+        );
+        assert!(result.failed, "{}", result.text);
+        assert!(result.text.contains("unknown field `unexpected`"));
+        assert!(!directory.path().join("new").exists());
+    }
+
+    #[test]
     fn a_call_with_nulls_or_quoted_values_runs_as_meant() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
@@ -954,6 +996,10 @@ mod tests {
             ),
             // its path reads as a number too.
             (json!({"path":"10","start_line":"3"}), "3: c\n"),
+            (
+                json!({"path":"10","start_line":"2","line_count":"1"}),
+                "2: b\n",
+            ),
         ] {
             let result = run(&tools, "read_file", arguments);
             assert!(!result.failed, "{}", result.text);
@@ -976,6 +1022,7 @@ mod tests {
         for (arguments, reason) in [
             (json!({"path":null}), "missing field `path`"),
             (json!({"path":"10","limit":"1"}), "unknown field `limit`"),
+            (json!({"path":"10","limit":null}), "unknown field `limit`"),
             (json!({"path":"10","start_line":"two"}), "expected u64"),
         ] {
             let result = run(&tools, "read_file", arguments);
