@@ -18,6 +18,14 @@ import Testing
         self.book = book
     }
 
+    private func observe(_ read: () -> Void) -> () -> Bool {
+        let changed = Mutex(false)
+        withObservationTracking(read) {
+            changed.withLock { $0 = true }
+        }
+        return { changed.withLock { $0 } }
+    }
+
     @Test func `text deltas update the thread without invalidating window controls`() async throws {
         var journal = try sample.journal()
         let start = #"{"seq":1,"type":"session","session":{\#(sample.identity),"cwd":"/Root"}}"#
@@ -30,14 +38,8 @@ import Testing
         workspace.attach(book)
         let browser = try #require(workspace.browser)
         #expect(browser.canAsk)
-        let thread = Mutex(false)
-        withObservationTracking {
-            _ = page.view
-        } onChange: {
-            thread.withLock { $0 = true }
-        }
-        let window = Mutex(false)
-        withObservationTracking {
+        let threadChanged = observe { _ = page.view }
+        let windowChanged = observe {
             _ = Workspace.Scope(book)
             _ = browser.current
             _ = browser.canAsk
@@ -47,19 +49,18 @@ import Testing
             _ = page.controller
             _ = page.endedTurns
             _ = page.hasUnfinishedChildren
-        } onChange: {
-            window.withLock { $0 = true }
+            _ = page.tasks
         }
 
         let text = #"{"type":"text","text":{"turn":"a","offset":0,"delta":"hi"}}"#
         let next = try #require(try journal.receive(lineage: sample.log, bytes: sample.line(text)))
         try await page.apply(.conversation(next), from: book.daemon)
         #expect(page.view?.reply?.blocks == [.paragraph("hi")])
-        #expect(thread.withLock { $0 })
-        #expect(!window.withLock { $0 })
+        #expect(threadChanged())
+        #expect(!windowChanged())
 
         try await page.apply(.reconnecting(next), from: book.daemon)
-        #expect(window.withLock { $0 })
+        #expect(windowChanged())
         #expect(browser.current)
         #expect(!browser.canAsk)
         try await page.apply(.reconnecting(nil), from: book.daemon)
@@ -91,11 +92,15 @@ import Testing
         #expect(page.endedTurns == 0)
         #expect(page.hasUnfinishedChildren)
         #expect(page.workspaceKey?.lineage == sample.log)
+        #expect(page.tasks?.children.first?.id == sample.worker)
+        #expect(page.tasks?.children.first?.finished == false)
+        let tasksChanged = observe { _ = page.tasks }
 
         let control = sample.line(#"{"type":"control","control":{"client":"other"}}"#)
         let held = try #require(try journal.receive(lineage: sample.log, bytes: control))
         try await page.apply(.conversation(held), from: book.daemon)
         #expect(page.controller == "other")
+        #expect(!tasksChanged())
         let child = sample.worker
         let done = [
             #"{"seq":4,"type":"turn.end","turn_end":{"id":"a","status":"done"}}"#,
@@ -109,7 +114,10 @@ import Testing
         #expect(page.turn == nil)
         #expect(page.endedTurns == 1)
         #expect(!page.hasUnfinishedChildren)
+        #expect(tasksChanged())
+        #expect(page.tasks?.children.first?.finished == true)
         try await page.apply(.reconnecting(nil), from: book.daemon)
+        #expect(page.tasks == nil)
         #expect(page.controller.isEmpty)
         #expect(page.endedTurns == nil)
         #expect(page.workspaceKey == nil)

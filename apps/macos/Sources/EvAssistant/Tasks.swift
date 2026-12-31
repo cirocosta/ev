@@ -15,8 +15,8 @@ struct TaskPanel: View {
                     .labelStyle(.iconOnly).buttonStyle(.plain)
             }.padding(16)
             Divider()
-            if let page = book.page, let view = page.view {
-                ChapterTasks(book: book, page: page, view: view).id(page.id)
+            if let page = book.page, let tasks = page.tasks {
+                ChapterTasks(book: book, page: page, tasks: tasks).id(page.id)
             } else {
                 ContentUnavailableView("No conversation", systemImage: "checklist")
             }
@@ -37,7 +37,7 @@ private enum Filter: String, CaseIterable {
 private struct ChapterTasks: View {
     let book: Notebook
     let page: Page
-    let view: Conversation
+    let tasks: Page.Tasks
     @State private var filter = Filter.all
     @State private var search = ""
     @State private var searching = false
@@ -48,18 +48,18 @@ private struct ChapterTasks: View {
     @Environment(\.scenePhase) private var scene
 
     private var children: [LinkedChild] {
-        view.children.reversed().filter {
-            filter.includes(done: $0.finished) && (matches($0.task) || matches(view.reports[$0.id] ?? ""))
+        tasks.children.reversed().filter {
+            filter.includes(done: $0.finished) && (matches($0.task) || matches(tasks.reports[$0.id] ?? ""))
         }
     }
 
-    private var requests: [LinkedStatusRequest] {
+    private func requests(for workers: [LinkedChild]) -> [LinkedStatusRequest] {
         guard page.connected, scene == .active else { return [] }
-        let ids = children.filter { visible.contains($0.id) && !$0.finished && $0.local }.map(\.id)
+        let ids = workers.compactMap { $0.local && !$0.finished && visible.contains($0.id) ? $0.id : nil }
         return stride(from: 0, to: ids.count, by: 20).compactMap { i in
             LinkedStatusRequest(
-                parent: view.target.session, incarnation: view.target.incarnation,
-                lineage: view.lineage, children: Array(ids[i...].prefix(20)),
+                parent: page.target.session, incarnation: page.target.incarnation,
+                lineage: tasks.lineage, children: Array(ids[i...].prefix(20)),
             )
         }
     }
@@ -69,13 +69,14 @@ private struct ChapterTasks: View {
     }
 
     var body: some View {
-        let goal = view.goal.flatMap { goal in
+        let goal = tasks.goal.flatMap { goal in
             matches(goal.objective) && filter.includes(done: goal.status == .done) ? goal : nil
         }
-        let steps = view.checklist?.steps.enumerated().filter { _, step in
+        let steps = tasks.checklist?.steps.enumerated().filter { _, step in
             matches(step.text) && filter.includes(done: step.status == .done)
         } ?? []
         let workers = children
+        let active = requests(for: workers)
         VStack(spacing: 10) {
             HStack {
                 Picker("Filter", selection: $filter) {
@@ -108,7 +109,7 @@ private struct ChapterTasks: View {
                             done: goal.status == .done, warning: goal.status == .blocked,
                         )
                     }
-                    if let plan = view.checklist, !steps.isEmpty {
+                    if let plan = tasks.checklist, !steps.isEmpty {
                         Text(plan.title.isEmpty ? "Plan" : plan.title).font(.headline)
                         ForEach(steps, id: \.offset) { _, step in
                             let label = step.status == .working ? "Working" : step.status.rawValue.capitalized
@@ -123,7 +124,7 @@ private struct ChapterTasks: View {
                                 .onDisappear { visible.remove(child.id) }
                         }
                     }
-                    if view.children.isEmpty, view.goal == nil, view.checklist == nil {
+                    if tasks.children.isEmpty, tasks.goal == nil, tasks.checklist == nil {
                         ContentUnavailableView {
                             Label("No tasks yet", systemImage: "checklist")
                         } description: {
@@ -146,15 +147,14 @@ private struct ChapterTasks: View {
         }
         .padding(15)
         .sheet(item: $selected) { child in
-            TaskReport(page: page, lineage: view.lineage, id: child.id)
+            TaskReport(page: page, lineage: tasks.lineage, id: child.id)
         }
-        .task(id: requests) {
-            let active = requests
+        .task(id: active) {
             statuses = [:]
             while !active.isEmpty, !Task.isCancelled {
                 var result: [String: LinkedWorkerStatus] = [:]
                 for request in active {
-                    let reply = try? await book.daemon.statuses(request, on: view.target.domain)
+                    let reply = try? await book.daemon.statuses(request, on: page.target.domain)
                     guard !Task.isCancelled else { return }
                     for child in reply?.children ?? [] {
                         result[child.session] = child.status
@@ -186,7 +186,7 @@ private struct ChapterTasks: View {
                 detail: [child.machine ?? "", child.id].filter { !$0.isEmpty }.joined(separator: " · "),
                 done: child.status == "done", warning: live == .question || child.status == "error",
             )
-            if view.reports[child.id] != nil {
+            if tasks.reports[child.id] != nil {
                 Button(child.finished ? "View Report" : "View Update") { selected = child }
                     .buttonStyle(.link).padding(.leading, 25)
                     .accessibilityHint(Text(child.task))
@@ -205,9 +205,9 @@ private struct TaskReport: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let view = page.view, view.lineage == lineage,
-               let child = view.children.first(where: { $0.id == id }),
-               let text = view.reports[id]
+            if let tasks = page.tasks, tasks.lineage == lineage,
+               let child = tasks.children.first(where: { $0.id == id }),
+               let text = tasks.reports[id]
             {
                 HStack {
                     Text(child.finished ? "Task Report" : "Task Update").font(.title2.bold())

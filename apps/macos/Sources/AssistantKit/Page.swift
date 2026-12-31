@@ -18,12 +18,14 @@ package final class Page: Identifiable {
     /// equatable values so a text delta only invalidates the thread.
     package private(set) var view: Conversation? {
         didSet {
-            workspaceKey = view.map(WorkspaceKey.init)
-            turn = view?.turn
-            endedTurns = view?.endedTurns
-            controller = view?.controller ?? ""
-            closed = view?.closed == true
-            hasUnfinishedChildren = view?.hasUnfinishedChildren == true
+            let snapshot = view
+            workspaceKey = snapshot.map(WorkspaceKey.init)
+            turn = snapshot?.turn
+            endedTurns = snapshot?.endedTurns
+            controller = snapshot?.controller ?? ""
+            closed = snapshot?.closed == true
+            hasUnfinishedChildren = snapshot?.hasUnfinishedChildren == true
+            tasks = snapshot.map(Tasks.init)
         }
     }
 
@@ -33,6 +35,25 @@ package final class Page: Identifiable {
     package private(set) var controller = ""
     package private(set) var closed = false
     package private(set) var hasUnfinishedChildren = false
+    package private(set) var tasks: Tasks?
+
+    /// A polling task can outlive many replies. Share the journal's
+    /// copy-on-write collections without retaining the message history.
+    package struct Tasks: Equatable {
+        package let lineage: String
+        package let children: [LinkedChild]
+        package let reports: [String: String]
+        package let goal: Goal?
+        package let checklist: Checklist?
+
+        init(_ view: Conversation) {
+            lineage = view.lineage
+            children = view.children
+            reports = view.reports
+            goal = view.goal
+            checklist = view.checklist
+        }
+    }
 
     private enum Connection: Equatable {
         case offline, live, reconnecting, failed(String)
