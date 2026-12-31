@@ -123,6 +123,31 @@ import Testing
         #expect(page.workspaceKey == nil)
     }
 
+    @Test(arguments: [true, false])
+    func `a reconnect can replace an unread change of control`(wasHeld: Bool) async throws {
+        let daemon = book.daemon
+        let before = wasHeld ? daemon.client : "other"
+        let after = wasHeld ? "other" : daemon.client
+        func live(_ client: String) -> String {
+            #"{"type":"live","live":{"lineage":"\#(sample.log)","controller":"\#(client)"}}"#
+        }
+
+        var journal = try sample.journal()
+        let replay = sample.line(sample.start + "\n" + live(before))
+        let initial = try #require(try journal.receive(lineage: sample.log, bytes: replay))
+        try await page.apply(.conversation(initial), from: daemon)
+        #expect(await daemon.control.held.contains(page.target) == wasHeld)
+
+        let change = sample.line(#"{"type":"control","control":{"client":"\#(after)"}}"#)
+        let latest = try #require(try journal.receive(lineage: sample.log, bytes: change))
+        try await page.apply(.reconnecting(latest), from: daemon)
+        #expect(!book.writable)
+        _ = journal.reconnect()
+        let next = try #require(try journal.receive(lineage: sample.log, bytes: sample.line(live(after))))
+        try await page.apply(.conversation(next), from: daemon)
+        #expect(await daemon.control.held.contains(page.target) == !wasHeld)
+    }
+
     @Test func `the page rejects both kinds of updates for a different chapter`() async throws {
         let otherChapter = SampleChapter()
         var journal = try otherChapter.journal()
