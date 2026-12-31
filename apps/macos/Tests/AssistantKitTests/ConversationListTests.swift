@@ -85,6 +85,40 @@ private struct Directory {
     #expect(found.items.map(\.id) == matches.rows.compactMap(\.id))
 }
 
+@Test(arguments: [0, 100])
+func `dense and sparse headings preserve exact labels and collapsed positions`(_ archived: Int) throws {
+    let values = ["z", "é", "a", "No project", "e\u{301}", "a"]
+    let profiles = values.map { value in
+        let label = SessionLabel(key: "project", value: value)
+        let profile = Profile(
+            id: newID(), name: value, instructions: "", project: nil, revision: "1", labels: [label],
+        )
+        return CatalogEntry(config: profile, current: nil)
+    }
+    let history = (0 ..< archived).map { index in
+        """
+        {"id":"\(newID())","incarnation":"\(newID())","status":"closed",
+         "labels":[{"key":"project","value":"past\(index)"}],"label_revision":1}
+        """
+    }
+    let catalog = try sidebarCatalog(profiles, rows: Data(("[" + history.joined(separator: ",") + "]").utf8))
+    let missing = ConversationGroup("project")
+    let ordered = ["No project", "a", "e\u{301}", "z", "é"].map { ConversationGroup("project", value: $0) }
+    var filter = SidebarFilter(collapsed: [ordered[1]])
+    let list = ConversationList(catalog, filter: filter)
+    #expect(list.rows.filter { $0.id == nil }.map(\.group) == [missing] + ordered)
+    #expect(list.rows[4].collapsed && list.rows[4].count == 2)
+    #expect(list.positions.count == 5)
+    for (id, index) in list.positions {
+        #expect(list.rows[index].id == id)
+    }
+
+    filter.text = "project="
+    let matches = ConversationList(catalog, filter: filter)
+    #expect(matches.rows.filter { $0.id == nil }.map(\.group) == ordered)
+    #expect(matches.positions.count == values.count)
+}
+
 @Test func `moves replace a single key and the missing group removes it`() throws {
     let d = try Directory()
     let missing = ConversationGroup("project")
