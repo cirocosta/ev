@@ -853,6 +853,35 @@ fn restates_wrapped(structured: &Value, parts: &[String]) -> bool {
                     })
             }))
 }
+/// What the model reads of an item that is not plain text: the text of an
+/// embedded resource, as GitHub's server sends a file, or what was left out.
+fn other_content(item: &Value) -> String {
+    let field = |value: &Value, name: &str| value[name].as_str().unwrap_or("unknown").to_owned();
+    let resource = &item["resource"];
+    match item["type"].as_str() {
+        Some("resource") if resource["text"].is_string() => {
+            format!(
+                "[resource {}]\n{}",
+                field(resource, "uri"),
+                field(resource, "text")
+            )
+        }
+        Some("resource") => format!(
+            "[resource {} is binary ({}) and was left out]",
+            field(resource, "uri"),
+            field(resource, "mimeType")
+        ),
+        Some("resource_link") => format!(
+            "[link to resource {}: {}, not fetched]",
+            field(item, "name"),
+            field(item, "uri")
+        ),
+        Some(kind @ ("image" | "audio")) => {
+            format!("[{kind} ({}) was left out]", field(item, "mimeType"))
+        }
+        _ => "[unsupported MCP content was left out]".into(),
+    }
+}
 fn project_result(value: &Value) -> Result<ToolResult> {
     let failed = value["isError"] == true;
     let structured = value.get("structuredContent").filter(|s| !s.is_null());
@@ -873,9 +902,7 @@ fn project_result(value: &Value) -> Result<ToolResult> {
                 .is_some_and(|s| serde_json::from_str::<Value>(text).is_ok_and(|t| t == *s));
             parts.push(text.to_string());
         } else {
-            parts.push(
-                "[unsupported MCP binary/resource content was not fetched or rendered]".into(),
-            );
+            parts.push(other_content(item));
         }
     }
     repeated |= structured.is_some_and(|s| restates_wrapped(s, &parts));
@@ -1463,6 +1490,28 @@ done
             assert_eq!(projected.data.as_ref(), data, "{result}");
         }
         assert!(project_result(&json!({})).is_err());
+    }
+    #[test]
+    fn an_embedded_text_resource_reaches_the_model() {
+        let result = json!({"content":[
+            {"type":"text","text":"successfully downloaded text file"},
+            {"type":"resource","resource":{"uri":"repo://o/r/contents/a.js","mimeType":"text/plain","text":"let a\nlet b"}},
+            {"type":"resource","resource":{"uri":"repo://o/r/contents/a.png","mimeType":"image/png","blob":"AAAA"}},
+            {"type":"resource_link","uri":"file:///main.rs","name":"main.rs"},
+            {"type":"image","data":"AAAA","mimeType":"image/png"},
+            {"type":"later"},
+        ]});
+        assert_eq!(
+            project_result(&result).unwrap().text,
+            "successfully downloaded text file\n\
+             [resource repo://o/r/contents/a.js]\nlet a\nlet b\n\
+             [resource repo://o/r/contents/a.png is binary (image/png) and was left out]\n\
+             [link to resource main.rs: file:///main.rs, not fetched]\n\
+             [image (image/png) was left out]\n\
+             [unsupported MCP content was left out]"
+        );
+        let empty = json!({"content":[{"type":"resource","resource":{"uri":"a:b","text":""}}]});
+        assert_eq!(project_result(&empty).unwrap().text, "[resource a:b]\n");
     }
     #[test]
     fn a_wrapped_plain_return_reaches_the_model_once() {
