@@ -564,6 +564,7 @@ struct Stream<'a> {
     reasoning: String,
     reasoning_content: String,
     calls: BTreeMap<usize, Call>,
+    last_call: Option<usize>,
     usage: Usage,
     /// Whether `usage` counted the cache.
     reported: CacheReported,
@@ -592,6 +593,7 @@ impl<'a> Stream<'a> {
             reasoning: String::new(),
             reasoning_content: String::new(),
             calls: BTreeMap::new(),
+            last_call: None,
             usage: Usage::default(),
             reported: CacheReported::default(),
             finish: String::new(),
@@ -747,12 +749,14 @@ impl<'a> Stream<'a> {
     /// The index of a call that came without one, as Gemini streams them: a
     /// new ID starts the next call, and a piece without an ID is the last's.
     fn unnumbered(&self, id: &str) -> Option<usize> {
-        let last = self.calls.keys().next_back().copied();
         if id.is_empty() {
-            return last;
+            return self.last_call;
         }
         let known = self.calls.iter().find(|(_, call)| call.id == id);
-        Some(known.map_or_else(|| last.map_or(0, |last| last + 1), |(index, _)| *index))
+        Some(known.map_or_else(
+            || self.calls.keys().next_back().map_or(0, |last| last + 1),
+            |(index, _)| *index,
+        ))
     }
     fn record_call(&mut self, delta: &Value) -> Result<(), Error> {
         let index = match &delta["index"] {
@@ -777,6 +781,7 @@ impl<'a> Stream<'a> {
                 ));
             }
         };
+        self.last_call = Some(index);
         let call = self.calls.entry(index).or_default();
         if let Some(id) = delta["id"].as_str().filter(|s| !s.is_empty()) {
             if !call.id.is_empty() && call.id != id {
@@ -1718,6 +1723,16 @@ mod tests {
         let call = |id: &str, path: &str| json!({"id":id,"type":"function","function":{"name":"read","arguments":json!({"path":path}).to_string()}});
         for deltas in [
             vec![json!({"tool_calls":[call("a", "one"), call("b", "two")]})],
+            // a resumes after b starts. both paths would still parse if the
+            // anonymous fragment silently went to the wrong call.
+            vec![
+                json!({"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{\"path\":\""}}]}),
+                json!({"tool_calls":[{"id":"b","function":{"name":"read","arguments":"{\"path\":\"two"}}]}),
+                json!({"tool_calls":[{"id":"a","function":{"arguments":"o"}}]}),
+                json!({"tool_calls":[{"function":{"arguments":"ne"}}]}),
+                json!({"tool_calls":[{"id":"a","function":{"arguments":"\"}"}}]}),
+                json!({"tool_calls":[{"id":"b","function":{"arguments":"\"}"}}]}),
+            ],
             vec![
                 json!({"tool_calls":[call("a", "one")]}),
                 json!({"tool_calls":[call("b", "two")]}),
