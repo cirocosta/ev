@@ -10,6 +10,9 @@ use ev_client::{Client, Endpoint};
 
 use crate::{BUILD, Error, Result};
 
+/// How long a server may take to stop, and to start.
+const WAIT: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub state: PathBuf,
@@ -50,31 +53,84 @@ impl Paths {
 
     pub fn local(&self, id: &str, upgrade: bool) -> Result<Client> {
         let client = self.client(id);
+        if self.current(client.info(), upgrade)? {
+            return Ok(client);
+        }
+        // commands that start together after an update all see the server
+        // that the first of them replaces. take turns, then look again.
+        self.create_state()?;
+        let _turn = self.turn()?;
         match client.info() {
-            Ok(info) => {
-                if info.api != ev_protocol::API {
-                    return Err(Error::Message(format!(
-                        "local server speaks API {}; stop it with ev stop before starting this build",
-                        info.api
-                    )));
-                }
-                if upgrade
-                    && !BUILD.contains("-dirty")
-                    && info.build != BUILD
-                    && Self::replaceable(&client)?
-                {
-                    self.stop(&client)?;
+            Err(error) if absent(&error) => self.start(&client)?,
+            info => {
+                if !self.current(info, upgrade)? && Self::replaceable(&client)? {
+                    self.halt(&client)?;
                     self.start(&client)?;
                 }
             }
-            Err(error) if absent(&error) => self.start(&client)?,
-            // the client names a path too long to connect to.
-            Err(ev_client::Error::Io(error)) if error.kind() != io::ErrorKind::InvalidInput => {
-                return Err(Error::at(self.state.join("ev.sock").display(), error));
-            }
-            Err(error) => return Err(error.into()),
         }
         Ok(client)
+    }
+
+    /// Whether the server that answered `info` can be used as it is. An
+    /// absent one, one being stopped, and one of another build when
+    /// `upgrade` is set need a second look.
+    fn current(
+        &self,
+        info: std::result::Result<ev_client::Info, ev_client::Error>,
+        upgrade: bool,
+    ) -> Result<bool> {
+        match info {
+            Ok(info) if info.api != ev_protocol::API => Err(Error::Message(format!(
+                "local server speaks API {}; stop it with ev stop before starting this build",
+                info.api
+            ))),
+            Ok(info) => Ok(!upgrade || BUILD.contains("-dirty") || info.build == BUILD),
+            Err(ev_client::Error::Io(error)) if gone(&error) => Ok(false),
+            // the client names a path too long to connect to.
+            Err(ev_client::Error::Io(error)) if error.kind() != io::ErrorKind::InvalidInput => {
+                Err(Error::at(self.state.join("ev.sock").display(), error))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The turn to start, replace or stop the local server, held until
+    /// dropped. `None` without a state directory, or when another command
+    /// keeps it for longer than a stop and a start may take.
+    fn turn(&self) -> Result<Option<fs::File>> {
+        let path = self.state.join("launch.lock");
+        let lock = match OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+            .open(&path)
+        {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Error::at(path.display(), error)),
+        };
+        let until = Instant::now() + 2 * WAIT + Duration::from_secs(5);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(Error::at(path.display(), error));
+                }
+            }
+        }
+    }
+
+    fn create_state(&self) -> Result<()> {
+        fs::create_dir_all(&self.state)
+            .and_then(|()| fs::set_permissions(&self.state, fs::Permissions::from_mode(0o700)))
+            .map_err(|error| Error::at(self.state.display(), error))
     }
 
     fn replaceable(client: &Client) -> Result<bool> {
@@ -82,23 +138,22 @@ impl Paths {
     }
 
     pub fn restart(&self, client: &Client, force: bool) -> Result<()> {
+        let _turn = self.turn()?;
         match shutdown_probe(client) {
             Ok(()) if !force && !Self::replaceable(client)? => {
                 return Err(Error::Message(
                     "the local server has active work; finish it or use ev restart --force".into(),
                 ));
             }
-            Ok(()) => self.stop(client)?,
+            Ok(()) => self.halt(client)?,
             Err(error) if absent(&error) => {}
             Err(error) => return Err(error.into()),
         }
         self.start(client)
     }
 
-    pub fn start(&self, client: &Client) -> Result<()> {
-        fs::create_dir_all(&self.state)
-            .and_then(|()| fs::set_permissions(&self.state, fs::Permissions::from_mode(0o700)))
-            .map_err(|error| Error::at(self.state.display(), error))?;
+    fn start(&self, client: &Client) -> Result<()> {
+        self.create_state()?;
         let log_path = self.state.join("server.log");
         let log = OpenOptions::new()
             .append(true)
@@ -133,6 +188,11 @@ impl Paths {
     }
 
     pub fn stop(&self, client: &Client) -> Result<()> {
+        let _turn = self.turn()?;
+        self.halt(client)
+    }
+
+    fn halt(&self, client: &Client) -> Result<()> {
         match shutdown_probe(client) {
             Err(error) if absent(&error) => return Ok(()),
             result => {
@@ -145,7 +205,7 @@ impl Paths {
             Err(ev_client::Error::Io(error)) if gone(&error) => {}
             Err(error) => return Err(error.into()),
         }
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + WAIT;
         while Instant::now() < until {
             match shutdown_probe(client) {
                 Err(ev_client::Error::Io(error)) if gone(&error) => {
@@ -188,7 +248,7 @@ fn wait_for_server(
     log_path: &std::path::Path,
     mut exited: impl FnMut() -> io::Result<Option<std::process::ExitStatus>>,
 ) -> Result<()> {
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + WAIT;
     loop {
         if startup_ready(client)? {
             return Ok(());
@@ -353,6 +413,47 @@ mod tests {
         });
         paths.local("viewer-test", false).unwrap();
         fixture.join().unwrap();
+    }
+
+    #[test]
+    fn a_command_waits_for_its_turn_and_uses_the_server_started_meanwhile() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = in_dir(root.path());
+        // another command is starting the server.
+        let turn = paths.turn().unwrap().expect("free");
+        let (done, finished) = mpsc::channel();
+        let waiting = paths.clone();
+        let command = std::thread::spawn(move || {
+            done.send(waiting.local("turn-test", true).map(|_| ()))
+                .unwrap();
+        });
+        assert!(
+            finished.recv_timeout(Duration::from_millis(300)).is_err(),
+            "started a second server beside the one being started"
+        );
+        let listener = UnixListener::bind(root.path().join("ev.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture = std::thread::spawn(move || {
+            let body = format!(
+                r#"{{"api":{},"build":{}}}"#,
+                ev_protocol::API,
+                serde_json::json!(BUILD)
+            );
+            write!(
+                accept(&listener, "GET /v1/info").get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        drop(turn);
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        command.join().unwrap();
+        fixture.join().unwrap();
+        assert!(!root.path().join("server.log").exists());
     }
 
     #[test]
