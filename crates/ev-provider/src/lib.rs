@@ -1061,7 +1061,12 @@ pub(crate) fn fault_with_context(
     retry_after: Option<Duration>,
     recognize_context: bool,
 ) -> Error {
-    let e = value.get("error").unwrap_or(value);
+    // Gemini's compatible endpoint wraps the refusal in an array.
+    let value = value.get(0).unwrap_or(value);
+    // the words may be `error` itself, with the code beside them.
+    let e = value.get("error").filter(|e| e.is_object());
+    let prose = value.get("error").and_then(serde_json::Value::as_str);
+    let e = e.unwrap_or(value);
     let mut code = e
         .get("code")
         .filter(|v| !v.is_null())
@@ -1076,6 +1081,7 @@ pub(crate) fn fault_with_context(
     let mut message = e
         .get("message")
         .and_then(serde_json::Value::as_str)
+        .or(prose)
         .unwrap_or("model request failed")
         .to_owned();
     if let Some(provider) = e
