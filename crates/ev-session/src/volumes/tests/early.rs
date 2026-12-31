@@ -219,7 +219,7 @@ fn a_restart_keeps_the_queue_and_goes_on_preparing() {
     let journal = fs::read_to_string(&path).unwrap();
     reopen(&mut fixture, &script);
     // nobody opens it: a server goes on when it starts.
-    fixture.manager.resume_preparations().unwrap();
+    fixture.manager.recover_unfinished().unwrap();
     let session = fixture.manager.loaded(&id).unwrap();
     settle(&session, ended);
     assert_eq!(

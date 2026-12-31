@@ -532,16 +532,26 @@ impl Manager {
         });
     }
 
-    /// Load the sessions a stopped server left preparing, which goes on
-    /// with them: what they were told would otherwise wait until someone
-    /// opens each. Listing summaries find them.
-    pub(crate) fn resume_preparations(&self) -> Result<()> {
+    /// Go on with what a stopped server left unfinished, as listing
+    /// summaries show it. A preparing session loads and goes on: what it was
+    /// told would otherwise wait until someone opens it. A turn it left
+    /// running ends as interrupted: until then the session is listed as
+    /// running and holds back a server upgrade.
+    pub(crate) fn recover_unfinished(&self) -> Result<()> {
         for info in &*self.list_shared()? {
-            let unfinished = text(info, "status") == "provisioning"
+            let id = text(info, "id");
+            let preparing = text(info, "status") == "provisioning"
                 && !info["volume"]["requested"].is_null()
                 && info["provisioning"]["error"].is_null();
-            if unfinished && let Err(error) = self.get(text(info, "id")) {
-                eprintln!("ev: session {}: {error}", text(info, "id"));
+            let recovered = if preparing {
+                self.get(id).map(drop)
+            } else if text(info, "status") != "closed" && !text(info, "turn").is_empty() {
+                self.end_abandoned_turn(id)
+            } else {
+                continue;
+            };
+            if let Err(error) = recovered {
+                eprintln!("ev: session {id}: {error}");
             }
         }
         Ok(())
