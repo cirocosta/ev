@@ -87,6 +87,8 @@ fn follow(schema: &Value, document: &Value) -> Option<Map<String, Value>> {
             }
         }
     }
+    // the last target can point back into a cycle at the depth limit.
+    fields.remove("$ref");
     Some(fields)
 }
 /// Adds the properties of `part`; one with two forms may take either.
@@ -172,6 +174,7 @@ mod tests {
             let offer = offer_of(json!({"$ref":reference})).parameters;
             assert_eq!(offer["type"], "object", "{offer}");
             assert!(offer["properties"].is_object(), "{offer}");
+            assert!(offer.get("$ref").is_none(), "{offer}");
         }
     }
     #[test]
