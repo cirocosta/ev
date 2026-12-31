@@ -394,7 +394,16 @@ impl Background {
             Ok(session) => Ok(Some(session)),
             Err(error) => {
                 self.check_cancel(cancel)?;
-                if !matches!(error.code, ErrorCode::NotFound | ErrorCode::Closed) {
+                // like a provider failure, an open failure must not delay
+                // a routine that was disabled while the journal opened.
+                let role = if routine == "label" {
+                    "background"
+                } else {
+                    "decisions"
+                };
+                if !matches!(error.code, ErrorCode::NotFound | ErrorCode::Closed)
+                    && self.policy(role)?.0
+                {
                     self.save_result(routine, id, marker, previous, Err(error))?;
                 }
                 Ok(None)
