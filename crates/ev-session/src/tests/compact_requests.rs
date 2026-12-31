@@ -1249,35 +1249,137 @@ fn malformed_compaction_requests_are_invalid() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn a_claude_session_refuses_a_compaction_request() {
+/// Claude Code, as ev runs it: it answers a summary request, which has a
+/// system prompt of ev's, and refuses a longer conversation than it takes.
+const CLAUDE: &str = r#"#!/bin/sh
+kind=turn
+for argument; do test "$argument" = --system-prompt && kind=summary; done
+IFS= read -r initialize
+printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
+IFS= read -r request
+printf '%s %s\n' "$kind" "$request" >> "$EV_FIXTURE_LOG"
+if test $kind = summary; then
+  test -f "$EV_FIXTURE_LOG.broken" && exit 1
+  printf '%s\n' '{"type":"assistant","message":{"id":"s","role":"assistant","content":[{"type":"text","text":"what was agreed"}]}}'
+elif test ${#request} -gt 60000; then
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"prompt_too_long","usage":{"input_tokens":1}}'
+  exit
+else
+  printf '%s\n' '{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"answer"}]}}'
+fi
+printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"output_tokens":2}}'
+"#;
+/// A session on `CLAUDE`, and the log of what it was sent.
+fn claude_fixture(window: Option<usize>) -> (PathBuf, Manager, Arc<Session>, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("ev-compact-claude-{}", new_id()));
     fs::create_dir(&root).unwrap();
-    let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let executable = root.join("claude-fixture");
+    fs::write(&executable, CLAUDE).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.claude_executable = Some(executable);
+    if let Some(window) = window {
+        fs::create_dir_all(&config.provider.home).unwrap();
+        fs::write(
+            config.provider.home.join("models-claude.json"),
+            json!([{"id":"claude-sonnet-5-5","context_tokens":window}]).to_string(),
+        )
+        .unwrap();
+    }
+    let manager = Manager::open(config).unwrap();
+    let log = root.join("requests");
     let session = manager
         .create(
             &new_id(),
             root.to_str().unwrap(),
-            vec![],
+            vec![
+                "PATH=/usr/bin:/bin".into(),
+                format!("EV_FIXTURE_LOG={}", log.display()),
+            ],
             Settings {
                 provider: "claude".into(),
                 model: "claude-sonnet-5-5".into(),
-                ..Settings::default()
+                effort: "medium".into(),
             },
             None,
         )
         .unwrap();
-    for (kind, field, value) in [
-        ("turn.start", "turn_start", json!({"id":"t"})),
-        ("message", "message", json!({"role":"user","text":"hi"})),
-        ("turn.end", "turn_end", json!({"id":"t","status":"done"})),
+    (root, manager, session, log)
+}
+fn kinds(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| line.split(' ').next().unwrap().into())
+        .collect()
+}
+
+#[test]
+fn a_claude_session_compacts_on_request() {
+    let (root, manager, session, log) = claude_fixture(None);
+    converse(&session, 3);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    assert_eq!(count(&session, "compact"), 1);
+    converse_from(&session, 5, 5);
+    assert_eq!(kinds(&log), ["turn", "turn", "turn", "summary", "turn"]);
+    let sent = fs::read_to_string(&log).unwrap();
+    let last = sent.lines().last().unwrap();
+    assert!(last.contains("what was agreed"), "{last}");
+    assert!(last.contains("question 5"), "{last}");
+    assert!(!last.contains("question 1"), "{last}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_claude_session_too_long_for_its_model_is_compacted_and_goes_on() {
+    // a window that ev knows, and one that Claude Code turns out to have.
+    for (window, expected) in [
+        (
+            Some(36_000),
+            &["turn", "turn", "turn", "summary", "turn"][..],
+        ),
+        (None, &["turn", "turn", "turn", "turn", "summary", "turn"]),
     ] {
-        append_event(&session, kind, field, value);
+        let (root, manager, session, log) = claude_fixture(window);
+        for turn in 1..5 {
+            let text = format!("part {turn} {}", "word ".repeat(3_500));
+            session.submit("client", input(&text)).unwrap();
+            ended(&session, turn);
+            assert_eq!(last_turn_end(&session)["status"], "done", "{window:?}");
+        }
+        assert_eq!(kinds(&log), expected, "{window:?}");
+        assert_eq!(count(&session, "compact"), 1);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
-    let error = session.submit("client", compact_request()).unwrap_err();
-    assert_eq!(error.code, ErrorCode::Conflict);
-    assert!(error.to_string().contains("Claude"), "{error}");
-    assert_eq!(count(&session, "input"), 0);
+}
+
+#[test]
+fn a_claude_session_that_cannot_be_compacted_says_so_and_tries_again() {
+    let (root, manager, session, log) = claude_fixture(None);
+    let broken = root.join("requests.broken");
+    fs::write(&broken, "").unwrap();
+    let send = |turn| {
+        let text = format!("part {turn} {}", "word ".repeat(3_500));
+        session.submit("client", input(&text)).unwrap();
+        ended(&session, turn);
+        last_turn_end(&session)
+    };
+    for turn in 1..4 {
+        assert_eq!(send(turn)["status"], "done");
+    }
+    let end = send(4);
+    assert_eq!(end["status"], "error");
+    let error = end["error"].as_str().unwrap();
+    assert!(error.starts_with("compaction failed: "), "{error}");
+    assert_eq!(kinds(&log)[3..], ["turn", "summary"]);
+    fs::remove_file(broken).unwrap();
+    assert_eq!(send(5)["status"], "done");
+    assert_eq!(kinds(&log)[5..], ["turn", "summary", "turn"]);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

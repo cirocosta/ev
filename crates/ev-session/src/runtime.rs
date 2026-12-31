@@ -50,10 +50,6 @@ enum Offer<'a> {
     Hosted,
 }
 
-/// Why a Claude session refuses a compaction request.
-const CLAUDE_COMPACTS: &str =
-    "Claude manages its own context, so this session cannot compact on request";
-
 /// Keep the fallback budget tied to the same provider as the native attempt.
 #[derive(Clone, Copy)]
 struct Compaction<'a> {
@@ -210,13 +206,6 @@ impl Session {
             return;
         }
         self.run_turn(owner, id);
-    }
-    /// Refuse a compaction request for a provider that cannot compact.
-    pub(crate) fn check_provider_compacts(&self, provider: &str) -> Result<()> {
-        if self.config.runtime.is_none() && self.uses_claude(provider) {
-            return Err(SessionError::conflict(CLAUDE_COMPACTS));
-        }
-        Ok(())
     }
     /// Whether `provider` names a connection that runs the Claude CLI.
     pub(crate) fn uses_claude(&self, provider: &str) -> bool {
@@ -591,6 +580,7 @@ impl Session {
     ) -> Request {
         self.request_for(settings, Offer::Tools(tools), Some(decoded))
     }
+    #[cfg(test)]
     fn request_for(
         self: &Arc<Self>,
         settings: &Settings,
@@ -817,14 +807,10 @@ impl Session {
             if let Ok(connection) = store.connection(connection)
                 && connection.adapter == "claude"
             {
-                if compact {
-                    // the provider may have changed since the request.
-                    return (Usage::default(), Some(CLAUDE_COMPACTS.into()));
-                }
                 if let Err(error) = store.session_enabled(&connection) {
                     return (Usage::default(), Some(error.to_string()));
                 }
-                return self.run_claude(settings, cancel);
+                return self.run_claude(settings, compact, cancel);
             }
         }
         let provider = match self.config.runtime.as_ref().map_or_else(
@@ -864,7 +850,8 @@ impl Session {
             provider.supports_native_replay(),
         );
         if compact {
-            return self.compact_on_request(compaction, connection, target, &tools, cancel);
+            let offer = Offer::Tools(&tools);
+            return self.compact_on_request(compaction, connection, target, offer, cancel);
         }
         let mut tool_settings = settings.clone();
         provider.model().clone_into(&mut tool_settings.model);
@@ -872,11 +859,7 @@ impl Session {
             Ok(base) => base,
             Err(error) => return (Usage::default(), Some(error.to_string())),
         };
-        let threshold = if requested_threshold > 0 {
-            requested_threshold
-        } else {
-            window.saturating_sub(8192.min(window / 4)) * 80 / 100
-        };
+        let threshold = compaction_threshold(window, requested_threshold);
         let mut usage = Usage::default();
         let mut empty = 0;
         // the last tool calls asked the user and the user replied. a batch
@@ -907,12 +890,7 @@ impl Session {
             let (mut request, mut records, mut through) =
                 self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
             request.reasoning_base = reasoning_base;
-            if !wrap_up
-                && threshold > 0
-                && estimate(provider.as_ref(), &request) >= threshold
-                && request.messages.len() > 4
-                && compaction_frees(provider.as_ref(), &request, threshold)
-            {
+            if !wrap_up && compaction_due(provider.as_ref(), &request, threshold) {
                 if let Err(error) =
                     self.compact(compaction, &request, records.clone(), &mut usage, cancel)
                 {
@@ -1202,7 +1180,7 @@ impl Session {
         compaction: Compaction<'_>,
         connection: &str,
         target: ReplayTarget<'_>,
-        tools: &Arc<ev_tools::ToolSet>,
+        offer: Offer<'_>,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let mut usage = Usage::default();
@@ -1211,7 +1189,7 @@ impl Session {
         if cancel.load(Ordering::Acquire) {
             return (usage, None);
         }
-        let (mut request, records, _) = self.request_snapshot(target, Offer::Tools(tools), None);
+        let (mut request, records, _) = self.request_snapshot(target, offer, None);
         if request.messages.len() < 4 {
             return (
                 usage,
@@ -2306,6 +2284,21 @@ fn messages_estimate(provider: &dyn Provider, messages: &[Arc<Message>]) -> usiz
                 + 4
         })
         .sum::<usize>()
+}
+/// The size, in estimated tokens, from which a conversation is compacted.
+fn compaction_threshold(window: usize, requested: usize) -> usize {
+    if requested > 0 {
+        requested
+    } else {
+        window.saturating_sub(8192.min(window / 4)) * 80 / 100
+    }
+}
+/// Whether `request` has outgrown `threshold` and compacting it would help.
+fn compaction_due(provider: &dyn Provider, request: &Request, threshold: usize) -> bool {
+    threshold > 0
+        && estimate(provider, request) >= threshold
+        && request.messages.len() > 4
+        && compaction_frees(provider, request, threshold)
 }
 /// Whether compacting `request` would free a useful share of `threshold`.
 /// A checkpoint is replaced rather than freed, so when it and the fixed

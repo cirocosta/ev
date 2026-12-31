@@ -1,7 +1,8 @@
 //! Claude owns its native tool loop; ev owns admission, recorded context and turns.
 use super::{
-    Arc, AtomicBool, Message, Ordering, PathBuf, Progress, Session, Settings, ToolCall, Usage,
-    json, lock, text,
+    Arc, AtomicBool, Compaction, Message, Offer, Ordering, PathBuf, Progress, ReplayTarget,
+    Request, Session, Settings, ToolCall, Usage, compaction_due, compaction_threshold, json, lock,
+    text,
 };
 
 struct ClaudeHost<'a> {
@@ -46,9 +47,29 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
     }
 }
 impl Session {
+    /// The conversation for a run of Claude Code, compacted first when it has
+    /// outgrown `threshold`, or whatever its size when that is zero.
+    fn claude_request(
+        self: &Arc<Self>,
+        compaction: Compaction<'_>,
+        target: ReplayTarget<'_>,
+        threshold: usize,
+        usage: &mut Usage,
+        cancel: &AtomicBool,
+    ) -> crate::Result<Request> {
+        let snapshot = || self.request_snapshot(target, Offer::Hosted, None);
+        let (request, records, _) = snapshot();
+        if threshold > 0 && !compaction_due(compaction.provider, &request, threshold) {
+            return Ok(request);
+        }
+        self.compact(compaction, &request, records, usage, cancel)?;
+        self.prepare_context(cancel)?;
+        Ok(snapshot().0)
+    }
     pub(crate) fn run_claude(
         self: &Arc<Self>,
         settings: &Settings,
+        compact: bool,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let (cwd, environment) = {
@@ -69,11 +90,32 @@ impl Session {
                 |path| path.to_string_lossy().into_owned(),
             ),
         };
+        // Claude Code compacts what one run adds. ev sends each run the whole
+        // conversation as one message, which only ev can shorten.
+        let writer = ev_provider::claude::Writer {
+            claude: &runtime,
+            cwd: &cwd,
+            environment: &environment,
+        };
+        let (window, requested) = ev_provider::catalog::budget(
+            &self.config.provider.home,
+            &settings.provider,
+            "claude",
+            &settings.model,
+        );
+        let threshold = compaction_threshold(window, requested);
+        let compaction = Compaction::new(&writer, window);
+        let target = ReplayTarget::new(&settings.provider, &settings.model, false);
+        if compact {
+            let connection = &settings.provider;
+            return self.compact_on_request(compaction, connection, target, Offer::Hosted, cancel);
+        }
         let mut host = ClaudeHost {
             session: self,
             turn: cancel,
         };
         let mut usage = Usage::default();
+        let mut refused = false;
         loop {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
@@ -85,7 +127,11 @@ impl Session {
             {
                 return (usage, Some(error.to_string()));
             }
-            let request = self.request_for(settings, super::Offer::Hosted, None);
+            let due = if refused { 0 } else { threshold };
+            let request = match self.claude_request(compaction, target, due, &mut usage, cancel) {
+                Ok(request) => request,
+                Err(error) => return (usage, Some(format!("compaction failed: {error}"))),
+            };
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));
             }
@@ -102,7 +148,17 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             match result {
-                Ok(spent) => usage.add(spent),
+                Ok(spent) => {
+                    refused = false;
+                    usage.add(spent);
+                }
+                Err(error)
+                    if matches!(error.cause(), ev_provider::Error::ContextLimit(_)) && !refused =>
+                {
+                    refused = true;
+                    usage.add(error.usage());
+                    continue;
+                }
                 Err(error) => {
                     usage.add(error.usage());
                     return (

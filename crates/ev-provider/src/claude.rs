@@ -109,6 +109,7 @@ impl Claude {
         request: &Request,
         cwd: &Path,
         environment: &BTreeMap<String, String>,
+        tools: bool,
     ) -> Result<Process, Error> {
         if !is_exact_model(&self.model) {
             return Err(Error::Protocol(
@@ -143,7 +144,9 @@ impl Claude {
             "--no-session-persistence",
         ]);
         command.args(["--model", &self.model, "--effort", &self.effort]);
-        if !request.instructions.is_empty() {
+        if !tools {
+            command.args(["--tools", "", "--system-prompt", &request.instructions]);
+        } else if !request.instructions.is_empty() {
             command.args(["--append-system-prompt", &request.instructions]);
         }
         command
@@ -179,8 +182,16 @@ impl Claude {
     ) -> Result<Usage, Error> {
         crate::check_cancel(cancel)?;
         let content = history(request)?;
+        let process = self.start(request, cwd, environment, true)?;
+        Self::converse(process, content, cancel, host)
+    }
+    fn converse(
+        mut process: Process,
+        content: Value,
+        cancel: &AtomicBool,
+        host: &mut dyn Host,
+    ) -> Result<Usage, Error> {
         let shared = crate::shared()?;
-        let mut process = self.start(request, cwd, environment)?;
         let mut stdin = process
             .child
             .stdin
@@ -249,6 +260,12 @@ impl Claude {
                         // pipe too, as an answer to it is being written.
                         Err(error) => {
                             crate::check_cancel(cancel)?;
+                            if frame["terminal_reason"] == "prompt_too_long" {
+                                return Err(Error::ContextLimit(
+                                    "the conversation no longer fits this Claude model".into(),
+                                )
+                                .with_usage(error.usage()));
+                            }
                             return Err(error);
                         }
                     }
@@ -261,6 +278,81 @@ impl Claude {
         drop(process);
         let _ = reader.join();
         result
+    }
+}
+/// Claude Code without tools or a transcript, for one written answer: the
+/// summary of a conversation. Its login is Claude Code's, so ev has no other
+/// way to ask the session's model.
+pub struct Writer<'a> {
+    pub claude: &'a Claude,
+    pub cwd: &'a Path,
+    pub environment: &'a BTreeMap<String, String>,
+}
+struct Answer<'a> {
+    text: String,
+    started: std::time::Instant,
+    first: Option<Duration>,
+    progress: &'a mut dyn FnMut(Progress),
+}
+impl Host for Answer<'_> {
+    fn progress(&mut self, progress: Progress) {
+        if !matches!(progress, Progress::Retry { .. }) {
+            self.first.get_or_insert_with(|| self.started.elapsed());
+        }
+        (self.progress)(progress);
+    }
+    fn record(&mut self, message: Message, _failed: bool) -> Result<(), Error> {
+        if message.role == "assistant" {
+            self.text.push_str(&message.text);
+        }
+        Ok(())
+    }
+    fn approve(
+        &mut self,
+        _call: &ToolCall,
+        _cancel: &AtomicBool,
+    ) -> Result<Result<(), &'static str>, Error> {
+        Ok(Err(DENIED))
+    }
+}
+impl crate::Provider for Writer<'_> {
+    fn model(&self) -> &str {
+        &self.claude.model
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<crate::Response, Error> {
+        crate::check_cancel(cancel)?;
+        let content = request
+            .messages
+            .iter()
+            .map(|message| json!({"type":"text","text":message.text}))
+            .collect();
+        let mut answer = Answer {
+            text: String::new(),
+            started: std::time::Instant::now(),
+            first: None,
+            progress,
+        };
+        let process = self
+            .claude
+            .start(request, self.cwd, self.environment, false)?;
+        let usage = Claude::converse(process, content, cancel, &mut answer)?;
+        Ok(crate::Response {
+            message: Message {
+                role: "assistant".into(),
+                text: answer.text,
+                ..Message::default()
+            },
+            usage,
+            stats: crate::Stats {
+                first_output: answer.first.unwrap_or_default(),
+                ..crate::Stats::default()
+            },
+        })
     }
 }
 struct RunCompletion<'a>(&'a Signals);
@@ -440,8 +532,7 @@ pub fn history(request: &Request) -> Result<Value, Error> {
     let mut used = json_len(&blocks)?;
     if used > 8 << 20 {
         return Err(Error::Protocol(
-            "Claude history exceeds 8 MiB; start a new session or fork from an earlier message"
-                .into(),
+            "Claude history exceeds 8 MiB; compact the conversation".into(),
         ));
     }
     // prefer recent visual context without encoding every historical screenshot.
