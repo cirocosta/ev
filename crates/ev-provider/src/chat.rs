@@ -646,17 +646,14 @@ impl<'a> Stream<'a> {
         {
             return Err(Error::Protocol("unsupported chat completion delta".into()));
         }
-        let text = format!(
-            "{}{}",
-            delta["content"].as_str().unwrap_or_default(),
-            delta["refusal"].as_str().unwrap_or_default()
-        );
+        let (text, thinking) = answer_parts(delta);
         let reasoning = delta["reasoning"].as_str().unwrap_or_default();
         let content = delta["reasoning_content"].as_str().unwrap_or_default();
         let calls = delta["tool_calls"].as_array();
         let output = !text.is_empty()
             || !reasoning.is_empty()
             || !content.is_empty()
+            || !thinking.is_empty()
             || calls.is_some_and(|c| !c.is_empty());
         if !self.finish.is_empty() {
             if output
@@ -681,12 +678,17 @@ impl<'a> Stream<'a> {
         if self.reasoning.len() + self.reasoning_content.len() > 4 << 20 {
             return Err(Error::Protocol("chat reasoning exceeds byte limit".into()));
         }
-        if !self.thinking && (!reasoning.is_empty() || !content.is_empty()) {
+        if !self.thinking
+            && [reasoning, content, &thinking]
+                .iter()
+                .any(|text| !text.is_empty())
+        {
             self.thinking = true;
             (self.progress)(Progress::Thinking);
         }
         // aliases describe the same readable stream; prefer reasoning_content.
-        let readable = [content, reasoning]
+        // `thinking` is shown but not replayed: it has no field to go back in.
+        let readable = [content, reasoning, &thinking]
             .into_iter()
             .find(|text| !text.is_empty());
         if let Some(readable) = readable {
@@ -854,6 +856,31 @@ impl<'a> Stream<'a> {
             },
         })
     }
+}
+/// The answer and the thinking in a delta, whose content is a string or, as
+/// Mistral streams a reasoning model, a list of typed parts.
+fn answer_parts(delta: &Value) -> (String, String) {
+    let content = &delta["content"];
+    let refusal = delta["refusal"].as_str().unwrap_or_default();
+    let texts = |parts: &Value, kind: &str| -> String {
+        let parts = parts.as_array().into_iter().flatten();
+        parts
+            .filter(|part| part["type"] == kind)
+            .filter_map(|part| part["text"].as_str())
+            .collect()
+    };
+    if !content.is_array() {
+        let answer = content.as_str().unwrap_or_default();
+        return (format!("{answer}{refusal}"), String::new());
+    }
+    let thinking = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "thinking")
+        .map(|part| texts(&part["thinking"], "text"))
+        .collect();
+    (texts(content, "text") + refusal, thinking)
 }
 /// A token count, where the provider sent one.
 fn count(value: &Value, key: &str) -> Result<Option<i64>, Error> {
@@ -1734,6 +1761,43 @@ mod tests {
             let message = stream.into_response().unwrap().message;
             assert_eq!(message.tool_calls[0].arguments, json!({}), "{arguments}");
         }
+    }
+    #[test]
+    fn an_answer_in_typed_parts_arrives_whole() {
+        let thinking =
+            |text: &str| json!({"type":"thinking","thinking":[{"type":"text","text":text}]});
+        let mut seen = Vec::new();
+        let mut cb = |progress| seen.push(progress);
+        let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+        for delta in [
+            json!({"role":"assistant","content":""}),
+            json!({"content":[thinking("why")]}),
+            json!({"content":[thinking("."), {"type":"text","text":"The "}]}),
+            json!({"content":"answer"}),
+            json!({"content":[{"type":"text","text":"."},{"type":"later"}]}),
+        ] {
+            let event = chunk(delta, Value::Null);
+            stream
+                .consume(&serde_json::to_vec(&event).unwrap())
+                .unwrap();
+        }
+        let end = chunk(json!({}), json!("stop"));
+        stream.consume(&serde_json::to_vec(&end).unwrap()).unwrap();
+        stream.consume(b"[DONE]").unwrap();
+        let message = stream.into_response().unwrap().message;
+        assert_eq!(message.text, "The answer.");
+        assert!(message.replay.is_none());
+        assert_eq!(
+            seen,
+            [
+                Progress::Thinking,
+                Progress::Reasoning("why".into()),
+                Progress::Reasoning(".".into()),
+                Progress::Text("The ".into()),
+                Progress::Text("answer".into()),
+                Progress::Text(".".into()),
+            ]
+        );
     }
     #[test]
     fn a_chunk_without_choices_before_the_answer_is_skipped() {
