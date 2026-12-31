@@ -900,7 +900,8 @@ pub struct Input {
     )]
     pub voice: Option<VoiceInput>,
     /// Who wrote the text when a person did not: [`INPUT_FROM_PARENT`],
-    /// [`INPUT_FROM_NOTIFICATION`], [`INPUT_FROM_GOAL`] or [`INPUT_FROM_SCHEDULE`]. The server sets
+    /// [`INPUT_FROM_NOTIFICATION`], [`INPUT_FROM_GITHUB_REVIEW`],
+    /// [`INPUT_FROM_GOAL`] or [`INPUT_FROM_SCHEDULE`]. The server sets
     /// it; the input command
     /// has no such field. Empty, as in journals older than the field, it
     /// reads as a person's.
@@ -940,6 +941,8 @@ pub const INPUT_FROM_PLAN: &str = "plan";
 pub const INPUT_FROM_VOICE: &str = "voice";
 /// A notification action's text, which the server wrote.
 pub const INPUT_FROM_NOTIFICATION: &str = "notification";
+/// External data from a GitHub review, never a person's instructions.
+pub const INPUT_FROM_GITHUB_REVIEW: &str = "github_review";
 /// A goal's resume or continuation prompt, which the server wrote around
 /// the objective, with the auditor's reason when one judged the turn.
 pub const INPUT_FROM_GOAL: &str = "goal";

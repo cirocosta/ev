@@ -98,11 +98,11 @@ impl Session {
             ScheduleRequest::Pause(id) => control(id, ScheduleControl::Pause, "paused"),
             // a run nobody watches must not arrange the next ones.
             ScheduleRequest::Resume(_) | ScheduleRequest::Create(_)
-                if self.answers_a_schedule() =>
+                if self.answers_unattended_input() =>
             {
                 Err(SessionError::new(
                     ErrorCode::Forbidden,
-                    "a scheduled run cannot create or resume schedules; tell the user what you would schedule",
+                    "a scheduled run or review notification cannot create or resume schedules; tell the user what you would schedule",
                 ))
             }
             ScheduleRequest::Resume(id) => control(id, ScheduleControl::Resume, "active"),
@@ -131,9 +131,9 @@ impl Session {
         }
     }
 
-    /// Whether the last input is a schedule's, not a person's. Context that
+    /// Whether the last input came from a schedule or watch. Context that
     /// ev adds has the user's role too, but is no input.
-    fn answers_a_schedule(&self) -> bool {
+    fn answers_unattended_input(&self) -> bool {
         lock(&self.inner)
             .state
             .message_records
@@ -141,7 +141,12 @@ impl Session {
             .rev()
             .map(ev_protocol::authority::MessageRecord::value)
             .find(|message| text(message, "role") == "user" && !text(message, "input").is_empty())
-            .is_some_and(|message| text(&message, "from") == ev_protocol::INPUT_FROM_SCHEDULE)
+            .is_some_and(|message| {
+                matches!(
+                    text(&message, "from"),
+                    ev_protocol::INPUT_FROM_SCHEDULE | ev_protocol::INPUT_FROM_GITHUB_REVIEW
+                )
+            })
     }
 }
 

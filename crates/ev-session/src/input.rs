@@ -117,7 +117,29 @@ impl Session {
                 "delegated provenance requires native admission",
             ));
         }
+        if input.from == ev_protocol::INPUT_FROM_GITHUB_REVIEW {
+            return Err(SessionError::invalid("review updates require a watch"));
+        }
         self.submit_receipt_inner(client, input, options.into(), false)
+    }
+
+    /// The caller holds a live watch grant through admission. A review joins
+    /// the ordinary queue even when a client still controls the busy session.
+    pub fn submit_review_notification(
+        self: &Arc<Self>,
+        incarnation: &str,
+        id: String,
+        text: String,
+    ) -> Result<Admission> {
+        let input = Input {
+            id,
+            text,
+            mode: "queue".into(),
+            from: ev_protocol::INPUT_FROM_GITHUB_REVIEW.into(),
+            ..Input::default()
+        };
+        self.submit_receipt_inner("review-watch", input, Some(incarnation).into(), false)?
+            .ok_or_else(|| SessionError::invalid("empty review update"))
     }
 
     fn check_admission_input(
@@ -182,6 +204,15 @@ impl Session {
                 .map(Some);
         }
         let mut owner = lock(&self.inner);
+        if input.from == ev_protocol::INPUT_FROM_GITHUB_REVIEW {
+            crate::schedules::check_manual_only(&owner.state.session)?;
+            if owner.state.closed {
+                return Err(SessionError::closed());
+            }
+            if owner.ending() || owner.unloaded {
+                return Err(SessionError::unavailable("session owner is changing"));
+            }
+        }
         if let Some(receipt) = self.retry_input(&mut owner, client, &input, options)? {
             return Ok(Some(receipt));
         }
@@ -208,9 +239,8 @@ impl Session {
         if input.compact {
             check_compact_request(&owner)?;
         }
-        let transfer = if scheduled(&input) {
-            // the person approved this run and it starts only when idle, so
-            // whoever holds the controls, or left holding them, does not gate it.
+        let transfer = if granted(&input) {
+            // a server grant can enqueue input without transferring control.
             Self::admit_action(&owner, client)?;
             false
         } else {
@@ -290,7 +320,7 @@ impl Session {
             && text(&pending["input"], "id") == input.id
         {
             check_resubmitted_input(&pending["input"], input, lineage.is_some())?;
-            if scheduled(input) {
+            if granted(input) {
                 Self::admit_action(owner, client)?;
             } else {
                 self.action(owner, client)?;
@@ -428,8 +458,11 @@ pub(crate) fn recorded(
 }
 
 /// Only the server writes this origin; the input command has no `from`.
-fn scheduled(input: &Input) -> bool {
-    input.from == ev_protocol::INPUT_FROM_SCHEDULE
+fn granted(input: &Input) -> bool {
+    matches!(
+        input.from.as_str(),
+        ev_protocol::INPUT_FROM_SCHEDULE | ev_protocol::INPUT_FROM_GITHUB_REVIEW
+    )
 }
 
 pub(crate) fn check_resubmitted_input(
