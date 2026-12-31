@@ -41,6 +41,33 @@ func durableLinkedMembershipIsIndependentOfFeedAndNeverReopensFinished(terminalS
     #expect(Transcript().linked.rows.isEmpty)
 }
 
+@Test func linkedRowsKeepStartOrderAndPriorSnapshots() throws {
+    var transcript = Transcript()
+    let second = String(repeating: "2", count: 32)
+    let third = String(repeating: "3", count: 32)
+    func send(_ seq: UInt64, _ action: String, _ id: String, _ status: String) throws {
+        let body = #"{"action":"\#(action)","call":"c","child":"\#(id)","status":"\#(status)"}"#
+        try transcript.apply(record(seq, body))
+    }
+
+    try send(1, "start", child, "done")
+    #expect(!transcript.linked.hasUnfinished)
+    try send(2, "start", second, "starting")
+    try send(3, "start", third, "running")
+    let before = transcript.linked.rows
+    try send(4, "start", second, "running")
+    #expect(transcript.linked.revision == 3)
+    try send(5, "update", third, "error")
+    try send(6, "update", third, "done")
+    #expect(transcript.linked.revision == 5)
+    #expect(transcript.linked.hasUnfinished)
+    try send(7, "update", second, "interrupted")
+    #expect(!transcript.linked.hasUnfinished)
+    #expect(transcript.linked.rows.map(\.id) == [child, second, third])
+    #expect(transcript.linked.rows.map(\.status) == ["done", "interrupted", "error"])
+    #expect(before.map(\.status) == ["done", "starting", "running"])
+}
+
 @Test func linkedReceiptMustEchoTheWholeOrderedSelection() throws {
     let other = String(repeating: "e", count: 32)
     let request = try #require(LinkedStatusRequest(

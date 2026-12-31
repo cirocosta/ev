@@ -31,31 +31,43 @@ public struct LinkedChild: Equatable, Identifiable, Sendable {
 }
 
 public struct LinkedChildren: Sendable {
-    private var order: [String] = []
-    private var entries: [String: LinkedChild] = [:]
+    // Children never move or disappear. Snapshots share these rows until
+    // a membership or status change, including while reply text streams.
+    private var positions: [String: Int] = [:]
+    private var unfinished = 0
+    public private(set) var rows: [LinkedChild] = []
     public private(set) var revision: UInt64 = 0
-    public var rows: [LinkedChild] {
-        order.compactMap { entries[$0] }
+
+    public var hasUnfinished: Bool {
+        unfinished > 0
     }
 
     mutating func apply(_ record: DelegationRecord, seq: UInt64) {
         guard seq > 0, let id = record.child, LinkedStatusRequest.validID(id) else { return }
         switch record.action {
         case "start":
-            guard entries[id] == nil, let call = record.call, !call.isEmpty else { return }
-            entries[id] = LinkedChild(
+            guard positions[id] == nil, let call = record.call, !call.isEmpty else { return }
+            let child = LinkedChild(
                 id: id, call: call, task: record.task ?? "", machine: record.machine,
                 status: record.status ?? "", revision: seq
             )
-            order.append(id)
+            positions[id] = rows.count
+            rows.append(child)
+            if !child.finished {
+                unfinished += 1
+            }
         case "update":
-            guard var child = entries[id], !child.finished else { return }
+            guard let index = positions[id], !rows[index].finished else { return }
+            var child = rows[index]
             child.status = record.status ?? ""
             if let machine = record.machine, !machine.isEmpty {
                 child.machine = machine
             }
             child.revision = seq
-            entries[id] = child
+            rows[index] = child
+            if child.finished {
+                unfinished -= 1
+            }
         default: return // pause is a delivery fact, not child activity.
         }
         revision = seq

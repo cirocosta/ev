@@ -40,6 +40,7 @@ import Testing
             planning: false,
             waiting: 0,
             children: [],
+            hasUnfinishedChildren: false,
             reports: [:],
             goal: nil,
             checklist: nil,
