@@ -6,4 +6,5 @@
 --wrap-arguments before-first
 --wrap-parameters before-first
 --wrap-collections before-first
---exclude build,*.xcodeproj
+# Keep excluding old ignored build artifacts on existing checkouts.
+--exclude build,EvKit/.build,*.xcodeproj
