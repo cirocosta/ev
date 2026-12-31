@@ -1600,8 +1600,7 @@ impl Service {
             let path = format!("/pulls/{}/reviews", request.number?);
             let mut found = None;
             let mut last = None;
-            let mut page = 1;
-            for _ in 0..RECONCILE_PAGES {
+            for page in 1..=RECONCILE_PAGES {
                 let query = [("per_page", "100".into()), ("page", page.to_string())];
                 let answer = self.get(&access, &path, &query, "reviews").await.ok()?;
                 for row in answer.body.as_array()? {
@@ -1613,20 +1612,8 @@ impl Service {
                         }
                     }
                 }
-                let (next, reported_last) = review_pages(&answer.headers).ok()?;
-                if let (Some(prior), Some(reported)) = (last, reported_last)
-                    && prior != reported
-                {
-                    return None;
-                }
-                last = reported_last.or(last);
-                if last.is_some_and(|end| end < page || (end > page) != next.is_some()) {
-                    return None;
-                }
-                match next {
-                    Some(next) if next == page + 1 => page = next,
-                    Some(_) => return None,
-                    None => return found.map(|(_, row)| review_receipt(record, &row)),
+                if !more_reviews(&answer.headers, page, &mut last).ok()? {
+                    return found.map(|(_, row)| review_receipt(record, &row));
                 }
             }
             return None;
@@ -1851,6 +1838,27 @@ fn review_state(event: Option<&str>) -> Option<&'static str> {
         "REQUEST_CHANGES" => Some("CHANGES_REQUESTED"),
         _ => None,
     }
+}
+
+/// A partial list cannot establish either a write receipt or a watch baseline.
+pub(super) fn more_reviews(
+    headers: &reqwest::header::HeaderMap,
+    page: u32,
+    last: &mut Option<u32>,
+) -> std::result::Result<bool, ()> {
+    let (next, reported) = review_pages(headers)?;
+    if let (Some(prior), Some(end)) = (*last, reported)
+        && prior != end
+    {
+        return Err(());
+    }
+    *last = reported.or(*last);
+    if last.is_some_and(|end| end < page || (end > page) != next.is_some())
+        || next.is_some_and(|n| n != page + 1)
+    {
+        return Err(());
+    }
+    Ok(next.is_some())
 }
 
 fn review_pages(
