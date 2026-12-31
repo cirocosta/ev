@@ -26,6 +26,7 @@ mod peers;
 mod procs;
 mod providers;
 mod repositories;
+mod review_watches;
 mod routes;
 pub mod schedules;
 mod sessions;
@@ -133,6 +134,7 @@ struct Shared {
     config: Arc<Config>,
     sessions: Arc<ev_session::Manager>,
     schedule_runners: Arc<schedules::Runners>,
+    review_watches: review_watches::Watches,
     providers: Arc<ev_provider::config::Store>,
     notifications: Arc<ev_store::notify::Center>,
     notice_queue: Arc<notifications::Queue>,
@@ -270,6 +272,7 @@ where
         tokio::select! { () = warm => {}, () = wait_shutdown(stop) => {} }
     });
     let notices = notifications::start(app.clone());
+    let reviews = review_watches::start(app.clone());
     let mut listeners = tokio::task::JoinSet::new();
     let unix_router = router(app.clone());
     let unix_stop = shutdown.subscribe();
@@ -354,6 +357,7 @@ where
         .map_err(ServerError::from)
         .and_then(|result| result.map_err(Into::into));
     let notices_result = notices.await.map_err(ServerError::from);
+    let reviews_result = reviews.await.map_err(ServerError::from);
     let ssh = app.ssh.clone();
     let workers = app.workers.clone();
     let host_result = tokio::task::spawn_blocking(move || {
@@ -385,6 +389,7 @@ where
         terminals_result,
         background_result,
         notices_result,
+        reviews_result,
         host_result,
         schedules_result,
         sessions_result,
@@ -523,6 +528,7 @@ fn make_app(
         config,
         sessions,
         schedule_runners,
+        review_watches: review_watches::Watches::default(),
         providers,
         notifications,
         notice_queue,

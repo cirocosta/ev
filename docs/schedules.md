@@ -126,4 +126,56 @@ The [server](../crates/ev-server/src/schedules.rs) allows up to
 32 active and paused schedules in total. The [store](../crates/ev-store/src/interval.rs)
 keeps the revision and run budget across restarts.
 
+## Watch submitted GitHub reviews
+
+You can have the server queue one notification for each new review on
+one PR. Each input can start a model turn and incur charges, even if you
+disconnect. It waits behind the active turn and leaves control with the
+current client. The PR, state and review link are external data. They
+give no permission to act. The notification omits the reviewer's text.
+
+Choose an open session on the same [server](http-api.md#check-the-server)
+as the [GitHub connection](github.md). Set `sid` to its full ID and check
+the incarnation with `ev schedules target "$sid"`. Set `life` to that
+incarnation. Replace `owner/repo` and `123` before running this example.
+
+```sh
+socket=${EV_STATE:-"$HOME/.local/state/ev"}/ev.sock
+watches=http://localhost/v1/review-watches
+review_api() {
+    curl --silent --show-error --fail-with-body --unix-socket "$socket" \
+        -H "X-Ev-Client: review-watch-$$" -H 'Content-Type: application/json' "$@"
+}
+id=$(openssl rand -hex 16)
+body=$(jq -nc --arg id "$id" --arg sid "$sid" --arg life "$life" '{
+    id:$id, session:$sid, incarnation:$life, event:"review_submitted",
+    repository:"owner/repo", number:123
+}')
+review_api --data "$body" "$watches"
+review_api "$watches" | jq .watches
+```
+
+Retry a lost registration response with the **same** `body`. The ID stays
+reserved after cancellation. Registration records submitted reviews on
+all pages as the baseline. A draft still pending then can trigger a
+notification later. Pushes, comments on the PR and edits to an existing
+review do not trigger one. The foreground `watch_pull_request` tool still
+waits only within its call.
+
+The server polls about once a minute. It accepts up to 16 active watches
+and reads up to 10 pages of 100 reviews per PR. It reports an error for
+an incomplete list and retries without changing the baseline. It takes
+up to 32 new reviews per pass and catches up on later passes. Errors
+back off up to 15 minutes. GitHub can request a longer wait. Check
+`next_attempt` (Unix seconds), `error`, `pending` and `last_input`.
+Pending reviews await queue admission. Once admitted, an input follows
+normal queue rules, including discard on interrupted session recovery.
+
+Cancel the watch with its ID. Archiving or replacing the destination also
+ends it. A watch never follows an assistant to a new chapter.
+
+```sh
+review_api --request POST "$watches/$id/cancel"
+```
+
 [Schedule API](http-api-routes.md#schedules) | [Documentation](README.md)

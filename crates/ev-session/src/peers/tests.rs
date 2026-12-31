@@ -3361,4 +3361,15 @@ fn a_session_can_schedule_itself_but_a_scheduled_run_cannot() {
     assert_eq!(refused["failed"], true, "{refused}");
     assert!(text(&refused, "text").contains("scheduled run"));
     assert_eq!(lock(&asked.0).len(), 1);
+
+    let timer = json!({"action":"create","instruction":"again","in_seconds":600});
+    fixture
+        .script("planner")
+        .reply(call("review", "session_schedule", timer));
+    session
+        .submit_review_notification(&incarnation, new_id(), "external data".into())
+        .unwrap();
+    idle_after_turns(&session, 3);
+    assert_eq!(result_of(&session, "review")["failed"], true);
+    assert_eq!(lock(&asked.0).len(), 1);
 }

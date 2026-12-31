@@ -6,6 +6,7 @@ mod github_discussion;
 mod github_files;
 mod linked_status;
 mod named_assistants;
+mod review_watches;
 mod schedules;
 mod session_labels;
 #[cfg(target_os = "linux")]

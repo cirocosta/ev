@@ -230,6 +230,17 @@ delivery states.
 | `POST /v1/schedules/{id}/revise` | client | Replace future instructions and timing at `revision`. |
 | `POST /v1/schedules` | client | Grant a timer or ticker for a session and its observed incarnation. |
 
+## Review watches
+
+See [Watch submitted GitHub reviews](schedules.md#watch-submitted-github-reviews)
+for registration, retry and delivery.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `POST /v1/review-watches` | client | Baseline one PR for `review_submitted` and an exact session incarnation. |
+| `GET /v1/review-watches` | client | List active and cancelled watches, pending counts, errors and next attempts. |
+| `POST /v1/review-watches/{id}/cancel` | client | Stop new admissions. Inputs already queued keep their place. |
+
 ## Files and attachments
 
 See [editor reads, save conflicts and image uploads](http-files.md)

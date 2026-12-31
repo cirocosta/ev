@@ -256,6 +256,9 @@ fn table() -> Vec<Route> {
         route(M::POST, "/v1/schedules/{}/pause", CLIENT, JSON, Blocking(crate::schedules::pause)),
         route(M::POST, "/v1/schedules/{}/resume", CLIENT, JSON, Blocking(crate::schedules::resume)),
         route(M::POST, "/v1/schedules/{}/revise", CLIENT, JSON, Blocking(crate::schedules::revise)),
+        route(M::GET, "/v1/review-watches", CLIENT, Empty, Blocking(crate::review_watches::list)),
+        route(M::POST, "/v1/review-watches", CLIENT, JSON, Async(crate::review_watches::create)),
+        route(M::POST, "/v1/review-watches/{}/cancel", CLIENT, Empty, Blocking(crate::review_watches::cancel)),
         // sessions
         route(M::GET, "/v1/session-page", CLIENT, Empty, Handler::SessionPage),
         route(M::GET, "/v1/sessions", CLIENT, Empty, Handler::SessionList),
