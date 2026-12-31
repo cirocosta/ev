@@ -409,18 +409,64 @@ fn screenshot_result(text: String, image: &[u8], name: &str, blobs: &BlobStore) 
 /// leaves the servers it started for the next turn until they idle out.
 pub struct McpTools {
     manager: Mutex<ev_mcp::Manager>,
+    blobs: Option<BlobStore>,
 }
 impl McpTools {
     pub fn new(config: ev_mcp::Config, environment: BTreeMap<String, String>) -> Self {
         Self {
             manager: Mutex::new(ev_mcp::Manager::new(config, environment)),
+            blobs: None,
         }
+    }
+    /// Keep the images that servers return, and show them to the model.
+    #[must_use]
+    pub fn with_images(mut self, blobs: BlobStore) -> Self {
+        self.blobs = Some(blobs);
+        self
     }
     #[must_use]
     pub fn with_builtin(mut self, builtin: Arc<dyn ev_mcp::Builtin>) -> Self {
         let manager = self.manager.get_mut().expect("new MCP manager");
         manager.set_builtin(builtin);
         self
+    }
+
+    fn result(&self, result: ev_mcp::Result<ev_mcp::ToolResult>) -> ToolResult {
+        let result = match result {
+            Ok(result) => result,
+            Err(ev_mcp::Error::Cancelled(message)) => return ToolResult::cancelled(message),
+            Err(error) => return ToolResult::failure(error),
+        };
+        let mut shown = ToolResult {
+            text: result.text,
+            failed: result.failed,
+            data: result.data,
+            ..ToolResult::default()
+        };
+        for (index, image) in result.images.iter().enumerate() {
+            // decoded and written again, as view_artifact does, so a damaged
+            // one never joins the history.
+            let stored = ev_computer::artifact_png(image, None, None)
+                .map_err(|error| error.to_string())
+                .and_then(|(png, ..)| {
+                    let blobs = self.blobs.as_ref().ok_or("this session keeps no images")?;
+                    blobs(&png).map_err(|error| error.to_string())
+                });
+            match stored {
+                Ok(mut attachment) => {
+                    attachment.name = format!("Image {}", index + 1);
+                    shown.attachments.push(attachment);
+                }
+                Err(error) => {
+                    let _ = write!(
+                        shown.text,
+                        "\n[image {} could not be shown: {error}]",
+                        index + 1
+                    );
+                }
+            }
+        }
+        shown
     }
 
     /// Offer successful direct and nested selections in durable completion order.
@@ -549,7 +595,7 @@ impl ToolExtension for McpTools {
         };
         if let Some(target) = manager.builtin_call(&call.name, &call.arguments) {
             drop(manager);
-            return Some(mcp_result(target.and_then(|run| run(cancelled))));
+            return Some(self.result(target.and_then(|run| run(cancelled))));
         }
         if !["mcp_search", "mcp_select_tool"].contains(&call.name.as_str())
             && manager.lookup(&call.name).is_none()
@@ -630,7 +676,7 @@ impl ToolExtension for McpTools {
                         })
                     }
                     _ => {
-                        Ok(mcp_result(manager.call(&call.name, &call.arguments, cancelled)))
+                        Ok(self.result(manager.call(&call.name, &call.arguments, cancelled)))
                     }
                 }
             })()
@@ -651,19 +697,6 @@ impl ToolExtension for McpTools {
         if let Ok(mut manager) = self.manager.lock() {
             manager.close();
         }
-    }
-}
-
-fn mcp_result(result: ev_mcp::Result<ev_mcp::ToolResult>) -> ToolResult {
-    match result {
-        Ok(result) => ToolResult {
-            text: result.text,
-            failed: result.failed,
-            data: result.data,
-            ..ToolResult::default()
-        },
-        Err(ev_mcp::Error::Cancelled(message)) => ToolResult::cancelled(message),
-        Err(error) => ToolResult::failure(error),
     }
 }
 
@@ -1129,6 +1162,40 @@ mod artifact_tests {
         }
     }
 
+    #[test]
+    fn mcp_images_are_kept_or_say_why_not() {
+        let result = |tools: &McpTools, images| {
+            tools.result(Ok(ev_mcp::ToolResult {
+                text: "[image 1]\n[image 2]".into(),
+                failed: false,
+                data: None,
+                images,
+            }))
+        };
+        let png = png_fixture(8, 4);
+        let images = vec![png[..png.len() / 2].to_vec(), png];
+        let config = ev_mcp::Config {
+            profile_dir: "/nonexistent".into(),
+            workspace: "/nonexistent".into(),
+        };
+        let tools = McpTools::new(config, BTreeMap::new());
+        let unkept = result(&tools, images.clone());
+        assert_eq!(unkept.attachments.len(), 0);
+        assert!(unkept.text.ends_with("this session keeps no images]"));
+        let tools = tools.with_images(Arc::new(|data| {
+            assert!(data.starts_with(b"\x89PNG"));
+            Ok(Attachment {
+                r#ref: "kept".into(),
+                ..Attachment::default()
+            })
+        }));
+        let kept = result(&tools, images);
+        assert!(!kept.failed);
+        // the first was cut short.
+        assert!(kept.text.contains("\n[image 1 could not be shown: "));
+        assert_eq!(kept.attachments.len(), 1);
+        assert_eq!(kept.attachments[0].name, "Image 2");
+    }
     #[test]
     fn view_artifact_requires_one_source_before_io() {
         let viewer = ArtifactViewer::new(

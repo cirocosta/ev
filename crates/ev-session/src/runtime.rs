@@ -460,7 +460,8 @@ impl Session {
                         workspace: cwd.clone(),
                     },
                     self.config.provider.environment.clone(),
-                );
+                )
+                .with_images(blobs);
                 let mcp = if let Some(github) = &self.config.github {
                     let session = Arc::downgrade(self);
                     mcp.with_builtin(Arc::new(

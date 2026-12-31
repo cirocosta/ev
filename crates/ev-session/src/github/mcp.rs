@@ -1350,6 +1350,7 @@ fn reply(value: Value) -> Result<ToolResult> {
             text,
             failed: false,
             data: Some(value),
+            images: Vec::new(),
         });
     }
     if text.len() > 2 << 20 {
@@ -1362,6 +1363,7 @@ fn reply(value: Value) -> Result<ToolResult> {
         text: summary.to_string(),
         failed: false,
         data: Some(value),
+        images: Vec::new(),
     })
 }
 
