@@ -86,7 +86,11 @@ impl Session {
         let fence = self
             .admit_cascade(client, expected_turn, confirmation, None)?
             .ok_or_else(SessionError::closed)?;
-        self.cancel_work(&lock(&self.inner));
+        {
+            let mut owner = lock(&self.inner);
+            owner.interrupted = owner.state.turn.is_some();
+            self.cancel_work(&owner);
+        }
         fence.stop_children()
     }
 

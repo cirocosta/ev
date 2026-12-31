@@ -406,6 +406,9 @@ struct Inner {
     controller_revision: u64,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
+    /// Someone stopped the open turn, so it ends as interrupted even if a
+    /// failed write leaves its end to a repair.
+    interrupted: bool,
     turn_goal: Option<String>,
     observed_goal: Option<(String, u64)>,
     remote_stop_generations: std::collections::HashMap<String, u64>,
@@ -422,6 +425,9 @@ struct Inner {
     refold_failed: bool,
     /// A refused opening has no worker, even if its prefix needs repair.
     opening_refusal: Option<SessionError>,
+    /// The background pass started to end stopped work and is not done, as
+    /// on a disk that filled up again meanwhile.
+    settling: bool,
     partial: String,
     thinking: Option<OpenThinking>,
     /// Ends of shells that a failed journal could not take. No other event
@@ -644,7 +650,9 @@ impl Session {
                 preparing: None,
                 broken: None,
                 refold_failed: false,
+                interrupted: false,
                 opening_refusal: None,
+                settling: false,
                 partial: String::new(),
                 thinking: None,
                 shell_ends: Vec::new(),

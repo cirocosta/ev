@@ -615,11 +615,114 @@ fn an_interrupt_ends_a_turn_that_a_failed_write_stopped() {
     let events = session.events();
     let ended = events.iter().find(|e| text(e, "type") == "turn.end");
     let ended = &ended.unwrap()["turn_end"];
-    assert_eq!(ended["status"], "error");
+    assert_eq!(ended["status"], "interrupted");
     assert!(text(ended, "error").contains("injected sync failure"));
     assert_eq!(asked(&script), ["interrupted"]);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_background_leaves_refused_input_to_its_sender() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let refused = input("refused");
+    lock(&session.inner).journal.fail_next_sync();
+    session.submit("client", refused.clone()).unwrap_err();
+    manager.settle_stopped_work();
+    assert!(lock(&session.inner).broken.is_some());
+    assert_eq!(asked(&script), Vec::<String>::new());
+    session.submit("client", refused).unwrap();
+    wait(|| session.info()["status"] == "idle" && asked(&script) == ["refused"]);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_background_ends_an_unwritten_opening_without_running_it() {
+    for full in [false, true] {
+        let script = Script::new(vec![]);
+        let (root, manager, session, _) = failed_opening(&script);
+        if full {
+            // the disk is still full, and a message arrives before the next pass.
+            lock(&session.inner).journal.fail_next_sync();
+            manager.settle_stopped_work();
+            assert!(lock(&session.inner).broken.is_some());
+            let second = Input {
+                mode: "queue".into(),
+                ..input("second")
+            };
+            session.submit("client", second).unwrap();
+            wait(|| asked(&script).len() == 2);
+            done(&session);
+            assert_eq!(asked(&script), ["first", "second"]);
+        } else {
+            manager.settle_stopped_work();
+            assert_eq!(session.info()["status"], "idle");
+            let events = session.events();
+            let ended = events.iter().find(|e| text(e, "type") == "turn.end");
+            assert_eq!(ended.unwrap()["turn_end"]["status"], "error");
+            assert_eq!(asked(&script), Vec::<String>::new());
+        }
+        assert!(lock(&session.inner).broken.is_none());
+        contiguous(&session.events());
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn the_background_goes_on_after_the_disk_fills_up_again() {
+    // each pass gets one write further.
+    for kinds_failing in [
+        &["answer"][..],
+        &["turn.end"],
+        &["discard"],
+        &["answer", "turn.end", "discard"],
+    ] {
+        let script = Script::new(vec![]);
+        let (root, manager, session) = fixture(&script);
+        {
+            let mut owner = lock(&session.inner);
+            let question = json!({"id":"q","call_id":"ask","questions":[{"question":"Which?"}]});
+            let queued = ["one", "two"].map(|text| {
+                let queued = Input {
+                    mode: "queue".into(),
+                    ..input(text)
+                };
+                ("input", "input", json!(queued))
+            });
+            let mut records = vec![start("stopped"), ("question", "question", question)];
+            records.extend(queued);
+            session
+                .append_group(&mut owner, records, AppendClass::Normal)
+                .unwrap();
+            owner.journal.fail_next_sync();
+        }
+        session.set_meta("client", title(1)).unwrap_err();
+        for kind in kinds_failing {
+            lock(&session.inner).journal.fail_sync_for(kind);
+            manager.settle_stopped_work();
+            assert!(lock(&session.inner).broken.is_some(), "{kind}");
+        }
+        manager.settle_stopped_work();
+        assert!(lock(&session.inner).broken.is_none());
+        let info = session.info();
+        assert_eq!(
+            (&info["status"], &info["question"]),
+            (&json!("idle"), &Value::Null)
+        );
+        let events = session.events();
+        contiguous(&events);
+        let count = |kind: &str| kinds(&events, kind);
+        assert_eq!(
+            (count("turn.end"), count("answer"), count("discard")),
+            (1, 1, 2)
+        );
+        assert_eq!(asked(&script), Vec::<String>::new());
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]

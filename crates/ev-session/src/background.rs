@@ -278,6 +278,7 @@ impl Background {
     /// retained per target so unrelated sessions continue.
     pub fn tick(&self, cancel: &AtomicBool) -> Result<()> {
         self.check_cancel(cancel)?;
+        self.manager.settle_stopped_work();
         let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
         let resumed = self.manager.resume_bug_reports();
         if !self.recovered.load(Ordering::Acquire) {

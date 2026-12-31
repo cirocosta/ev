@@ -1221,3 +1221,76 @@ fn a_turn_that_still_runs_is_not_abandoned() {
     });
     f.close();
 }
+
+#[test]
+fn a_child_that_a_failed_write_stopped_still_reports() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:full", 1);
+    let id = child(&parent, 0);
+    until(Duration::from_secs(10), "child followed", || {
+        recorded(&parent, &id, "running").is_some() && text(&parent.info(), "status") == "idle"
+    });
+    let stopped = f.manager.get(&id).unwrap();
+    // its answer meets a disk that is full for a moment.
+    lock(&stopped.inner).journal.fail_next_sync();
+    f.fanout.open("full");
+    until(Duration::from_secs(10), "child stopped", || {
+        let owner = lock(&stopped.inner);
+        owner.broken.is_some() && owner.cancel.is_none()
+    });
+    assert_eq!(stopped.info()["status"], "running");
+    // the disk is still full for the first pass.
+    lock(&stopped.inner).journal.fail_next_sync();
+    f.manager.settle_stopped_work();
+    assert_eq!(stopped.info()["status"], "running");
+    f.manager.settle_stopped_work();
+    assert_eq!(stopped.info()["status"], "idle");
+    until(Duration::from_secs(10), "result delivered", || {
+        delivered(&parent) == 1
+    });
+    assert!(recorded(&parent, &id, "error").is_some());
+    f.close();
+}
+
+#[test]
+fn a_parent_stopped_on_a_full_disk_starts_nothing_afterwards() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:plan-child", 1);
+    let id = child(&parent, 0);
+    until(Duration::from_secs(10), "child followed", || {
+        recorded(&parent, &id, "running").is_some() && f.fanout.started.load(Ordering::Acquire) == 1
+    });
+    // the parent's turn goes on beside its child when a write fails.
+    let turn = lock(&parent.inner).state.turn.clone().unwrap();
+    lock(&parent.inner).journal.fail_next_sync();
+    parent
+        .set_meta(
+            "client",
+            serde_json::from_value(json!({"title":"new"})).unwrap(),
+        )
+        .unwrap_err();
+    until(Duration::from_secs(10), "parent stopped", || {
+        lock(&parent.inner).cancel.is_none()
+    });
+    // someone stops it while the disk is still full.
+    lock(&parent.inner).journal.fail_next_sync();
+    parent.interrupt("client", &turn).unwrap_err();
+    f.manager.settle_stopped_work();
+    let ended = |session: &Session| {
+        session
+            .events()
+            .iter()
+            .filter(|e| text(e, "type") == "turn.end")
+            .map(|e| text(&e["turn_end"], "status").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ended(&parent), ["interrupted"]);
+    // its child still finishes, and its result waits for the next message.
+    f.fanout.open("plan-child");
+    until(Duration::from_secs(10), "child done", || {
+        recorded(&parent, &id, "done").is_some()
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!((delivered(&parent), ended(&parent).len()), (0, 1));
+    f.close();
+}
