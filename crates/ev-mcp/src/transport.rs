@@ -42,6 +42,9 @@ pub(crate) enum Failure {
     /// An HTTP server no longer knows the session the request named, so it
     /// ran nothing; the connection can initialize again.
     Expired(Error),
+    /// A 400 to a request that named a session, which some servers answer
+    /// for one they don't know; it may as well be about the request.
+    MaybeExpired(Error),
 }
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
@@ -59,6 +62,7 @@ impl From<Failure> for Error {
             | Failure::HttpErrorReply { reason: error, .. }
             | Failure::Unknown(error)
             | Failure::Expired(error)
+            | Failure::MaybeExpired(error)
             | Failure::Reported { reason: error, .. } => error,
         }
     }
@@ -220,12 +224,18 @@ impl Connection {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Value> {
+        let named = matches!(&self.transport, Transport::Http(http) if http.session.is_some());
         let reply = match self.exchange(method, params.clone(), timeout, cancel) {
             // a first listing is safe to repeat in a new session; a call is
             // not, and a later page's cursor belongs to the old session.
-            Err(Failure::Expired(_))
-                if method == "tools/list" && params.get("cursor").is_none() =>
-            {
+            Err(
+                Failure::Expired(_)
+                | Failure::MaybeExpired(_)
+                | Failure::HttpErrorReply {
+                    status: reqwest::StatusCode::BAD_REQUEST,
+                    ..
+                },
+            ) if named && method == "tools/list" && params.get("cursor").is_none() => {
                 self.initialize_again(cancel)?;
                 self.exchange(method, params, timeout, cancel)?
             }
@@ -668,6 +678,9 @@ async fn refused(
     // 404; one carrying a JSON-RPC reply was answered above.
     if named && status == reqwest::StatusCode::NOT_FOUND {
         return Failure::Expired(err("MCP HTTP status 404 for the session"));
+    }
+    if named && status == reqwest::StatusCode::BAD_REQUEST {
+        return Failure::MaybeExpired(error);
     }
     if oauth_rejection {
         Failure::Unauthorized {

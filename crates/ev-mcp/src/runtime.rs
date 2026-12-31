@@ -554,7 +554,7 @@ impl Manager {
         let warning = "the call may have taken effect; check its outcome before repeating it";
         let mut recovery = None;
         let message = match failure {
-            Failure::Refused(reason) => {
+            Failure::Refused(reason) | Failure::MaybeExpired(reason) => {
                 return Err(err(format!(
                     "MCP server {server} refused the call: {reason}"
                 )));
@@ -2000,6 +2000,17 @@ done
     }
     #[test]
     fn an_expired_http_session_is_initialized_again_for_the_listing() {
+        // the last two are the SDK example's answer to an unknown session,
+        // without and with the request's ID.
+        for (status, id) in [
+            ("404 Not Found", None),
+            ("400 Bad Request", Some(false)),
+            ("400 Bad Request", Some(true)),
+        ] {
+            expired_session_is_replaced(status, id);
+        }
+    }
+    fn expired_session_is_replaced(status: &'static str, id: Option<bool>) {
         let (_dir, config) = fixture();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -2033,8 +2044,14 @@ done
                             .into()
                     }
                     "tools/list" if session == "s1" && listed_s1 > 0 => {
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            .into()
+                        let body = id.map_or(String::new(), |same| {
+                            let id = if same { value["id"].clone() } else { Value::Null };
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Bad Request: No valid session ID provided"}}).to_string()
+                        });
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
                     }
                     "tools/list" => {
                         listed_s1 += usize::from(session == "s1");
