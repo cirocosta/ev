@@ -199,7 +199,30 @@ impl<'a> Budget<'a> {
     }
 }
 
+/// The first frame of a GIF, as a PNG. Every model with image input takes a
+/// PNG, but Gemini and Grok take no GIF, and `OpenAI` none that moves. One
+/// refused image refuses every later request too, as history repeats it.
+/// `None` when it cannot be read here, or is too large to read per request.
+fn first_frame(gif: &[u8]) -> Option<Vec<u8>> {
+    use image::{ImageFormat, ImageReader, Limits};
+    use std::io::Cursor;
+    let mut reader = ImageReader::with_format(Cursor::new(gif), ImageFormat::Gif);
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(64 << 20);
+    reader.limits(limits);
+    let mut png = Vec::new();
+    let frame = reader.decode().ok()?;
+    frame
+        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .ok()?;
+    Some(png)
+}
+
 fn image_part(mime: &str, data: &[u8], chat: bool) -> Value {
+    let still = (mime == "image/gif").then(|| first_frame(data)).flatten();
+    let (mime, data) = still
+        .as_deref()
+        .map_or((mime, data), |png| ("image/png", png));
     let encoded = base64::encoded_len(data.len(), true).expect("image fits in a string");
     let mut url = String::with_capacity("data:;base64,".len() + mime.len() + encoded);
     url.push_str("data:");
@@ -413,6 +436,51 @@ mod tests {
                 [json!({"type":"image_url","image_url":{"url":expected}})]
             );
         }
+    }
+    #[test]
+    fn a_gif_is_shown_as_a_png_of_its_first_frame() {
+        use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+        let colors = [Rgba([255, 0, 0, 255]), Rgba([0, 0, 255, 255])];
+        let mut gif = Vec::new();
+        GifEncoder::new(&mut gif)
+            .encode_frames(colors.map(|color| {
+                Frame::from_parts(
+                    RgbaImage::from_pixel(3, 2, color),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(100, 1),
+                )
+            }))
+            .unwrap();
+        let shown = |data: Vec<u8>, chat| {
+            let request = Request {
+                messages: vec![Arc::new(Message {
+                    role: "user".into(),
+                    attachments: vec![Attachment {
+                        mime: "image/gif".into(),
+                        ..image(0)
+                    }],
+                    ..Message::default()
+                })],
+                blobs: Some(Arc::new(move |_: &str| Ok(data.clone()))),
+                ..Request::default()
+            };
+            let part = parts_of(&request, chat, None, "model").remove(0);
+            let url = if chat {
+                &part["image_url"]["url"]
+            } else {
+                &part["image_url"]
+            };
+            url.as_str().unwrap().to_owned()
+        };
+        for chat in [true, false] {
+            let url = shown(gif.clone(), chat);
+            let png = url.strip_prefix("data:image/png;base64,").unwrap();
+            let png = image::load_from_memory(&STANDARD.decode(png).unwrap()).unwrap();
+            assert_eq!(png.to_rgba8(), RgbaImage::from_pixel(3, 2, colors[0]));
+        }
+        // one that cannot be read goes as it is, for the provider to judge.
+        assert!(shown(b"GIF89a".to_vec(), true).starts_with("data:image/gif;"));
     }
     #[test]
     fn latest_images_are_loaded_and_missing_blobs_become_notes() {

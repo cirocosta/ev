@@ -1487,6 +1487,7 @@ dependencies = [
  "futures-util",
  "http",
  "httpdate",
+ "image",
  "nix 0.31.3",
  "reqwest",
  "serde",
