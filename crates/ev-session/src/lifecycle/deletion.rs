@@ -79,9 +79,19 @@ impl Manager {
                 Err(error) => return Err(error.into()),
             }
         }
+        self.check_dependents(id, &description)?;
+        let volume = self.session_volume_for_delete(
+            id,
+            text(&description["volume"], "handle"),
+            text(&description, "cwd"),
+        )?;
+        if let Some(volume) = &volume {
+            // A session preparing from this checkout can have a sibling cwd.
+            // Leave the journal readable until that consumer has finished.
+            self.check_reclaim_users(id, &volume.path)?;
+        }
         // a deleted session never loads again with the environment it had.
         lock(&self.environments).remove(id);
-        self.check_dependents(id, &description)?;
         {
             let mut owner = lock(&session.inner);
             if owner.state.delete.is_none() {
@@ -101,7 +111,10 @@ impl Manager {
         }
         session.shutdown()?;
         session.remove_bug_receipts()?;
-        let retired = self.retire_session_volume(&description)?;
+        let retired = match volume {
+            Some(volume) => self.retire_session_volume(&volume)?,
+            None => None,
+        };
         self.remove_deleted_session(&session, id)?;
         // removing a large volume's data must not hold up other sessions.
         drop(operation);

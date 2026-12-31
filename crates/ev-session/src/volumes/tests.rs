@@ -606,27 +606,41 @@ fn creation_ownership_is_not_recovered_after_interrupted_publication() {
     fs::remove_dir_all(input).unwrap();
 }
 
-#[test]
-fn delete_removes_a_workspace_that_archive_cannot_prove() {
-    let fixture = Fixture::new();
+fn interrupted_workspace(fixture: &Fixture) -> Arc<Session> {
     let inputs = json!([{"name":"app","repository":fixture.source,"branch":"main"}]);
     let id = new_id();
     INTERRUPT_AFTER_PUBLISH.with(|flag| flag.set(true));
     assert!(fixture.create(&id, &inputs).is_err());
-    let session = fixture.create(&id, &inputs).unwrap();
+    fixture.create(&id, &inputs).unwrap()
+}
+
+fn pending_archive(fixture: &Fixture, session: &Arc<Session>) -> SessionError {
+    let archive = ev_protocol::ArchiveRequest {
+        discard_owned_volume: true,
+        expected_incarnation: Some(text(&session.info(), "incarnation").to_owned()),
+        ..Default::default()
+    };
+    let error = fixture
+        .manager
+        .archive_session(session, "client", archive, |_| {})
+        .unwrap_err();
+    assert!(session.is_closed());
+    assert_eq!(
+        lock(&session.inner).state.archive_volume_cleanup(),
+        Some("pending")
+    );
+    error
+}
+
+#[test]
+fn delete_removes_a_workspace_that_archive_cannot_prove() {
+    let fixture = Fixture::new();
+    let session = interrupted_workspace(&fixture);
+    let id = session.id();
     let path = cwd(&session);
     for _ in 0..2 {
-        let archive = ev_protocol::ArchiveRequest {
-            discard_owned_volume: true,
-            expected_incarnation: Some(text(&session.info(), "incarnation").to_owned()),
-            ..Default::default()
-        };
-        let error = fixture
-            .manager
-            .archive_session(&session, "client", archive, |_| {})
-            .unwrap_err();
+        let error = pending_archive(&fixture, &session);
         assert!(error.message.contains("Delete the session"), "{error}");
-        assert!(session.is_closed());
         assert!(path.exists());
     }
     drop(session);
@@ -636,6 +650,32 @@ fn delete_removes_a_workspace_that_archive_cannot_prove() {
         fixture.manager.get(&id).err().unwrap().code,
         ErrorCode::NotFound
     );
+}
+
+#[test]
+fn delete_rechecks_a_workspace_replaced_after_admission() {
+    let fixture = Fixture::new();
+    let session = interrupted_workspace(&fixture);
+    pending_archive(&fixture, &session);
+    let handle = header(&session).handle;
+    let store = fixture.manager.volume_store().unwrap();
+    BEFORE_FENCED_VOLUME_LOCK.set(Some(Box::new(move || {
+        store.destroy(&handle).unwrap();
+        let upload = store
+            .create(&Spec {
+                handle,
+                labels: BTreeMap::from([("origin".into(), "upload".into())]),
+            })
+            .unwrap();
+        fs::write(upload.path.join("keep"), "new checkout").unwrap();
+    })));
+    for _ in 0..2 {
+        assert!(fixture.manager.delete(&session.id()).is_err());
+        assert_eq!(
+            fs::read_to_string(cwd(&session).join("keep")).unwrap(),
+            "new checkout"
+        );
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

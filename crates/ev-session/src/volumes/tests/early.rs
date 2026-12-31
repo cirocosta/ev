@@ -57,6 +57,59 @@ fn app(fixture: &Fixture, branch: &str) -> Value {
     json!([{"name":"app","repository":fixture.source,"branch":branch}])
 }
 
+fn failed_checkout(fixture: &Fixture, repository: &Path) -> Arc<Session> {
+    let id = new_id();
+    let inputs = json!([{"name":"app","repository":repository,"branch":"missing"}]);
+    let cancel = CancellationToken::new();
+    assert!(start(fixture, &id, &inputs, &cancel, &|_| {}, &|_| {}).is_err());
+    fixture.manager.get(&id).unwrap()
+}
+
+#[test]
+fn delete_keeps_an_upload_beside_a_failed_checkout() {
+    let fixture = Fixture::new();
+    let session = failed_checkout(&fixture, &fixture.source);
+    let upload = fixture
+        .manager
+        .volume_store()
+        .unwrap()
+        .create(&Spec {
+            handle: header(&session).handle,
+            labels: BTreeMap::from([("origin".into(), "upload".into())]),
+        })
+        .unwrap();
+    fs::write(upload.path.join("keep"), "unrelated").unwrap();
+    let error = pending_archive(&fixture, &session);
+    assert!(!error.message.contains("Delete the session"), "{error}");
+    assert!(fixture.manager.delete(&session.id()).is_err());
+    assert_eq!(
+        fs::read_to_string(upload.path.join("keep")).unwrap(),
+        "unrelated"
+    );
+    assert!(lock(&session.inner).state.delete.is_none());
+}
+
+#[test]
+fn delete_waits_for_a_session_preparing_from_the_retained_checkout() {
+    let fixture = Fixture::new();
+    let session = interrupted_workspace(&fixture);
+    let source = cwd(&session).join("app");
+    let other = failed_checkout(&fixture, &source);
+    let reader = other.id();
+    assert!(
+        pending_archive(&fixture, &session)
+            .message
+            .contains(&reader)
+    );
+    let error = fixture.manager.delete(&session.id()).unwrap_err();
+    assert!(error.message.contains(&reader), "{error}");
+    assert!(lock(&session.inner).state.delete.is_none());
+    assert!(source.exists());
+    fixture.close(&other);
+    fixture.manager.delete(&session.id()).unwrap();
+    assert!(!source.exists());
+}
+
 fn kinds(session: &Session) -> Vec<String> {
     lock(&session.inner)
         .journal

@@ -257,10 +257,9 @@ impl Manager {
                 owner.state.workspace_ready(),
             )
         };
-        let volumes = self.volume_store()?;
         let retired = if phase == "retired" {
             Some(
-                volumes
+                self.volume_store()?
                     .resume_created_retirement(binding.as_ref().ok_or_else(|| {
                         SessionError::conflict("retired volume has no creation evidence")
                     })?)
@@ -269,19 +268,20 @@ impl Manager {
         } else {
             self.check_reclaim_users(&id, std::path::Path::new(&cwd))?;
             if let Some(binding) = &binding {
-                volumes
+                self.volume_store()?
                     .retire_created_now(binding)
                     .map_err(crate::error::dirty_as_conflict)?
-            } else if !ready
-                && !volumes
-                    .has_workspace_entry(&handle)
-                    .map_err(crate::error::dirty_as_conflict)?
+            } else if self
+                .session_volume_for_delete(&id, &handle, &cwd)?
+                .is_some()
             {
-                None
-            } else {
                 return Err(SessionError::conflict(
-                    "session volume creation ownership cannot be verified; workspace retained. Delete the session to remove both",
+                    "ev could not verify workspace creation and kept the files. Delete the session to remove its files and history",
                 ));
+            } else if ready {
+                return Err(SessionError::conflict("the session workspace is missing"));
+            } else {
+                None
             }
         };
         drop(operation);
