@@ -8,6 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 pub(super) struct Protocol<'a> {
     pub writer: &'a mut dyn Write,
@@ -65,6 +66,7 @@ impl Protocol<'_> {
                     self.initialized = true;
                 }
             }
+            "system" if frame["subtype"] == "api_retry" => self.retry(frame),
             "control_request" => self.control(frame)?,
             "stream_event" => self.stream(&frame["event"]),
             "assistant" | "user" => self.message(kind, &frame["message"])?,
@@ -173,6 +175,31 @@ impl Protocol<'_> {
         Ok(
             json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":if denied.is_none(){"allow"}else{"deny"},"permissionDecisionReason":denied.unwrap_or("approved in ev")}}),
         )
+    }
+    /// Claude Code repeats a refused or lost call itself, up to 10 times over
+    /// some three minutes, and says so before each wait.
+    fn retry(&mut self, frame: &Value) {
+        let number = |key: &str| frame[key].as_u64().unwrap_or_default();
+        let count = |key: &str| usize::try_from(number(key)).unwrap_or_default();
+        let status = u16::try_from(number("error_status")).unwrap_or_default();
+        let error = if status == 0 {
+            Error::Transport("Claude Code could not reach its provider".into())
+        } else {
+            Error::Provider {
+                status,
+                code: frame["error"].as_str().unwrap_or_default().into(),
+                message: "Claude Code repeats the call".into(),
+                retry_after: None,
+            }
+        };
+        self.host.progress(Progress::Retry {
+            // it counts the retries, and ev the attempts.
+            attempt: count("attempt") + 1,
+            delay: Duration::from_millis(number("retry_delay_ms")),
+            error: error.to_string(),
+            limit: Some(count("max_retries") + 1),
+            reason: crate::retry_reason(&error),
+        });
     }
     fn stream(&mut self, event: &Value) {
         if event["type"] == "message_start" {
@@ -410,11 +437,24 @@ mod tests {
         deny: Option<&'static str>,
         failures: Vec<bool>,
         reasoning: Vec<String>,
+        retries: Vec<(usize, Option<usize>, Duration, ev_protocol::RetryReason)>,
+        retry_errors: Vec<String>,
     }
     impl Host for TestHost {
         fn progress(&mut self, p: Progress) {
             if let Progress::Reasoning(text) = &p {
                 self.reasoning.push(text.clone());
+            }
+            if let Progress::Retry {
+                attempt,
+                delay,
+                error,
+                limit,
+                reason,
+            } = &p
+            {
+                self.retries.push((*attempt, *limit, *delay, *reason));
+                self.retry_errors.push(error.clone());
             }
             if let Progress::Text(text) = p {
                 self.text.push_str(&text);
@@ -487,6 +527,30 @@ mod tests {
         );
         // a denied call still accepts only an error result.
         assert!(consume(&mut host, &mut writer, vec![tool_result(false)]).is_err());
+    }
+    #[test]
+    fn claude_codes_own_retries_are_shown_like_ev_s() {
+        use ev_protocol::RetryReason;
+        let retry = |attempt: u64, status: Value, error: &str| json!({"type":"system","subtype":"api_retry","attempt":attempt,"max_retries":10,"retry_delay_ms":1093,"error_status":status,"error":error});
+        let (host, _) = run(vec![
+            json!({"type":"system","subtype":"status","status":"requesting"}),
+            retry(1, json!(529), "overloaded"),
+            retry(2, json!(401), "authentication_failed"),
+            retry(3, Value::Null, "unknown"),
+        ]);
+        let delay = Duration::from_millis(1093);
+        assert_eq!(
+            host.retries,
+            [
+                (2, Some(11), delay, RetryReason::Overloaded),
+                (3, Some(11), delay, RetryReason::Http(401)),
+                (4, Some(11), delay, RetryReason::Transport),
+            ]
+        );
+        assert_eq!(
+            host.retry_errors[1],
+            "provider HTTP 401 (authentication_failed): Claude Code repeats the call"
+        );
     }
     #[test]
     fn readable_thinking_deltas_never_export_signatures() {
