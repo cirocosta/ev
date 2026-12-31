@@ -24,7 +24,7 @@ final class WorkspaceBrowser {
     private(set) var askRevision = 0
     private(set) var revealRevision = 0
     @ObservationIgnored var expanded: Set<String> = [""]
-    @ObservationIgnored private var positions: [WorkspaceDocument.Location: ReadingPlace] = [:]
+    @ObservationIgnored private var positions = ReadingHistory<WorkspaceDocument.Location, ReadingPlace>(limit: 40)
     // Keep parsed text only within this chapter. Even a cache hit needs
     // a matching file version from the daemon before it can be displayed.
     @ObservationIgnored private let recent = NSCache<NSData, SourceLines>()
@@ -154,9 +154,6 @@ final class WorkspaceBrowser {
         {
             // A diff selection names the new lines in the working file.
             place.reveal(selection)
-        }
-        if positions.count >= 40, positions[id] == nil, let oldest = positions.keys.first {
-            positions.removeValue(forKey: oldest)
         }
         positions[id] = place
         document = WorkspaceDocument(id: id, place: place, cache: recent)
