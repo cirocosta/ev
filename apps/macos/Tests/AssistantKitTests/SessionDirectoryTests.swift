@@ -226,8 +226,14 @@ private actor DirectoryServer: LocalTransport {
     await page.read(from: Daemon(http: transport)) {
         count += 1
         #expect(page.failure != nil)
+        #expect(!page.reconnecting)
     }
     #expect(count == 1)
+    await page.read(from: book.daemon)
+    #expect(page.view?.closed == true)
+    #expect(!page.connected)
+    #expect(!page.reconnecting)
+    #expect(page.failure == nil)
 }
 
 @Test @MainActor func `switching away preserves only answers to the same unresolved question`() async throws {
