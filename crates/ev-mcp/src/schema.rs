@@ -1,0 +1,218 @@
+//! The form of an MCP tool's schema that model providers accept.
+use crate::ToolDefinition;
+use serde_json::{Map, Value, json};
+
+/// Keywords that providers refuse at the top level of a tool's schema.
+const REFUSED: [&str; 5] = ["oneOf", "anyOf", "allOf", "enum", "not"];
+/// A longer rule is left out of the description; the server still checks it.
+const MAX_RULE: usize = 4 << 10;
+
+/// `tool` as a model is offered it. `OpenAI` and Anthropic refuse the whole
+/// request, and so every later turn, over one tool whose schema doesn't say
+/// `object` or that combines schemas at the top level, and `OpenAI` over one
+/// without `properties`. MCP allows all three. The properties of each part
+/// are offered together, and the description says how they combine.
+pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
+    let mut tool = tool.clone();
+    let Some(mut root) = follow(&tool.parameters, &tool.parameters) else {
+        return tool;
+    };
+    let mut rule = Map::new();
+    for name in REFUSED {
+        if let Some(part) = root.remove(name) {
+            rule.insert(name.into(), part);
+        }
+    }
+    for (name, parts) in &rule {
+        if name == "not" || name == "enum" {
+            continue;
+        }
+        // one branch is enough for `oneOf` and `anyOf`, so only what every
+        // branch requires is required.
+        let every = name == "allOf";
+        let mut common: Option<Vec<Value>> = None;
+        for part in parts.as_array().into_iter().flatten() {
+            let Some(part) = follow(part, &tool.parameters) else {
+                continue;
+            };
+            offer(&mut root, &part);
+            let required = required(&part);
+            common = Some(match common {
+                None => required,
+                Some(mut common) if every => {
+                    common.extend(required);
+                    common
+                }
+                Some(mut common) => {
+                    common.retain(|name| required.contains(name));
+                    common
+                }
+            });
+        }
+        require(&mut root, common.unwrap_or_default());
+    }
+    root.insert("type".into(), json!("object"));
+    if !root.get("properties").is_some_and(Value::is_object) {
+        root.insert("properties".into(), json!({}));
+    }
+    tool.parameters = Value::Object(root);
+    if !rule.is_empty() {
+        let rule = Value::Object(rule).to_string();
+        if rule.len() <= MAX_RULE {
+            tool.description
+                .push_str("\n\nThe arguments must also match this JSON schema: ");
+            tool.description.push_str(&rule);
+        }
+    }
+    tool
+}
+/// The fields of a schema, with those of the definition it refers to.
+fn follow(schema: &Value, document: &Value) -> Option<Map<String, Value>> {
+    let mut fields = schema.as_object()?.clone();
+    for _ in 0..8 {
+        let Some(Value::String(reference)) = fields.remove("$ref") else {
+            break;
+        };
+        let target = reference
+            .strip_prefix('#')
+            .and_then(|p| document.pointer(p));
+        let Some(target) = target.and_then(Value::as_object) else {
+            break;
+        };
+        offer(&mut fields, target);
+        require(&mut fields, required(target));
+        for (name, value) in target {
+            if !fields.contains_key(name) {
+                fields.insert(name.clone(), value.clone());
+            }
+        }
+    }
+    Some(fields)
+}
+/// Adds the properties of `part`; one with two forms may take either.
+fn offer(root: &mut Map<String, Value>, part: &Map<String, Value>) {
+    let Some(added) = part.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    let properties = root.entry("properties").or_insert_with(|| json!({}));
+    let Some(properties) = properties.as_object_mut() else {
+        return;
+    };
+    for (name, schema) in added {
+        match properties.get_mut(name) {
+            None => {
+                properties.insert(name.clone(), schema.clone());
+            }
+            Some(known) if known == schema => {}
+            Some(known) => {
+                let choices = known.as_object_mut().filter(|known| known.len() == 1);
+                match choices.and_then(|known| known.get_mut("anyOf")) {
+                    Some(Value::Array(choices)) if choices.contains(schema) => {}
+                    Some(Value::Array(choices)) => choices.push(schema.clone()),
+                    _ => *known = json!({"anyOf":[known.take(), schema]}),
+                }
+            }
+        }
+    }
+}
+fn required(schema: &Map<String, Value>) -> Vec<Value> {
+    let required = schema.get("required").and_then(Value::as_array);
+    required.cloned().unwrap_or_default()
+}
+fn require(root: &mut Map<String, Value>, names: Vec<Value>) {
+    if names.is_empty() {
+        return;
+    }
+    let mut all = required(root);
+    for name in names {
+        if !all.contains(&name) {
+            all.push(name);
+        }
+    }
+    root.insert("required".into(), Value::Array(all));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn offer_of(parameters: Value) -> ToolDefinition {
+        offered(&ToolDefinition {
+            name: "t".into(),
+            description: "D".into(),
+            parameters,
+        })
+    }
+    #[test]
+    fn an_accepted_schema_is_offered_as_it_is() {
+        let schema = json!({"type":"object","$schema":"s","required":["a"],"additionalProperties":false,
+            "properties":{"a":{"anyOf":[{"type":"string"},{"type":"null"}]},"b":{"$ref":"#/$defs/b"}},"$defs":{"b":{"enum":[1]}}});
+        let offer = offer_of(schema.clone());
+        assert_eq!(offer.parameters.to_string(), schema.to_string());
+        assert_eq!(offer.description, "D");
+    }
+    #[test]
+    fn a_tool_without_parameters_has_empty_properties() {
+        let offer = offer_of(json!({"type":"object","additionalProperties":false}));
+        assert_eq!(
+            offer.parameters,
+            json!({"type":"object","additionalProperties":false,"properties":{}})
+        );
+    }
+    #[test]
+    fn a_reference_is_followed_and_keeps_its_siblings() {
+        let input = json!({"$ref":"#/$defs/a","$defs":{"a":{"$ref":"#/$defs/b"},"b":{"type":"object",
+            "properties":{"text":{"type":"string"}},"required":["text"]}},"required":["more"]});
+        let offer = offer_of(input.clone());
+        assert_eq!(
+            offer.parameters,
+            json!({"type":"object","properties":{"text":{"type":"string"}},"required":["more","text"],"$defs":input["$defs"]})
+        );
+        // a loop ends, and a target that isn't here leaves any arguments.
+        for reference in ["#", "#/$defs/none", "https://example.com/s"] {
+            let offer = offer_of(json!({"$ref":reference})).parameters;
+            assert_eq!(offer["type"], "object", "{offer}");
+            assert!(offer["properties"].is_object(), "{offer}");
+        }
+    }
+    #[test]
+    fn alternatives_are_offered_together_and_described() {
+        let branches = json!([
+            {"properties":{"id":{"type":"string"},"kind":{"const":"a"}},"required":["id","kind"]},
+            {"$ref":"#/$defs/b"},
+        ]);
+        let b = json!({"type":"object","properties":{"query":{"type":"string"},"kind":{"const":"b"}},"required":["query","kind"]});
+        for name in ["oneOf", "anyOf"] {
+            let offer = offer_of(json!({name:branches,"$defs":{"b":b}}));
+            assert_eq!(
+                offer.parameters,
+                json!({"type":"object","$defs":{"b":b},"required":["kind"],"properties":{
+                    "id":{"type":"string"},"query":{"type":"string"},"kind":{"anyOf":[{"const":"a"},{"const":"b"}]}}})
+            );
+            assert_eq!(
+                offer.description,
+                format!(
+                    "D\n\nThe arguments must also match this JSON schema: {}",
+                    json!({name:branches})
+                )
+            );
+        }
+    }
+    #[test]
+    fn every_part_of_all_of_is_required() {
+        let offer = offer_of(
+            json!({"type":"object","properties":{"a":{}},"required":["a"],"allOf":[
+            {"properties":{"b":{}},"required":["b"]},{"properties":{"c":{}},"required":["c"]}]}),
+        );
+        assert_eq!(
+            offer.parameters,
+            json!({"type":"object","properties":{"a":{},"b":{},"c":{}},"required":["a","b","c"]})
+        );
+    }
+    #[test]
+    fn a_long_rule_is_left_to_the_server() {
+        let long = "x".repeat(MAX_RULE);
+        let offer = offer_of(json!({"type":"object","not":{"required":[long]}}));
+        assert_eq!(offer.description, "D");
+        assert_eq!(offer.parameters, json!({"type":"object","properties":{}}));
+    }
+}

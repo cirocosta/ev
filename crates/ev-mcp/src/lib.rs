@@ -3,6 +3,7 @@ mod config;
 mod idle;
 mod oauth;
 mod runtime;
+mod schema;
 mod transport;
 
 pub use config::{Config, Entry, OAuthConfig, Server, decode};

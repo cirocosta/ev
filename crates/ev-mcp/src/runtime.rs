@@ -444,7 +444,13 @@ impl Manager {
             self.active
                 .retain(|s| s.entry.is_none() || peers.contains_key(&s.server));
         }
-        self.active.iter().map(|s| s.spec.clone()).collect()
+        self.active
+            .iter()
+            .map(|selected| match selected.entry {
+                Some(_) => crate::schema::offered(&selected.spec),
+                None => selected.spec.clone(),
+            })
+            .collect()
     }
     pub fn lookup(&self, name: &str) -> Option<(&str, &str)> {
         if self.closed {
