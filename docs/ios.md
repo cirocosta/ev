@@ -136,7 +136,8 @@ make -C apps/ios test
 make -C apps/ios test-app SIMULATOR='iPhone 18 Pro'
 ```
 
-The first command tests [EvKit](../apps/apple/EvKit) on the Mac. The
+The first command tests [EvKit](../apps/apple/EvKit) on the Mac via
+`make -C apps/apple test`. The
 second runs the app's model tests on the simulator. Neither requires
 a live server.
 
