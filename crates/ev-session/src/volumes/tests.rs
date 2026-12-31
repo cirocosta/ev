@@ -1585,7 +1585,7 @@ fn discard_owned(fixture: &Fixture, session: &Arc<Session>) -> Result<()> {
     )
 }
 
-/// A session recorded early whose Git source failed, as its branch is missing.
+/// A session recorded before the Git source failed.
 fn unprepared(fixture: &Fixture, inputs: &Value) -> Arc<Session> {
     let id = new_id();
     let error = fixture
@@ -1599,7 +1599,10 @@ fn unprepared(fixture: &Fixture, inputs: &Value) -> Arc<Session> {
         )
         .err();
     assert!(error.is_some());
-    let session = fixture.manager.get(&id).unwrap();
+    let session = fixture
+        .manager
+        .get(&id)
+        .expect("recorded before preparation");
     assert!(!cwd(&session).exists());
     session
 }
@@ -1607,6 +1610,11 @@ fn unprepared(fixture: &Fixture, inputs: &Value) -> Arc<Session> {
 #[test]
 fn archive_reclaims_beside_a_session_whose_source_failed() {
     let mut fixture = Fixture::new();
+    let missing = reqwest::Url::from_file_path(fixture.root.join("missing repo")).unwrap();
+    unprepared(
+        &fixture,
+        &json!([{"name":"app","repository":missing.as_str(),"branch":"main"}]),
+    );
     let failed = unprepared(
         &fixture,
         &json!([{"name":"app","repository":fixture.source,"branch":"missing"}]),
@@ -1648,9 +1656,14 @@ fn archive_keeps_a_workspace_that_an_unprepared_session_reads() {
     let checkout = path.join("app");
     let handle = text(&session.info()["volume"], "handle").to_owned();
     let url = format!("file://{}", checkout.display());
+    let local = format!("file://localhost{}", checkout.display());
+    let alias = fixture.root.join("alias");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
     for inputs in [
         json!([{"name":"app","repository":checkout,"branch":"missing"}]),
         json!([{"name":"app","repository":url,"branch":"missing"}]),
+        json!([{"name":"app","repository":local,"branch":"missing"}]),
+        json!([{"name":"app","repository":alias.join("missing"),"branch":"main"}]),
         json!([
             {"name":"copy","volume":handle,"path":"app"},
             {"name":"app","repository":fixture.source,"branch":"missing"},
