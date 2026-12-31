@@ -294,6 +294,10 @@ impl Session {
         if self.blob(&reference).is_ok() {
             return Ok(description);
         }
+        // a tool's own image was encoded here; an uploaded file may be damaged.
+        if expected.is_some() {
+            check_pixels(data)?;
+        }
         let used = fs::read_dir(&directory)?
             .filter_map(std::result::Result::ok)
             .filter_map(|e| e.metadata().ok())
@@ -408,6 +412,23 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
 
 fn valid_reference(reference: &str) -> bool {
     ev_protocol::is_lower_hex(reference, 64)
+}
+/// Refuses an image whose pixels cannot be read, like a file cut short. Its
+/// header still gives a size, but a provider refuses the request that shows
+/// it, and every later one, as history repeats the image.
+fn check_pixels(data: &[u8]) -> Result<()> {
+    use image::ImageError;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    match reader.decode() {
+        Err(ImageError::Decoding(_) | ImageError::IoError(_)) => Err(SessionError::invalid(
+            "attachment is damaged or incomplete; save the image again and attach the new file",
+        )),
+        // one too large or unusual to decode here may still suit a provider.
+        _ => Ok(()),
+    }
 }
 pub(crate) fn describe(data: &[u8]) -> Result<Value> {
     let format = image::guess_format(data)

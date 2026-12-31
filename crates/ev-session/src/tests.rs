@@ -508,6 +508,31 @@ fn a_corrupt_stored_attachment_is_repaired_by_the_next_upload() {
 }
 
 #[test]
+fn an_upload_cut_short_is_refused_before_it_joins_the_history() {
+    use image::ImageEncoder as _;
+    let (_root, _manager, session) = fixture(&Script::new(Vec::new()));
+    let incarnation = crate::text(&lock(&session.inner).state.session, "incarnation").to_owned();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[90; 64 * 64 * 3], 64, 64, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut flipped = png.clone();
+    flipped[png.len() / 2] ^= 0xff;
+    // both have a header that gives a size.
+    for damaged in [&png[..png.len() - 20], &flipped[..]] {
+        assert_eq!(crate::blobs::describe(damaged).unwrap()["width"], 64);
+        let refused = session.put_blob_guarded(damaged, &incarnation).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Invalid);
+        assert!(
+            refused.message.contains("damaged or incomplete"),
+            "{refused}"
+        );
+    }
+    let stored = session.put_blob_guarded(&png, &incarnation).unwrap();
+    assert_eq!(stored["width"], 64);
+}
+
+#[test]
 fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
     let script = Script::new(vec![]);
     script.release.store(false, Ordering::Release);
