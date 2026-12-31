@@ -136,7 +136,10 @@ package final class Page: Identifiable {
             connection = .reconnecting
         case let .conversation(current):
             guard current.target == target else { throw DaemonError.invalid("Different chapter.") }
-            if view?.controller != current.controller || current.closed {
+            // A reconnect can replace an unread control event. Reconcile
+            // the release list on the first live frame even if the cached
+            // controller already matches it.
+            if !connected || controller != current.controller || current.closed {
                 await daemon.control.update(target, held: !current.closed && current.controller == daemon.client)
                 try Task.checkCancellation()
             }
