@@ -153,6 +153,45 @@ import Testing
     }
 }
 
+@Test func `reading a position leaves its age alone and clearing it frees its slot`() {
+    var history = ReadingHistory<String, Int>(limit: 2)
+    history["first"] = 1
+    history["second"] = 2
+    #expect(history["first"] == 1)
+    history["third"] = 3
+    #expect(history["first"] == nil)
+    history["third"] = nil
+    history["fourth"] = 4
+    #expect(history["second"] == 2)
+    history.clear()
+    #expect(history["second"] == nil)
+    #expect(history["fourth"] == nil)
+}
+
+@Test @MainActor func `workspace keeps recently reopened files when the history fills`() async throws {
+    try await withBrowser { _, _, browser in
+        @MainActor func open(_ index: Int, diff: Bool = false) throws -> ReadingPlace {
+            browser.open(FileReference("File\(index).swift"), diff: diff)
+            return try #require(browser.document?.place)
+        }
+
+        let places = try (0 ..< 40).map { try open($0) }
+        #expect(try open(0) === places[0])
+        for index in 40 ..< 48 {
+            _ = try open(index)
+        }
+        // Revisiting 0 moved it behind 39. Only 1 through 8 should be gone.
+        for index in [0] + Array(9 ..< 40) {
+            #expect(try open(index) === places[index])
+        }
+        #expect(try open(1) !== places[1])
+        let diff = try open(0, diff: true)
+        #expect(diff !== places[0])
+        #expect(try open(0) === places[0])
+        #expect(try open(0, diff: true) === diff)
+    }
+}
+
 @Test @MainActor func `workspace checks versions before reuse`() async throws {
     try await withBrowser { http, _, browser in
         let file = FileReference("Source.swift", lines: 1 ... 2)
