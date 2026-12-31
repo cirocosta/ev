@@ -33,12 +33,14 @@ mod logs;
 pub(crate) mod mcp;
 mod review;
 mod search;
+mod submitted;
 mod warm;
 mod write_reason;
 mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
 
 pub use review::ReviewComment;
+pub use submitted::{ReviewPoll, ReviewSnapshot, SubmittedReview};
 pub use writes::{OperationRequest, Phase};
 
 /// The settings file, `$EV_HOME/github.json`.
