@@ -5,9 +5,9 @@ mod audits;
 #[cfg(test)]
 mod goal_supervisor;
 use crate::{
-    Arc, AtomicBool, AuthoritativeState, Condvar, Duration, HashMap, Inner, Journal, Manager,
-    Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, clip, fs, journal,
-    json, lock, new_id, text, validate_id,
+    Arc, AtomicBool, AuthoritativeState, Condvar, Duration, ErrorCode, HashMap, Inner, Journal,
+    Manager, Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, clip, fs,
+    journal, json, lock, new_id, text, validate_id,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use ev_protocol::{Jitter, Label, Time, model};
@@ -344,7 +344,11 @@ impl Background {
                 if !self.due(&listed, previous.as_ref()) {
                     continue;
                 }
-                let session = self.manager.get(id)?;
+                let Some(session) =
+                    self.open_target("label", id, &listed, previous.as_ref(), cancel)?
+                else {
+                    continue;
+                };
                 let mut marker = {
                     let owner = lock(&session.inner);
                     if label_eligible(&owner).is_err() {
@@ -374,6 +378,28 @@ impl Background {
         }
         self.tick_audits(&sessions, cancel)?;
         Ok(())
+    }
+    /// Open one target of a pass. Answers none when it went away since it was
+    /// listed. A failure is kept with the target, which waits as after any
+    /// other, and does not end the pass for the sessions after it.
+    fn open_target(
+        &self,
+        routine: &str,
+        id: &str,
+        marker: &str,
+        previous: Option<&RunResult>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Arc<Session>>> {
+        match self.manager.get(id) {
+            Ok(session) => Ok(Some(session)),
+            Err(error) => {
+                self.check_cancel(cancel)?;
+                if !matches!(error.code, ErrorCode::NotFound | ErrorCode::Closed) {
+                    self.save_result(routine, id, marker, previous, Err(error))?;
+                }
+                Ok(None)
+            }
+        }
     }
     fn save_result(
         &self,
