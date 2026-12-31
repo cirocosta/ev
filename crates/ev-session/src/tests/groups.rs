@@ -359,6 +359,11 @@ fn exact_label_retry_repairs_only_its_receipt() {
     }
     assert_eq!(kinds(&session.events(), EVENT), 1);
     assert_eq!(asked(&script), Vec::<String>::new());
+    // The metadata receipt must not erase the background's obligation.
+    manager.settle_stopped_work();
+    assert_eq!(kinds(&session.events(), "turn.end"), 1);
+    assert_eq!(kinds(&session.events(), "discard"), 1);
+    assert_eq!(asked(&script), Vec::<String>::new());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -672,6 +677,41 @@ fn the_background_ends_an_unwritten_opening_without_running_it() {
 }
 
 #[test]
+fn a_fresh_message_cannot_restart_the_queue_of_a_stopped_turn() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let queued = |text| Input {
+        mode: "queue".into(),
+        ..input(text)
+    };
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append_group(
+                &mut owner,
+                vec![
+                    start("stopped"),
+                    ("input", "input", json!(queued("one"))),
+                    ("input", "input", json!(queued("two"))),
+                ],
+                AppendClass::Normal,
+            )
+            .unwrap();
+        owner.journal.fail_next_sync();
+    }
+    session.set_meta("client", title(1)).unwrap_err();
+    lock(&session.inner).journal.fail_sync_for("discard");
+    manager.settle_stopped_work();
+    assert!(lock(&session.inner).broken.is_some());
+    session.submit("client", queued("fresh")).unwrap();
+    wait(|| session.info()["status"] == "idle");
+    assert_eq!(asked(&script), ["fresh"]);
+    assert_eq!(kinds(&session.events(), "discard"), 2);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_background_goes_on_after_the_disk_fills_up_again() {
     // each pass gets one write further.
     for kinds_failing in [
@@ -697,6 +737,7 @@ fn the_background_goes_on_after_the_disk_fills_up_again() {
             session
                 .append_group(&mut owner, records, AppendClass::Normal)
                 .unwrap();
+            owner.recovery_usage.input_tokens = 37;
             owner.journal.fail_next_sync();
         }
         session.set_meta("client", title(1)).unwrap_err();
@@ -719,6 +760,12 @@ fn the_background_goes_on_after_the_disk_fills_up_again() {
             (count("turn.end"), count("answer"), count("discard")),
             (1, 1, 2)
         );
+        let end = events
+            .iter()
+            .find_map(|event| event.get("turn_end"))
+            .unwrap();
+        assert_eq!(end["usage"]["input_tokens"], 37, "{kinds_failing:?}");
+        assert_eq!(lock(&session.inner).recovery_usage.input_tokens, 0);
         assert_eq!(asked(&script), Vec::<String>::new());
         manager.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();

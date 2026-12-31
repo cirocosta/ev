@@ -40,7 +40,7 @@ impl Session {
             "session_incarnation_mismatch",
         )?;
         self.action(&owner, client)?;
-        if owner.broken.is_some() {
+        if owner.needs_storage_repair() {
             self.repair_storage(&mut owner)?;
         }
         if let Some(seq) = owner.state.view.input_source(&shell.id) {
@@ -150,6 +150,7 @@ impl Session {
     ) -> Result<()> {
         let cancel = Arc::new(AtomicBool::new(false));
         owner.cancel = Some(cancel.clone());
+        owner.interrupted = false;
         let session = self.clone();
         let spawned = thread::Builder::new()
             .name("ev-human-shell".into())

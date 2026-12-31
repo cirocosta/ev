@@ -1223,6 +1223,24 @@ fn a_turn_that_still_runs_is_not_abandoned() {
 }
 
 #[test]
+fn a_failed_local_launch_does_not_strand_a_starting_child() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("gate:unstarted", 1);
+    lock(&parent.inner).journal.fail_sync_for("delegation");
+    parent.submit("client", input("fan out")).unwrap();
+    until(Duration::from_secs(10), "parent stopped", || {
+        let owner = lock(&parent.inner);
+        owner.broken.is_some() && owner.cancel.is_none()
+    });
+    f.manager.settle_stopped_work();
+    let id = child(&parent, 0);
+    assert!(lock(&parent.inner).state.view.delegations()[0].terminal());
+    assert!(!f.manager.path(&id).exists());
+    assert_eq!(f.fanout.started.load(Ordering::Acquire), 0);
+    f.close();
+}
+
+#[test]
 fn a_child_that_a_failed_write_stopped_still_reports() {
     let f = Fixture::new();
     let parent = f.parent("gate:full", 1);
@@ -1254,6 +1272,12 @@ fn a_child_that_a_failed_write_stopped_still_reports() {
 
 #[test]
 fn a_parent_stopped_on_a_full_disk_starts_nothing_afterwards() {
+    for interrupt in [false, true] {
+        parent_stopped_on_a_full_disk(interrupt);
+    }
+}
+
+fn parent_stopped_on_a_full_disk(interrupt: bool) {
     let f = Fixture::new();
     let parent = f.parent("gate:plan-child", 1);
     let id = child(&parent, 0);
@@ -1272,9 +1296,11 @@ fn a_parent_stopped_on_a_full_disk_starts_nothing_afterwards() {
     until(Duration::from_secs(10), "parent stopped", || {
         lock(&parent.inner).cancel.is_none()
     });
-    // someone stops it while the disk is still full.
-    lock(&parent.inner).journal.fail_next_sync();
-    parent.interrupt("client", &turn).unwrap_err();
+    if interrupt {
+        // someone stops it while the disk is still full.
+        lock(&parent.inner).journal.fail_next_sync();
+        parent.interrupt("client", &turn).unwrap_err();
+    }
     f.manager.settle_stopped_work();
     let ended = |session: &Session| {
         session
@@ -1284,7 +1310,10 @@ fn a_parent_stopped_on_a_full_disk_starts_nothing_afterwards() {
             .map(|e| text(&e["turn_end"], "status").to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(ended(&parent), ["interrupted"]);
+    assert_eq!(
+        ended(&parent),
+        [if interrupt { "interrupted" } else { "error" }]
+    );
     // its child still finishes, and its result waits for the next message.
     f.fanout.open("plan-child");
     until(Duration::from_secs(10), "child done", || {

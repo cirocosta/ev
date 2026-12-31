@@ -1253,6 +1253,35 @@ fn parked_observer_survives_parent_repair_without_redispatch() {
 
 #[test]
 fn repaired_remote_start_is_refilled_without_resubmission() {
+    let (fixture, parent, entry) = failed_remote_start(false);
+    parent.repair_storage(&mut lock(&parent.inner)).unwrap();
+    assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "far");
+    let child = ev_protocol::child_id(&id_of(&parent), "repair");
+    wait(|| status_of(&parent, &child) == "error" && fixture.manager.launches.counts() == (0, 0));
+    assert!(entry.try_recv().is_err());
+    fixture.manager.shutdown().unwrap();
+}
+
+#[test]
+fn a_stopped_parent_does_not_dispatch_a_failed_remote_start() {
+    for interrupt in [false, true] {
+        let (fixture, parent, entry) = failed_remote_start(true);
+        if interrupt {
+            parent.interrupt("client", "stopped").unwrap();
+        } else {
+            fixture.manager.settle_stopped_work();
+        }
+        let child = ev_protocol::child_id(&id_of(&parent), "repair");
+        assert_eq!(status_of(&parent, &child), "error");
+        assert_eq!(fixture.manager.launches.counts(), (0, 0));
+        assert!(entry.try_recv().is_err());
+        fixture.manager.shutdown().unwrap();
+    }
+}
+
+fn failed_remote_start(
+    in_turn: bool,
+) -> (Fixture, Arc<Session>, std::sync::mpsc::Receiver<String>) {
     let (entered, entry) = std::sync::mpsc::channel();
     let fixture = Fixture::with(|config| {
         config.machine = Some(Arc::new(|| "near".into()));
@@ -1265,17 +1294,23 @@ fn repaired_remote_start_is_refilled_without_resubmission() {
         )));
     });
     let parent = fixture.session("root", &new_id(), None);
+    if in_turn {
+        parent
+            .append(
+                &mut lock(&parent.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"stopped"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
     lock(&parent.inner).journal.fail_next_sync();
     let result = delegate(&parent, "repair", json!({"task":"wait","machine":"far"}));
     assert!(result.failed);
     assert_eq!(fixture.manager.launches.counts(), (0, 0));
     assert!(entry.try_recv().is_err());
-    parent.repair_storage(&mut lock(&parent.inner)).unwrap();
-    assert_eq!(entry.recv_timeout(Duration::from_secs(5)).unwrap(), "far");
-    let child = ev_protocol::child_id(&id_of(&parent), "repair");
-    wait(|| status_of(&parent, &child) == "error" && fixture.manager.launches.counts() == (0, 0));
-    assert!(entry.try_recv().is_err());
-    fixture.manager.shutdown().unwrap();
+    (fixture, parent, entry)
 }
 
 #[test]
@@ -2308,6 +2343,23 @@ fn a_parent_that_restarts_leaves_a_later_turn_of_its_child_alone() {
     assert_eq!(turn_ends(child), ["done"]);
     release(&worker);
     wait(|| turn_ends(child) == ["done", "done"]);
+    remote.close();
+}
+
+#[test]
+fn a_remote_result_lost_to_a_full_disk_still_reaches_the_idle_parent() {
+    let remote = TwoServers::new();
+    let child = id_of(&remote.child);
+    wait(|| status_of(&remote.parent, &child) == "running");
+    lock(&remote.parent.inner)
+        .journal
+        .fail_sync_for("delegation");
+    release(&remote.worker());
+    wait(|| lock(&remote.parent.inner).broken.is_some());
+    remote.near.settle_stopped_work();
+    assert!(delegation_terminal(&remote.parent, &child));
+    idle_after_turns(&remote.parent, 2);
+    assert!(lock(&remote.parent.inner).state.view.delegations()[0].delivered);
     remote.close();
 }
 
