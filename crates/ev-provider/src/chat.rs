@@ -62,6 +62,8 @@ pub struct Chat {
 struct Sent {
     /// Whether text went as parts, which changes every message.
     breakpoints: bool,
+    /// An omitted image can suggest a smaller copy while this tool is offered.
+    viewer: bool,
     messages: Vec<Option<Encoded>>,
 }
 impl Chat {
@@ -93,9 +95,11 @@ impl Chat {
     /// turn's newest tool results.
     pub fn encode(&self, request: &Request, breakpoints: bool) -> Result<Vec<u8>, Error> {
         let mut sent = crate::lock(&self.sent);
-        if sent.breakpoints != breakpoints {
+        let viewer = self.config.cache_control && images::offers_viewer(request);
+        if sent.breakpoints != breakpoints || sent.viewer != viewer {
             *sent = Sent {
                 breakpoints,
+                viewer,
                 ..Sent::default()
             };
         }
@@ -917,6 +921,56 @@ mod tests {
             .filter(|(_, m)| m.to_string().contains("cache_control"))
             .map(|(i, _)| i)
             .collect()
+    }
+    #[test]
+    fn a_cached_image_note_tracks_the_available_tools() {
+        struct Reader;
+        impl crate::BlobReader for Reader {
+            fn read(&self, _: &str) -> Result<Vec<u8>, Error> {
+                Ok(vec![42])
+            }
+            fn can_reuse(&self, _: &str) -> bool {
+                true
+            }
+        }
+        let mut config = Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/images".into(),
+            Arc::new(|| Ok(String::new())),
+        );
+        config.cache_control = true;
+        let chat = Chat::new(config).unwrap();
+        let mut request = Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                attachments: vec![Attachment {
+                    r#ref: "a".repeat(64),
+                    width: 8192,
+                    height: 100,
+                    mime: "image/png".into(),
+                    ..Attachment::default()
+                }],
+                ..Message::default()
+            })],
+            blobs: Some(Arc::new(Reader)),
+            tools: vec![crate::ToolSpec {
+                name: "view_artifact".into(),
+                ..crate::ToolSpec::default()
+            }],
+            ..Request::default()
+        };
+        let note = |request: &Request| {
+            let wire = chat.encode(request, false).unwrap();
+            let body: Value = serde_json::from_slice(&wire).unwrap();
+            body["messages"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(note(&request).contains("view_artifact"));
+        request.tools.clear();
+        assert!(!note(&request).contains("view_artifact"));
     }
     #[test]
     fn a_missing_image_changes_the_last_breakpoint_and_drops_the_cached_bytes() {
