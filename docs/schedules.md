@@ -156,11 +156,12 @@ review_api "$watches" | jq .watches
 ```
 
 Retry a lost registration response with the **same** `body`. The ID stays
-reserved after cancellation. Registration records submitted reviews on
-all pages as the baseline. A draft still pending then can trigger a
-notification later. Pushes, comments on the PR and edits to an existing
-review do not trigger one. The foreground `watch_pull_request` tool still
-waits only within its call.
+reserved after cancellation. Registration pins GitHub's pull request ID
+and records submitted reviews on all pages as the baseline. Reusing a
+repository name and PR number cannot redirect the watch. A pending draft
+can trigger a notification later. Pushes, comments on the PR and edits to
+an existing review do not trigger one. The foreground `watch_pull_request`
+tool still waits only within its call.
 
 The server polls about once a minute. It accepts up to 16 active watches
 and reads up to 10 pages of 100 reviews per PR. It reports an error for
@@ -171,8 +172,10 @@ back off up to 15 minutes. GitHub can request a longer wait. Check
 Pending reviews await queue admission. Once admitted, an input follows
 normal queue rules, including discard on interrupted session recovery.
 
-Cancel the watch with its ID. Archiving or replacing the destination also
-ends it. A watch never follows an assistant to a new chapter.
+Cancel the watch with its ID. If a queue write failed, cancellation first
+settles that write. If storage still fails, retry cancellation once storage
+recovers. Archiving or replacing the destination also ends the watch.
+A watch never follows an assistant to a new chapter.
 
 ```sh
 review_api --request POST "$watches/$id/cancel"

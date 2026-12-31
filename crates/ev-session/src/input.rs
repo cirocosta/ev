@@ -1,10 +1,62 @@
 //! Session input admission, durable retry identity, and queue settlement.
 use crate::journal::AppendClass;
 use crate::{
-    Arc, ErrorCode, Inner, Input, Result, Session, SessionError, Value, async_questions,
+    Arc, ErrorCode, Inner, Input, Manager, Result, Session, SessionError, Value, async_questions,
     check_loaded, json, lock, remote_children, text, validate_id, voice,
 };
 use ev_protocol::command::{InputStatus, SubmitOptions};
+
+fn review_input(id: String, text: String) -> Input {
+    Input {
+        id,
+        text,
+        mode: "queue".into(),
+        from: ev_protocol::INPUT_FROM_GITHUB_REVIEW.into(),
+        ..Input::default()
+    }
+}
+
+impl Manager {
+    /// Settle only a matching uncertain append. Never admit a fresh input
+    /// or wake a dormant session to recover an existing receipt.
+    pub fn recover_review_notification(
+        &self,
+        target: &str,
+        incarnation: &str,
+        id: String,
+        text: String,
+    ) -> Result<bool> {
+        let input = review_input(id, text);
+        if let Some(session) = self.loaded(target) {
+            let mut owner = lock(&session.inner);
+            if !owner.unloaded {
+                let receipt = session.retry_input(
+                    &mut owner,
+                    "review-watch",
+                    &input,
+                    Some(incarnation).into(),
+                )?;
+                return Ok(receipt.is_some());
+            }
+        }
+        self.passive_journal(target, |actual, lines| {
+            check_expected_incarnation(actual, Some(incarnation), "input_incarnation_mismatch")?;
+            let finder = memchr::memmem::Finder::new(input.id.as_bytes());
+            for line in lines
+                .iter()
+                .rev()
+                .filter(|line| finder.find(line).is_some())
+            {
+                let event = crate::journal::decode(line);
+                if event["type"] == "input" && event["input"]["id"] == input.id {
+                    check_resubmitted_input(&event["input"], &input, false)?;
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?
+    }
+}
 
 impl Session {
     pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
@@ -131,13 +183,7 @@ impl Session {
         id: String,
         text: String,
     ) -> Result<Admission> {
-        let input = Input {
-            id,
-            text,
-            mode: "queue".into(),
-            from: ev_protocol::INPUT_FROM_GITHUB_REVIEW.into(),
-            ..Input::default()
-        };
+        let input = review_input(id, text);
         self.submit_receipt_inner("review-watch", input, Some(incarnation).into(), false)?
             .ok_or_else(|| SessionError::invalid("empty review update"))
     }

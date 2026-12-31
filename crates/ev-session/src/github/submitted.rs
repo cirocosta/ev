@@ -1,8 +1,9 @@
 //! A complete, repository-scoped read for submitted review notifications.
-use super::{DISCUSSION_PAGES, Service, WatchCache, split_repository, text, writes};
+use super::{Access, DISCUSSION_PAGES, Service, WatchCache, split_repository, text, writes};
 use crate::{Result, SessionError, lock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,10 +16,17 @@ pub struct SubmittedReview {
     pub link: String,
 }
 
+/// A repository name can be reused after a move. A pull ID is stable
+/// within a GitHub installation, independent of token and head changes.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReviewSource {
+    installation: String,
+    pull: u64,
+}
+
 #[derive(Debug)]
 pub struct ReviewSnapshot {
-    /// The configured GitHub installation, independent of token rotation.
-    pub source: String,
+    pub source: ReviewSource,
     pub reviews: Vec<SubmittedReview>,
 }
 
@@ -35,11 +43,11 @@ impl Service {
         &self,
         repository: &str,
         number: u64,
-        source: Option<&str>,
+        previous: Option<(&ReviewSource, &BTreeSet<u64>)>,
     ) -> ReviewPoll {
         let cache = Arc::new(Mutex::new(WatchCache::default()));
         let snapshot = self
-            .review_snapshot(repository, number, source, &cache)
+            .review_snapshot(repository, number, previous, &cache)
             .await;
         let retry_after = lock(&cache)
             .blocked_until
@@ -54,7 +62,7 @@ impl Service {
         &self,
         repository: &str,
         number: u64,
-        expected: Option<&str>,
+        previous: Option<(&ReviewSource, &BTreeSet<u64>)>,
         cache: &Arc<Mutex<WatchCache>>,
     ) -> Result<ReviewSnapshot> {
         let (owner, name) = split_repository(repository)
@@ -63,8 +71,8 @@ impl Service {
         let settings = self.settings()?;
         let api = settings.api_url.trim_end_matches('/');
         let web = settings.web_url.trim_end_matches('/');
-        let source = format!("{:x}", Sha256::digest(format!("{api}\0{web}")));
-        if expected.is_some_and(|expected| expected != source) {
+        let installation = format!("{:x}", Sha256::digest(format!("{api}\0{web}")));
+        if previous.is_some_and(|(source, _)| source.installation != installation) {
             return Err(SessionError::conflict(
                 "the configured GitHub server changed",
             ));
@@ -74,6 +82,13 @@ impl Service {
         let access = self
             .access_with_refresh(owner, name, settings, false, Some(cache.clone()))
             .await?;
+        let source = ReviewSource {
+            installation,
+            pull: match previous {
+                Some((source, _)) => source.pull,
+                None => self.review_pull_id(&access, repository, number).await?,
+            },
+        };
         let path = format!("/pulls/{number}/reviews");
         let incomplete = || SessionError::unavailable("GitHub returned an incomplete review list");
         let mut reviews = Vec::new();
@@ -112,10 +127,35 @@ impl Service {
                 });
             }
             if !writes::more_reviews(&answer.headers, page, &mut last).map_err(|()| incomplete())? {
+                // A quiet poll needs no second request. Verify the source
+                // after the last page before accepting any new review.
+                if let Some((_, seen)) = previous
+                    && reviews.iter().any(|review| !seen.contains(&review.id))
+                    && self.review_pull_id(&access, repository, number).await? != source.pull
+                {
+                    return Err(SessionError::conflict("the GitHub pull request changed"));
+                }
                 return Ok(ReviewSnapshot { source, reviews });
             }
         }
         Err(incomplete())
+    }
+
+    async fn review_pull_id(&self, access: &Access, repository: &str, number: u64) -> Result<u64> {
+        let answer = self
+            .get(access, &format!("/pulls/{number}"), &[], "the pull request")
+            .await?;
+        let pull = &answer.body;
+        pull["id"]
+            .as_u64()
+            .filter(|id| {
+                *id > 0
+                    && pull["number"] == number
+                    && text(&pull["base"]["repo"], "full_name").eq_ignore_ascii_case(repository)
+            })
+            .ok_or_else(|| {
+                SessionError::unavailable("GitHub returned an invalid pull request identity")
+            })
     }
 }
 
@@ -154,7 +194,7 @@ mod tests {
         let fixture = Fixture::start(route);
         let home = home();
         let service = service(&fixture, home.path(), "t1");
-        let snapshot = run(service.submitted_reviews("o/r", 3, None))
+        let mut snapshot = run(service.submitted_reviews("o/r", 3, None))
             .snapshot
             .unwrap();
         assert_eq!(
@@ -164,19 +204,26 @@ mod tests {
                 "link": "https://github.com/o/r/pull/3#pullrequestreview-3"
             }])
         );
+        let seen = [3].into_iter().collect();
+        let previous = Some((&snapshot.source, &seen));
+        run(service.submitted_reviews("o/r", 3, previous))
+            .snapshot
+            .unwrap();
+        assert_eq!(fixture.count("GET", "/repos/o/r/pulls/3"), 1);
         for mode in ["wrong", "skip", "limit"] {
             fixture.world.lock().unwrap().extra = json!(mode);
-            let poll = run(service.submitted_reviews("o/r", 3, Some(&snapshot.source)));
+            let poll = run(service.submitted_reviews("o/r", 3, previous));
             assert!(poll.snapshot.is_err());
             if mode == "limit" {
                 assert!(poll.retry_after.unwrap().as_secs() >= 115);
             }
         }
+        snapshot.source.installation = "different".into();
         assert!(
-            run(service.submitted_reviews("o/r", 3, Some("different")))
+            run(service.submitted_reviews("o/r", 3, Some((&snapshot.source, &seen))))
                 .snapshot
                 .is_err()
         );
-        assert_eq!(fixture.count("GET", REVIEWS), 8);
+        assert_eq!(fixture.count("GET", REVIEWS), 10);
     }
 }
