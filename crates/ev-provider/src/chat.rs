@@ -9,7 +9,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 pub type KeySource = Arc<dyn Fn() -> Result<String, Error> + Send + Sync>;
@@ -57,11 +60,15 @@ pub struct Chat {
     client: reqwest::Client,
     /// What earlier calls sent, by message.
     sent: Mutex<Sent>,
+    /// Whether the model takes no assistant message without reasoning.
+    reasoned: AtomicBool,
 }
 #[derive(Default)]
 struct Sent {
     /// Whether text went as parts, which changes every message.
     breakpoints: bool,
+    /// Whether messages without reasoning went with a blank one.
+    reasoned: bool,
     messages: Vec<Option<Encoded>>,
 }
 impl Chat {
@@ -75,8 +82,10 @@ impl Chat {
             ));
         }
         let shared = crate::shared()?;
+        let reasoned = lock_reasoned().contains(&(config.url.clone(), config.model.clone()));
         Ok(Self {
             config,
+            reasoned: reasoned.into(),
             runtime: &shared.runtime,
             client: shared.client.clone(),
             sent: Mutex::default(),
@@ -93,9 +102,11 @@ impl Chat {
     /// turn's newest tool results.
     pub fn encode(&self, request: &Request, breakpoints: bool) -> Result<Vec<u8>, Error> {
         let mut sent = crate::lock(&self.sent);
-        if sent.breakpoints != breakpoints {
+        let reasoned = self.reasoned.load(Ordering::Acquire);
+        if (sent.breakpoints, sent.reasoned) != (breakpoints, reasoned) {
             *sent = Sent {
                 breakpoints,
+                reasoned,
                 ..Sent::default()
             };
         }
@@ -336,6 +347,16 @@ impl Chat {
                 }
             }
         }
+        // another model wrote it, or this one without thinking. a blank is
+        // enough, where DeepSeek refuses an empty string.
+        if message.role == "assistant"
+            && self.reasoned.load(Ordering::Acquire)
+            && !["reasoning", "reasoning_content", "reasoning_details"]
+                .iter()
+                .any(|key| projected.get(key).is_some())
+        {
+            projected["reasoning_content"] = json!(" ");
+        }
         Ok((projected, complete))
     }
     async fn execute(
@@ -408,6 +429,12 @@ impl Chat {
                         bytes = bytes::Bytes::from(self.encode(request, false)?);
                         continue;
                     }
+                    if misses_reasoning(&error) && !self.reasoned.swap(true, Ordering::AcqRel) {
+                        let model = (self.config.url.clone(), self.config.model.clone());
+                        lock_reasoned().insert(model);
+                        bytes = bytes::Bytes::from(self.encode(request, breakpoints)?);
+                        continue;
+                    }
                     failed_usage.add(usage);
                     retries
                         .retry(error, progress, cancel, &mut metrics)
@@ -457,6 +484,21 @@ fn lock_refused() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
 }
 fn refuses_breakpoints(error: &Error) -> bool {
     matches!(error, Error::Provider { status: 400 | 422, message, .. } if message.contains("cache_control"))
+}
+/// Endpoints and their models that refused an assistant message without its
+/// reasoning; later requests to them fill it in.
+fn lock_reasoned() -> std::sync::MutexGuard<'static, BTreeSet<(String, String)>> {
+    static REASONED: std::sync::Mutex<BTreeSet<(String, String)>> =
+        std::sync::Mutex::new(BTreeSet::new());
+    crate::lock(&REASONED)
+}
+/// Whether a thinking model asks for reasoning that the request left out, as
+/// `DeepSeek` ("must be passed back") and Kimi ("is missing") word it. An
+/// endpoint that does not know the field names it too.
+fn misses_reasoning(error: &Error) -> bool {
+    matches!(error, Error::Provider { status: 400 | 422, message, .. }
+        if message.contains("reasoning_content")
+            && (message.contains("must be passed back") || message.contains("is missing")))
 }
 /// A message's text. A breakpoint goes on a text part, so with them text
 /// is always sent as parts, and a request keeps the bytes of the one

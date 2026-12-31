@@ -256,6 +256,74 @@ fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
     assert!(!requests[2].contains("cache_control"));
 }
 #[test]
+fn a_thinking_model_gets_a_blank_where_a_message_has_no_reasoning() {
+    let refusal = |message: &str| (400, json!({"error":{"message":message}}).to_string());
+    for (message, filled) in [
+        (
+            "The `reasoning_content` in the thinking mode must be passed back to the API.",
+            true,
+        ),
+        (
+            "thinking is enabled but reasoning_content is missing in assistant tool call message at index 2",
+            true,
+        ),
+        // one that does not know the field must not get more of it.
+        ("property 'reasoning_content' is unsupported", false),
+    ] {
+        let mut answers = vec![refusal(message)];
+        if filled {
+            answers.extend([(200, finish()), (200, finish())]);
+        }
+        let (address, handle, _) = server(answers);
+        let model = "thinks";
+        let config = chat::Config::new(
+            "chat".into(),
+            model.into(),
+            address,
+            Arc::new(|| Ok("fixture-key".into())),
+        );
+        let said = |model: &str, text: &str| {
+            let replay = Replay {
+                provider: "chat".into(),
+                model: model.into(),
+                items: vec![json!({"reasoning":"","reasoning_content":"because"})],
+                ..Replay::default()
+            };
+            Arc::new(Message {
+                role: "assistant".into(),
+                text: text.into(),
+                replay: Some(replay),
+                ..Message::default()
+            })
+        };
+        let request = Request {
+            messages: vec![said("other", "earlier"), said(model, "own")],
+            ..Request::default()
+        };
+        // the second provider knows from the start.
+        for _ in 0..if filled { 2 } else { 1 } {
+            let provider = chat::Chat::new(config.clone()).unwrap();
+            let answer = provider.complete(&request, &AtomicBool::new(false), &mut |_| {});
+            assert_eq!(answer.is_ok(), filled, "{message}");
+        }
+        let reasoning: Vec<_> = handle
+            .join()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let request = String::from_utf8_lossy(request).into_owned();
+                let body: Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                [0, 1].map(|index| body["messages"][index]["reasoning_content"].clone())
+            })
+            .collect();
+        assert_eq!(reasoning[0], [Value::Null, json!("because")]);
+        for sent in &reasoning[1..] {
+            assert_eq!(sent, &[json!(" "), json!("because")]);
+        }
+    }
+}
+#[test]
 fn a_call_reports_how_it_marked_breakpoints_and_the_images_it_left_out() {
     let (address, handle, _) = server(vec![(200, finish()), (200, finish())]);
     let mut config = chat::Config::new(
