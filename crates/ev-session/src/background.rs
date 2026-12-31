@@ -323,6 +323,15 @@ impl Background {
                     continue;
                 }
                 let id = text(info, "id");
+                // Recovery can make a label stale by appending turn.end.
+                // Loading an interrupted parent just to refresh that label
+                // could also launch its still-pending children.
+                if info["settled"] == false
+                    && text(&info["ended"], "status") == "interrupted"
+                    && self.manager.loaded(id).is_none()
+                {
+                    continue;
+                }
                 let previous = self.results.get("label", id).map_err(store_unavailable)?;
                 // a session not yet due stays as it is: loading it only to
                 // skip it would reload an unloaded one on every tick.

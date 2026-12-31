@@ -1130,35 +1130,70 @@ fn parent_stop_releases_a_childs_held_input_mid_flight() {
 #[test]
 fn ending_an_abandoned_turn_starts_none_of_its_subagents() {
     let f = Fixture::new();
-    let parent = f.idle_parent("quick", 5);
+    // Keep the parent in its turn even after the tool reply. The fence
+    // stops child creation, but does not stop the parent's model.
+    let parent = f.idle_parent("gate:plan-child", 1);
     let fence = f.manager.operations.fence();
     parent.submit("client", input("fan out")).unwrap();
     let id = text(&parent.info(), "id").to_owned();
-    until(Duration::from_secs(10), "launches queued", || {
-        lock(&parent.inner).state.view.delegations().len() == 5
+    until(Duration::from_secs(10), "launch queued", || {
+        parent
+            .events()
+            .iter()
+            .any(|e| e["message"]["role"] == "tool")
     });
+    // The label is current until crash recovery appends turn.end.
+    {
+        let mut owner = lock(&parent.inner);
+        let through = owner.state.view.source_seq();
+        parent.append(
+            &mut owner,
+            "observation",
+            "observation",
+            json!({"companion":ev_protocol::companion_id(&id),"exchange":"before","base":0,"through":through,
+                "label":{"title":"Ready","state":"working"},"milestones":[]}),
+            AppendClass::Normal,
+        ).unwrap();
+    }
     // what a crash leaves: the turn is open and no child exists yet.
     let path = f.manager.path(&id);
     let crashed = fs::read(&path).unwrap();
     drop(parent);
     let manager = f.manager.clone();
     let shutdown = thread::spawn(move || manager.shutdown());
-    thread::sleep(Duration::from_millis(100));
+    until(Duration::from_secs(10), "manager stopped", || {
+        f.manager.stopped.load(Ordering::Acquire)
+    });
     drop(fence);
     shutdown.join().unwrap().unwrap();
     fs::write(&path, crashed).unwrap();
-    let reopened = Fixture::open(&f.root, &f.fanout);
-    assert_eq!(reopened.describe(&id).unwrap()["status"], "running");
-    reopened.recover_unfinished().unwrap();
+    let reopened = Arc::new(Fixture::open(&f.root, &f.fanout));
+    let before = reopened.describe(&id).unwrap();
+    assert_eq!(before["status"], "running");
+    assert_eq!(before["source_seq"], before["label"]["through"]);
+    // Even with no model budget, a due label refresh can load the
+    // session and start its queued child before checking the budget.
+    let background = Background::with_config(
+        reopened.clone(),
+        Arc::new(ev_store::routine::Store::new(f.root.join("results"))),
+        BackgroundConfig {
+            policy: Some(Arc::new(|role| Ok((role == "background", 0)))),
+            ..BackgroundConfig::default()
+        },
+    );
+    for _ in 0..2 {
+        background.tick(&AtomicBool::new(false)).unwrap();
+        assert!(reopened.loaded(&id).is_none());
+    }
     assert_eq!(reopened.describe(&id).unwrap()["status"], "idle");
-    assert!(reopened.loaded(&id).is_none());
-    thread::sleep(Duration::from_millis(300));
     assert_eq!(f.fanout.started.load(Ordering::Acquire), 0);
-    // they start once someone opens it, as after a clean stop.
+    // The child starts once someone opens it, as after a clean stop.
     reopened.get(&id).unwrap();
     until(Duration::from_secs(10), "launches after opening", || {
-        f.fanout.started.load(Ordering::Acquire) == 5
+        f.fanout.started.load(Ordering::Acquire) == 1
     });
+    f.fanout.open("plan-child");
+    background.shutdown().unwrap();
     reopened.shutdown().unwrap();
     fs::remove_dir_all(&f.root).unwrap();
 }
