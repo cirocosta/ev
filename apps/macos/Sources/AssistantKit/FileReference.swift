@@ -53,7 +53,10 @@ package struct FileReference: Hashable, Codable, Sendable {
     package static func parse(_ raw: String, root: String) -> Self? {
         var value = raw
         var lines: ClosedRange<Int>?
-        if let match = value.firstMatch(of: /(?::|#L)([0-9]+)(?:[-–]L?([0-9]+)|:[0-9]+)?$/) {
+        // Most inline code never names a line. Skip the regex on that path.
+        if value.last?.isNumber == true, value.contains(":") || value.contains("#"),
+           let match = value.firstMatch(of: /(?::|#L)([0-9]+)(?:[-–]L?([0-9]+)|:[0-9]+)?$/)
+        {
             guard let start = Int(match.1), start > 0,
                   let end = Int(match.2 ?? match.1), end >= start else { return nil }
             lines = start ... end
