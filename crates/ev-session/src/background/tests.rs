@@ -255,6 +255,27 @@ fn unopenable_around_a_healthy_one(manager: &Manager, root: &Path) -> (Vec<fs::F
     (held.into(), ids)
 }
 #[test]
+fn a_disabled_routine_does_not_record_an_open_failure() {
+    let (root, manager, initial) = fixture(Script::default(), 10);
+    let (_held, [id, _, _]) = unopenable_around_a_healthy_one(&manager, &root);
+    let background = Background::with_config(
+        manager.clone(),
+        initial.results.clone(),
+        BackgroundConfig {
+            policy: Some(Arc::new(|_| Ok((false, 0)))),
+            ..Default::default()
+        },
+    );
+    for routine in ["label", "jev"] {
+        let opened = background
+            .open_target(routine, &id, "marker", None, &AtomicBool::new(false))
+            .unwrap();
+        assert!(opened.is_none());
+        assert!(background.results.get(routine, &id).unwrap().is_none());
+    }
+    cleanup(root, manager, background);
+}
+#[test]
 fn a_session_that_cannot_be_opened_holds_no_other_label_back() {
     let script = Script::default();
     script.reply(said(&label_reply()));
