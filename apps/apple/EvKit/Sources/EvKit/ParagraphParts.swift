@@ -1,20 +1,17 @@
 import Foundation
 
-/// A long paragraph as parts, cut after it is styled and not before. Cut as
-/// Markdown source, a link or a span of code that runs across a cut is two
-/// broken halves, and no scan of the source can tell every such span. Cut
-/// as styled text, each part keeps the runs it holds: a link is a link on
-/// both sides of a cut, and code is code.
-///
-/// A part ends after a sentence once it holds three quarters of `limit`,
-/// else at any space or line break by `limit`, else in the middle of a word
-/// by twice that. A line break weighs as much as a short line of text, so a
-/// paragraph of many short lines is cut by its height too. One pass.
-enum ParagraphParts {
-    /// What a line break weighs, in characters.
-    static let lineBreak = 40
+/// Split styled paragraphs so a link or code span keeps its attributes
+/// on both sides of a cut. Each client chooses the weight of a part.
+public enum ParagraphParts {
+    /// A line break weighs as much as a short line of text.
+    public static let lineBreak = 40
 
-    static func of(_ text: AttributedString, limit: Int) -> [AttributedString] {
+    /// Prefer sentence endings after three quarters of the target weight,
+    /// then gaps at the target, and finally a cut inside a long word at
+    /// twice the target. Join a short remainder to the preceding part.
+    /// Clamp the target to 1...Int.max / 3 to keep these thresholds in range.
+    public static func of(_ text: AttributedString, limit: Int) -> [AttributedString] {
+        let limit = min(max(1, limit), Int.max / 3)
         let characters = text.characters
         var parts: [AttributedString] = []
         var start = characters.startIndex
@@ -59,9 +56,8 @@ enum ParagraphParts {
         return parts
     }
 
-    /// What `text` weighs: its characters, with line breaks counted as
-    /// lines.
-    static func weight(of text: AttributedString) -> Int {
+    /// Count each character once, except for the heavier line breaks.
+    public static func weight(of text: AttributedString) -> Int {
         text.characters.reduce(0) { $0 + ($1.isNewline ? lineBreak : 1) }
     }
 }
