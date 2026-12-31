@@ -121,9 +121,15 @@ pub fn images_left_out(request: &Request, vision: Option<bool>) -> usize {
         left_out_of(request)
     }
 }
+/// The largest image that Anthropic takes: 10 MB once encoded, and this many
+/// pixels a side. It refuses a request with a larger one, and so every later
+/// one, as history repeats the image.
+const ANTHROPIC_IMAGE: usize = 7_500_000;
+const ANTHROPIC_SIDE: i64 = 8000;
 pub(crate) struct Budget<'a> {
     request: &'a Request,
     skip: usize,
+    anthropic: bool,
 }
 /// The content of one message, as the parts of a request.
 pub(crate) struct Parts {
@@ -137,7 +143,13 @@ impl<'a> Budget<'a> {
         Self {
             request,
             skip: left_out_of(request),
+            anthropic: false,
         }
+    }
+    /// The same budget for an Anthropic model, if it is one.
+    pub(crate) fn for_anthropic(mut self, anthropic: bool) -> Self {
+        self.anthropic = anthropic;
+        self
     }
     /// How many images of `message`, the earliest, the request leaves out.
     /// Takes the messages of a request in order, each once.
@@ -145,6 +157,23 @@ impl<'a> Budget<'a> {
         let count = self.skip.min(message.attachments.len());
         self.skip -= count;
         count
+    }
+    /// What stands for an image over the model's limit, with the call that
+    /// shows a smaller copy where the request offers it.
+    fn too_large(&self, attachment: &crate::Attachment) -> String {
+        let tools = &self.request.tools;
+        let smaller = if tools.iter().any(|tool| tool.name == "view_artifact") {
+            format!(
+                "; view_artifact with ref {:?} and a downsample box shows a smaller copy",
+                attachment.r#ref
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "[image {:?} is left out: it is larger than this model takes{smaller}]",
+            attachment.name
+        )
     }
     pub(crate) fn reader(
         &self,
@@ -192,7 +221,13 @@ impl<'a> Budget<'a> {
             } else {
                 None
             };
-            if let Some(Ok(data)) = data {
+            if let Some(Ok(data)) = &data
+                && self.anthropic
+                && (data.len() > ANTHROPIC_IMAGE
+                    || attachment.width.max(attachment.height) > ANTHROPIC_SIDE)
+            {
+                parts.push(json!({"type":"text","text":self.too_large(attachment)}));
+            } else if let Some(Ok(data)) = data {
                 parts.push(image_part(&attachment.mime, &data, chat));
             } else {
                 let note = note.unwrap_or_else(|| {
@@ -594,6 +629,64 @@ mod tests {
                 5
             );
         }
+    }
+    #[test]
+    fn an_image_over_anthropic_s_limit_becomes_a_note_that_says_how_to_see_it() {
+        struct Sized;
+        impl crate::BlobReader for Sized {
+            fn read(&self, id: &str) -> Result<Vec<u8>, crate::Error> {
+                Ok(vec![0; id.parse().unwrap()])
+            }
+        }
+        let sized = |bytes: usize| Attachment {
+            r#ref: bytes.to_string(),
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            size: i64::try_from(bytes).unwrap(),
+            ..Attachment::default()
+        };
+        let wide = Attachment {
+            width: ANTHROPIC_SIDE + 1,
+            ..sized(9)
+        };
+        let mut request = Request {
+            messages: vec![
+                Message {
+                    role: "user".into(),
+                    attachments: vec![sized(ANTHROPIC_IMAGE), sized(ANTHROPIC_IMAGE + 1), wide],
+                    ..Message::default()
+                }
+                .into(),
+            ],
+            blobs: Some(Arc::new(Sized)),
+            ..Request::default()
+        };
+        let parts = |request: &Request, anthropic| {
+            let budget = Budget::new(request).for_anthropic(anthropic);
+            let parts = budget.parts(&request.messages[0], 0, true, None, "m");
+            assert!(parts.complete);
+            parts.values
+        };
+        assert!(
+            parts(&request, false)
+                .iter()
+                .all(|part| part["type"] == "image_url")
+        );
+        let seen = parts(&request, true);
+        assert_eq!(seen[0]["type"], "image_url");
+        assert_eq!(
+            seen[1]["text"],
+            "[image \"shot.png\" is left out: it is larger than this model takes]"
+        );
+        assert_eq!(seen[2]["text"], seen[1]["text"]);
+        request.tools = vec![crate::ToolSpec {
+            name: "view_artifact".into(),
+            ..crate::ToolSpec::default()
+        }];
+        assert_eq!(
+            parts(&request, true)[1]["text"],
+            "[image \"shot.png\" is left out: it is larger than this model takes; view_artifact with ref \"7500001\" and a downsample box shows a smaller copy]"
+        );
     }
     #[test]
     fn nonvision_models_keep_attachment_notes_without_loading_blobs() {
