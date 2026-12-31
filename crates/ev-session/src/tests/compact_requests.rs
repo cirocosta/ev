@@ -1259,8 +1259,13 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initializ
 IFS= read -r request
 printf '%s %s\n' "$kind" "$request" >> "$EV_FIXTURE_LOG"
 if test $kind = summary; then
+  printf '%s' "$CLAUDE_CODE_MAX_OUTPUT_TOKENS" > "$EV_FIXTURE_LOG.limit"
   test -f "$EV_FIXTURE_LOG.broken" && exit 1
   printf '%s\n' '{"type":"assistant","message":{"id":"s","role":"assistant","content":[{"type":"text","text":"what was agreed"}]}}'
+elif test -s "$EV_FIXTURE_LOG.started"; then
+  cat "$EV_FIXTURE_LOG.started"
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"prompt_too_long","usage":{"input_tokens":7}}'
+  exit
 elif test ${#request} -gt 60000; then
   printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"prompt_too_long","usage":{"input_tokens":1}}'
   exit
@@ -1325,6 +1330,10 @@ fn a_claude_session_compacts_on_request() {
     assert_eq!(count(&session, "compact"), 1);
     converse_from(&session, 5, 5);
     assert_eq!(kinds(&log), ["turn", "turn", "turn", "summary", "turn"]);
+    assert_eq!(
+        fs::read_to_string(log.with_extension("limit")).unwrap(),
+        "8192"
+    );
     let sent = fs::read_to_string(&log).unwrap();
     let last = sent.lines().last().unwrap();
     assert!(last.contains("what was agreed"), "{last}");
@@ -1332,6 +1341,29 @@ fn a_claude_session_compacts_on_request() {
     assert!(!last.contains("question 1"), "{last}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_claude_refusal_after_output_does_not_repeat_the_turn() {
+    for frame in [
+        json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}}),
+        json!({"type":"assistant","message":{"id":"w","content":[{"type":"tool_use","id":"call","name":"Read","input":{}}]}}),
+    ] {
+        let (root, manager, session, log) = claude_fixture(None);
+        converse(&session, 3);
+        fs::write(log.with_extension("started"), format!("{frame}\n")).unwrap();
+        converse_from(&session, 4, 4);
+        let end = last_turn_end(&session);
+        let requests = kinds(&log);
+        let compacted = count(&session, "compact");
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(end["status"], "error");
+        assert_eq!(requests, ["turn"; 4], "{frame}");
+        assert_eq!(compacted, 0);
+        assert!(text(&end, "error").contains("after starting work"), "{end}");
+        assert_eq!(end["usage"]["input_tokens"], 7, "{end}");
+    }
 }
 
 #[test]

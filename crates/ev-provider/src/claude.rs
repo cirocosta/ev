@@ -160,6 +160,9 @@ impl Claude {
             // its reason for an early exit belongs in ev's log, not in a
             // turn error stored with the session.
             .stderr(Stdio::inherit());
+        if !tools && let Some(limit) = request.output_limit()? {
+            command.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", limit.to_string());
+        }
         let child = command.spawn().map_err(|error| {
             Error::Protocol(
                 if error.kind() == std::io::ErrorKind::ArgumentListTooLong {
@@ -259,7 +262,20 @@ impl Claude {
                         // pipe too, as an answer to it is being written.
                         Err(error) => {
                             crate::check_cancel(cancel)?;
-                            if frame["terminal_reason"] == "prompt_too_long" {
+                            if frame["type"] == "result"
+                                && frame["terminal_reason"] == "prompt_too_long"
+                            {
+                                // one Claude process can make several calls. replaying
+                                // a later refusal could repeat a tool's effects.
+                                if !protocol.blocks.is_empty()
+                                    || !protocol.streamed.is_empty()
+                                    || !protocol.proposed.is_empty()
+                                    || !protocol.approved.is_empty()
+                                {
+                                    return Err(Error::Protocol(
+                                        "Claude ran out of context after starting work. Review the turn and compact before continuing.".into(),
+                                    ).with_usage(error.usage()));
+                                }
                                 return Err(Error::ContextLimit(
                                     "the conversation no longer fits this Claude model".into(),
                                 )
