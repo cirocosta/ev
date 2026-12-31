@@ -10,7 +10,7 @@ private func replaceSelection(in _: isolated FocusedText) throws {
     try MainActor.assumeIsolated {
         let ui = try DraftWindow(width: 440)
         defer { ui.window.contentView = nil }
-        let editor = try #require(ui.editor as? DraftText)
+        let editor = ui.editor
         let undo = try #require(editor.undoManager)
         let initial = "Review the café today"
         ui.draft.text = initial
