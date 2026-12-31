@@ -126,6 +126,12 @@ pub fn images_left_out(request: &Request, vision: Option<bool>) -> usize {
 /// one, as history repeats the image.
 const ANTHROPIC_IMAGE: usize = 7_500_000;
 const ANTHROPIC_SIDE: i64 = 8000;
+pub(crate) fn offers_viewer(request: &Request) -> bool {
+    request
+        .tools
+        .iter()
+        .any(|tool| tool.name == "view_artifact")
+}
 pub(crate) struct Budget<'a> {
     request: &'a Request,
     skip: usize,
@@ -161,8 +167,12 @@ impl<'a> Budget<'a> {
     /// What stands for an image over the model's limit, with the call that
     /// shows a smaller copy where the request offers it.
     fn too_large(&self, attachment: &crate::Attachment) -> String {
-        let tools = &self.request.tools;
-        let smaller = if tools.iter().any(|tool| tool.name == "view_artifact") {
+        // ev_computer::artifact_png checks the source before downsampling.
+        let viewable = (1..=8192).contains(&attachment.width)
+            && (1..=8192).contains(&attachment.height)
+            && attachment.width * attachment.height <= 16_000_000
+            && attachment.size <= 16 << 20;
+        let smaller = if viewable && offers_viewer(self.request) {
             format!(
                 "; view_artifact with ref {:?} and a downsample box shows a smaller copy",
                 attachment.r#ref
@@ -643,7 +653,8 @@ mod tests {
             name: "shot.png".into(),
             mime: "image/png".into(),
             size: i64::try_from(bytes).unwrap(),
-            ..Attachment::default()
+            width: 3000,
+            height: 2000,
         };
         let wide = Attachment {
             width: ANTHROPIC_SIDE + 1,
@@ -683,10 +694,13 @@ mod tests {
             name: "view_artifact".into(),
             ..crate::ToolSpec::default()
         }];
+        let shown = parts(&request, true);
         assert_eq!(
-            parts(&request, true)[1]["text"],
+            shown[1]["text"],
             "[image \"shot.png\" is left out: it is larger than this model takes; view_artifact with ref \"7500001\" and a downsample box shows a smaller copy]"
         );
+        // downsampling happens after the viewer checks the source pixels.
+        assert_eq!(shown[2]["text"], seen[2]["text"]);
     }
     #[test]
     fn nonvision_models_keep_attachment_notes_without_loading_blobs() {
