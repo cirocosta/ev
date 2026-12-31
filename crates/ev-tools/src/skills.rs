@@ -191,6 +191,7 @@ fn metadata(path: &Path) -> Result<Skill> {
     let text = read(std::slice::from_ref(&skill), &skill.path, "")?;
     if let Some(header) = front_matter(&text)? {
         let header: Header = serde_yaml::from_str(&header)
+            .or_else(|error| plain_header(&header).ok_or(error))
             .map_err(|e| ToolError(format!("invalid skill front matter: {e}")))?;
         if !header.name.is_empty() {
             skill.name = header.name;
@@ -198,6 +199,39 @@ fn metadata(path: &Path) -> Result<Skill> {
         skill.description = header.description.trim().into();
     }
     Ok(skill)
+}
+
+/// The name and description of a header that is not valid YAML. Authors write
+/// both as plain text, so a description may hold ": ", which YAML reads as
+/// another field, and a field ev does not use may hold a list such as
+/// `argument-hint: [file] [mode]`. Each field is read by itself, and as text
+/// where YAML refuses it.
+fn plain_header(header: &str) -> Option<Header> {
+    let mut found = Header::default();
+    let mut lines = header.lines().peekable();
+    while let Some(line) = lines.next() {
+        let mut field = line.to_owned();
+        while let Some(more) =
+            lines.next_if(|line| line.is_empty() || line.starts_with([' ', '\t']))
+        {
+            field.push('\n');
+            field.push_str(more);
+        }
+        let Some((key, text)) = field.split_once(':') else {
+            continue;
+        };
+        let slot = match key {
+            "name" => &mut found.name,
+            "description" => &mut found.description,
+            _ => continue,
+        };
+        // the first of two wins.
+        if slot.is_empty() {
+            *slot = serde_yaml::from_str(text)
+                .unwrap_or_else(|_| text.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+    (!found.description.is_empty()).then_some(found)
 }
 
 /// Find the YAML header without normalizing or copying the document body.
@@ -395,6 +429,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_header_that_is_not_yaml_still_gives_its_name_and_description() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("SKILL.md");
+        let described = |header: &str| {
+            fs::write(&path, format!("---\n{header}\n---\nbody")).unwrap();
+            metadata(&path).map(|skill| (skill.name, skill.description))
+        };
+        for (header, description) in [
+            (
+                "name: a\ndescription: Use when: a \"chart\" is asked for",
+                "Use when: a \"chart\" is asked for",
+            ),
+            (
+                "name: a\ndescription: [beta] Fills forms",
+                "[beta] Fills forms",
+            ),
+            (
+                "name: a\ndescription: Fixes issues\nargument-hint: [issue] [mode]",
+                "Fixes issues",
+            ),
+            (
+                "name: a\ndescription: >\n  Two\n  lines: here\nargument-hint: [a] [b]",
+                "Two lines: here",
+            ),
+            (
+                "description: 'It''s: quoted'\nname: \"a\"\nhint: *x y",
+                "It's: quoted",
+            ),
+            (
+                "name: a\ndescription: Use when: it\n  runs on",
+                "Use when: it runs on",
+            ),
+        ] {
+            assert_eq!(
+                described(header).unwrap(),
+                ("a".into(), description.into()),
+                "{header}"
+            );
+        }
+        // with no description to show, the error says what to fix.
+        let refused = described("name: a: b").unwrap_err().to_string();
+        assert!(refused.contains("mapping values"), "{refused}");
+    }
     #[test]
     fn a_header_accepts_lf_and_crlf_with_or_without_a_bom() {
         let directory = tempfile::tempdir().unwrap();
