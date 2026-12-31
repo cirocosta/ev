@@ -754,9 +754,10 @@ impl<'a> Stream<'a> {
         let last = self.details.last_mut().filter(|last| {
             last["type"] == detail["type"]
                 && last["index"] == detail["index"]
+                && (detail["id"].is_null() || last["id"].is_null() || last["id"] == detail["id"])
                 && last["signature"].as_str().is_none_or(str::is_empty)
         });
-        // a piece adds only its text to what is kept.
+        // count the encoded bytes we keep, without re-encoding the growing text.
         let kept = |bytes| {
             if bytes > 4 << 20 {
                 return Err(Error::Protocol("chat reasoning exceeds byte limit".into()));
@@ -768,16 +769,22 @@ impl<'a> Stream<'a> {
             self.details.push(detail.clone());
             return Ok(());
         };
-        let added = [key, "signature"].map(|name| detail[name].as_str().map_or(0, str::len));
-        self.detail_bytes = kept(self.detail_bytes + added[0] + added[1])?;
         for (name, value) in fields {
-            if name == key {
-                let text = value.as_str().unwrap_or_default();
-                match &mut last[key] {
-                    Value::String(joined) => joined.push_str(text),
-                    joined => *joined = value.clone(),
+            if name == key
+                && let Some(text) = value.as_str()
+                && let Some(Value::String(joined)) = last.get_mut(key)
+            {
+                self.detail_bytes = kept(self.detail_bytes + value.to_string().len() - 2)?;
+                joined.push_str(text);
+            } else if !value.is_null() && last[name] != *value {
+                let mut bytes = self.detail_bytes + value.to_string().len();
+                if let Some(old) = last.get(name) {
+                    bytes -= old.to_string().len();
+                } else {
+                    // the new field's name, colon and comma.
+                    bytes += json!(name).to_string().len() + 2;
                 }
-            } else if !value.is_null() {
+                self.detail_bytes = kept(bytes)?;
                 last[name] = value.clone();
             }
         }
@@ -1944,6 +1951,34 @@ mod tests {
             sent,
             json!({"role":"assistant","content":"done","reasoning_details":[text("why")]})
         );
+    }
+    #[test]
+    fn signed_reasoning_keeps_distinct_blocks_even_when_the_index_repeats() {
+        for index in [None, Some(0)] {
+            let mut a = json!({"type":"reasoning.text","text":"first","id":"a"});
+            let mut b = json!({"type":"reasoning.text","text":"second","id":"b"});
+            let mut signature = json!({"type":"reasoning.text","signature":"signed"});
+            if let Some(index) = index {
+                for part in [&mut a, &mut b, &mut signature] {
+                    part["index"] = json!(index);
+                }
+            }
+            let sent = replayed(&[
+                json!({"reasoning_details":[a,b]}),
+                json!({"content":"done","reasoning_details":[signature]}),
+            ]);
+            b["signature"] = json!("signed");
+            assert_eq!(sent["reasoning_details"], json!([a, b]));
+        }
+    }
+    #[test]
+    fn the_reasoning_limit_includes_metadata_on_later_pieces() {
+        let mut cb = |_| {};
+        let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+        let start = json!({"type":"reasoning.text","text":"hi"});
+        stream.record_detail(&start).unwrap();
+        let end = json!({"type":"reasoning.text","format":"f".repeat(4 << 20)});
+        assert!(stream.record_detail(&end).is_err());
     }
     #[test]
     fn a_long_block_in_small_pieces_fits_the_byte_limit() {
