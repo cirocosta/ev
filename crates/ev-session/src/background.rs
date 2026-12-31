@@ -73,8 +73,8 @@ pub struct Background {
     /// Deleted sessions whose companions the next pass removes.
     removals: Mutex<Vec<String>>,
     slot: Mutex<()>,
-    /// The first pass went on with the preparations a stop left unfinished.
-    prepared: AtomicBool,
+    /// The first pass recovered the sessions a stop left unfinished.
+    recovered: AtomicBool,
     stopped: AtomicBool,
     wake_version: AtomicU64,
     wake_lock: Mutex<()>,
@@ -98,7 +98,7 @@ impl Background {
             companions: Mutex::default(),
             removals: Mutex::default(),
             slot: Mutex::new(()),
-            prepared: AtomicBool::new(false),
+            recovered: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             wake_version: AtomicU64::new(0),
             wake_lock: Mutex::new(()),
@@ -280,10 +280,10 @@ impl Background {
         self.check_cancel(cancel)?;
         let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
         let resumed = self.manager.resume_bug_reports();
-        if !self.prepared.load(Ordering::Acquire) {
-            match self.manager.resume_preparations() {
-                Ok(()) => self.prepared.store(true, Ordering::Release),
-                Err(error) => eprintln!("ev: unfinished preparations: {error}"),
+        if !self.recovered.load(Ordering::Acquire) {
+            match self.manager.recover_unfinished() {
+                Ok(()) => self.recovered.store(true, Ordering::Release),
+                Err(error) => eprintln!("ev: unfinished sessions: {error}"),
             }
         }
         let _slot = self.acquire(&self.slot, cancel)?;

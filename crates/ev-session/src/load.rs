@@ -111,6 +111,30 @@ impl Manager {
         }
         Ok(session)
     }
+    /// Record the end of a turn that a stopped server left running, without
+    /// keeping the session loaded. A load would also start the subagents
+    /// that the turn had asked for but not started; those wait for `get`.
+    /// The turn of a loaded session runs, and the journal's writer lock
+    /// refuses one that another process still runs.
+    pub(crate) fn end_abandoned_turn(&self, id: &str) -> Result<()> {
+        let operation = self.admit(id);
+        if self.loaded(id).is_some() {
+            return Ok(());
+        }
+        let reservation = self.operations.reserve(operation, id);
+        let running = reservation.run();
+        if self.loaded(id).is_some() {
+            return Ok(());
+        }
+        let session = self.open_session(id)?;
+        let closed = session.shutdown();
+        drop(session);
+        self.catalog_changed(id);
+        drop(running);
+        drop(reservation);
+        self.signal_changed(id);
+        closed
+    }
     /// Make a recovered session visible, then resume its children and
     /// bug reports.
     fn publish_loaded(&self, id: &str, session: &Arc<Session>) -> Result<()> {

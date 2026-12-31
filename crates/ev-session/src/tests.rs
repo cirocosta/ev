@@ -823,6 +823,45 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn a_restart_ends_the_turn_of_a_session_that_nobody_opens() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    {
+        let mut owner = lock(&session.inner);
+        for (kind, field, value) in [
+            ("input", "input", json!(input("first"))),
+            ("turn.start", "turn_start", json!({"id":"turn-one"})),
+        ] {
+            session
+                .append(&mut owner, kind, field, value, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    assert_eq!(manager.describe(&id).unwrap()["status"], "running");
+    manager.recover_unfinished().unwrap();
+    let row = manager.describe(&id).unwrap();
+    assert_eq!((&row["status"], &row["turn"]), (&json!("idle"), &json!("")));
+    let events = manager.get(&id).unwrap().events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| text(&event["turn_end"], "status") == "interrupted")
+            .count(),
+        1
+    );
+    // it records the end and starts no work of its own.
+    assert!(script.requests().is_empty());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn restart_with_a_legacy_approval_does_not_run_the_tool() {
     let script = Script::new(vec![Message {
         role: "assistant".into(),

@@ -1126,3 +1126,63 @@ fn parent_stop_releases_a_childs_held_input_mid_flight() {
     });
     f.close();
 }
+
+#[test]
+fn ending_an_abandoned_turn_starts_none_of_its_subagents() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("quick", 5);
+    let fence = f.manager.operations.fence();
+    parent.submit("client", input("fan out")).unwrap();
+    let id = text(&parent.info(), "id").to_owned();
+    until(Duration::from_secs(10), "launches queued", || {
+        lock(&parent.inner).state.view.delegations().len() == 5
+    });
+    // what a crash leaves: the turn is open and no child exists yet.
+    let path = f.manager.path(&id);
+    let crashed = fs::read(&path).unwrap();
+    drop(parent);
+    let manager = f.manager.clone();
+    let shutdown = thread::spawn(move || manager.shutdown());
+    thread::sleep(Duration::from_millis(100));
+    drop(fence);
+    shutdown.join().unwrap().unwrap();
+    fs::write(&path, crashed).unwrap();
+    let reopened = Fixture::open(&f.root, &f.fanout);
+    assert_eq!(reopened.describe(&id).unwrap()["status"], "running");
+    reopened.recover_unfinished().unwrap();
+    assert_eq!(reopened.describe(&id).unwrap()["status"], "idle");
+    assert!(reopened.loaded(&id).is_none());
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(f.fanout.started.load(Ordering::Acquire), 0);
+    // they start once someone opens it, as after a clean stop.
+    reopened.get(&id).unwrap();
+    until(Duration::from_secs(10), "launches after opening", || {
+        f.fanout.started.load(Ordering::Acquire) == 5
+    });
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(&f.root).unwrap();
+}
+
+#[test]
+fn a_turn_that_still_runs_is_not_abandoned() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:live", 1);
+    let id = child(&parent, 0);
+    until(Duration::from_secs(10), "child runs", || {
+        f.fanout.started.load(Ordering::Acquire) == 1
+    });
+    let path = f.manager.path(&id);
+    let running = fs::read(&path).unwrap();
+    f.manager.recover_unfinished().unwrap();
+    // a second owner of the directory cannot take the journal's writer lock.
+    let second = Fixture::open(&f.root, &f.fanout);
+    assert_eq!(second.describe(&id).unwrap()["status"], "running");
+    second.recover_unfinished().unwrap();
+    second.shutdown().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), running);
+    f.fanout.open("live");
+    until(Duration::from_secs(10), "result delivered", || {
+        delivered(&parent) == 1
+    });
+    f.close();
+}
