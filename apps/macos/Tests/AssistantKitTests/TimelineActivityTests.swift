@@ -17,6 +17,72 @@ import Testing
         ChatRow.Key(message: "call-\(seq)-1", part: 0)
     }
 
+    @Test func `outline positions match a flat table after mixed disclosures and replay`() throws {
+        let sample = SampleChapter()
+        var journal = try sample.journal()
+        var events = [sample.start]
+        for i in 1 ... 64 {
+            events.append(group(2 * i, count: 1 + i % 4))
+            events.append(#"{"seq":\#(2 * i + 1),"type":"message","message":{"role":"assistant","text":"Next."}}"#)
+        }
+        events.append(sample.live)
+        let bytes = sample.line(events.joined(separator: "\n"))
+        let view = try #require(try journal.receive(lineage: sample.log, bytes: bytes))
+        var outline = ActivityOutline()
+        var open = Set<Int>()
+        var folded = Set<String>()
+        let runs = view.rows.indices.filter { view.rows[$0].run != nil }
+        try #require(runs.count == 64)
+        for i in runs.indices {
+            let index = runs[i * 37 % runs.count]
+            let row = view.rows[index]
+            try #require(outline.toggle(row.id, section: nil, rows: view.rows) != nil)
+            open.insert(index)
+            if i.isMultiple(of: 3) {
+                let section = try #require(row.run?.lines.first?.id)
+                try #require(outline.toggle(row.id, section: section, rows: view.rows) != nil)
+                folded.insert(section)
+            }
+        }
+        checkPositions(outline, rows: view.rows, open: open, folded: folded)
+        for index in runs.dropFirst().dropLast() where index.isMultiple(of: 4) {
+            try #require(outline.toggle(view.rows[index].id, section: nil, rows: view.rows) != nil)
+            open.remove(index)
+        }
+        outline.update(view.rows, from: runs[31])
+        checkPositions(outline, rows: view.rows, open: open, folded: folded)
+        var restored = ActivityOutline()
+        restored.restore(outline.disclosure, rows: view.rows)
+        checkPositions(restored, rows: view.rows, open: open, folded: folded)
+    }
+
+    private func checkPositions(_ outline: ActivityOutline, rows: [ChatRow], open: Set<Int>, folded: Set<String>) {
+        var position = 0
+        #expect(outline.locate(-1).index == -1)
+        for (index, row) in rows.enumerated() {
+            let header = position
+            let start = outline.locate(header)
+            #expect(start.index == index && start.line == nil)
+            #expect(start.expanded == open.contains(index))
+            #expect(outline.position(index) == header)
+            #expect(outline.position(index, line: "absent") == header)
+            position += 1
+            for line in row.run?.lines ?? [] {
+                if !open.contains(index) || line.parent.map(folded.contains) == true {
+                    #expect(outline.position(index, line: line.id) == header)
+                    continue
+                }
+                let location = outline.locate(position)
+                #expect(location.index == index && location.line?.id == line.id)
+                #expect(location.expanded == (line.calls > 0 && !folded.contains(line.id)))
+                #expect(outline.position(index, line: line.id) == position)
+                position += 1
+            }
+        }
+        #expect(outline.position(rows.count) == position)
+        #expect(outline.locate(position + 2).index == rows.count + 2)
+    }
+
     @Test func `reopening a chat restores the same line inside a disclosure before the first real layout`() throws {
         let sample = SampleChapter()
         let data = sample.line([sample.start, group(2, count: 80), sample.live].joined(separator: "\n"))
