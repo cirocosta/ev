@@ -10,12 +10,28 @@ struct ClaudeHost<'a> {
     /// The turn's cancel, which an interrupt sets and signals before the
     /// adapter sets an approval's own flag.
     turn: &'a AtomicBool,
+    retrying: bool,
+}
+impl<'a> ClaudeHost<'a> {
+    fn new(session: &'a Arc<Session>, turn: &'a AtomicBool) -> Self {
+        Self {
+            session,
+            turn,
+            retrying: false,
+        }
+    }
 }
 impl ev_provider::claude::Host for ClaudeHost<'_> {
     fn progress(&mut self, progress: Progress) {
+        if matches!(progress, Progress::Retry { .. }) {
+            self.retrying = true;
+        } else if std::mem::take(&mut self.retrying) {
+            self.session.activity("");
+        }
         self.session.progress(progress);
     }
     fn activity(&mut self, activity: &str) {
+        self.retrying = false;
         self.session.activity(activity);
     }
     fn record(
@@ -110,10 +126,7 @@ impl Session {
             let connection = &settings.provider;
             return self.compact_on_request(compaction, connection, target, Offer::Hosted, cancel);
         }
-        let mut host = ClaudeHost {
-            session: self,
-            turn: cancel,
-        };
+        let mut host = ClaudeHost::new(self, cancel);
         let mut usage = Usage::default();
         let mut refused = false;
         loop {
@@ -135,6 +148,7 @@ impl Session {
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));
             }
+            self.activity(&format!("waiting for {}", runtime.model));
             let model = crate::timing::enter(crate::timing::Regime::Model);
             let result = runtime.run(&request, &cwd, &environment, cancel, &mut host);
             drop(model);
@@ -276,6 +290,27 @@ mod tests {
     }
 
     #[test]
+    fn claude_text_ends_the_retry_status() {
+        let root = std::env::temp_dir().join(format!("ev-claude-retry-{}", crate::new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test"}}), Vec::new()).unwrap();
+        let turn = AtomicBool::new(false);
+        let mut host = ClaudeHost::new(&session, &turn);
+        host.progress(Progress::Retry {
+            attempt: 2,
+            delay: std::time::Duration::from_secs(1),
+            error: "busy".into(),
+            limit: Some(3),
+            reason: ev_protocol::RetryReason::Overloaded,
+        });
+        assert!(lock(&session.inner).activity.starts_with("Retrying"));
+        host.progress(Progress::Text("answer".into()));
+        let activity = lock(&session.inner).activity.clone();
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!activity.starts_with("Retrying"), "{activity}");
+    }
+    #[test]
     fn claude_approval_journals_pending_thinking_first() {
         let root = std::env::temp_dir().join(format!("ev-thinking-approve-{}", crate::new_id()));
         let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
@@ -290,10 +325,7 @@ mod tests {
             )
             .unwrap();
         let turn = AtomicBool::new(false);
-        let mut host = ClaudeHost {
-            session: &session,
-            turn: &turn,
-        };
+        let mut host = ClaudeHost::new(&session, &turn);
         let now = std::time::Instant::now();
         session.reasoning("first ", now);
         session.reasoning("second", now + std::time::Duration::from_millis(1));
@@ -340,10 +372,7 @@ mod tests {
             owner.cancel = Some(cancel.clone());
             owner.journal.fail_next_sync();
         }
-        let mut host = ClaudeHost {
-            session: &session,
-            turn: &cancel,
-        };
+        let mut host = ClaudeHost::new(&session, &cancel);
         host.progress(Progress::Reasoning("readable".into()));
         assert!(
             host.approve(
