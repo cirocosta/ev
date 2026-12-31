@@ -256,6 +256,104 @@ fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
     assert!(!requests[2].contains("cache_control"));
 }
 #[test]
+fn a_reasoning_alias_does_not_supply_the_requested_field() {
+    let reason = "reasoning_content is missing in assistant tool call message";
+    let (address, handle, _) = server(vec![
+        (422, json!({"error":{"message":reason}}).to_string()),
+        (200, finish()),
+    ]);
+    let config = chat::Config::new(
+        "chat".into(),
+        "thinks".into(),
+        address,
+        Arc::new(|| Ok("key".into())),
+    );
+    let request = Request {
+        messages: vec![Arc::new(Message {
+            role: "assistant".into(),
+            tool_calls: vec![crate::ToolCall {
+                id: "a".into(),
+                name: "read".into(),
+                arguments: json!({}),
+            }],
+            replay: Some(Replay {
+                provider: "chat".into(),
+                model: "thinks".into(),
+                items: vec![json!({"reasoning":"why","reasoning_content":""})],
+                ..Replay::default()
+            }),
+            ..Message::default()
+        })],
+        ..Request::default()
+    };
+    let chat = chat::Chat::new(config).unwrap();
+    chat.complete(&request, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    let requests = handle.join().unwrap();
+    let last = String::from_utf8_lossy(&requests[1]);
+    let body: Value = serde_json::from_str(last.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["messages"][0]["reasoning"], "why");
+    assert_eq!(body["messages"][0]["reasoning_content"], " ");
+}
+#[test]
+fn a_missing_reasoning_error_does_not_resend_an_unchanged_request() {
+    let refusal = json!({"error":{"message":"reasoning_content is missing"}});
+    let (address, handle, _) = server(vec![(400, refusal.to_string()), (200, finish())]);
+    let chat = chat::Chat::new(chat::Config::new(
+        "chat".into(),
+        "thinks".into(),
+        address,
+        Arc::new(|| Ok("key".into())),
+    ))
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let request = Request::default();
+    assert!(chat.complete(&request, &cancel, &mut |_| {}).is_err());
+    chat.complete(&request, &cancel, &mut |_| {}).unwrap();
+    assert_eq!(handle.join().unwrap().len(), 2);
+}
+#[test]
+fn only_an_accepted_reasoning_fallback_is_remembered() {
+    let refusal = |message: &str| (422, json!({"error":{"message":message}}).to_string());
+    let missing = "reasoning_content is missing in assistant tool call message";
+    let unsupported = "property 'reasoning_content' is unsupported; tool_call_id is missing";
+    for first in [missing, unsupported] {
+        let mut answers = vec![refusal(first)];
+        if first == missing {
+            answers.push(refusal(unsupported));
+        }
+        answers.push((200, finish()));
+        let (address, handle, _) = server(answers);
+        let config = chat::Config::new(
+            "chat".into(),
+            "thinks".into(),
+            address,
+            Arc::new(|| Ok("key".into())),
+        );
+        let request = Request {
+            messages: vec![Arc::new(Message {
+                role: "assistant".into(),
+                text: "prior".into(),
+                ..Message::default()
+            })],
+            ..Request::default()
+        };
+        let chat = chat::Chat::new(config.clone()).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(chat.complete(&request, &cancel, &mut |_| {}).is_err());
+        let next = chat::Chat::new(config).unwrap();
+        next.complete(&request, &cancel, &mut |_| {}).unwrap();
+        let requests = handle.join().unwrap();
+        let last = String::from_utf8_lossy(requests.last().unwrap());
+        assert!(!last.contains("reasoning_content"), "{first}: {last}");
+        assert!(
+            chat.body(&request).unwrap()["messages"][0]
+                .get("reasoning_content")
+                .is_none()
+        );
+    }
+}
+#[test]
 fn a_thinking_model_gets_a_blank_where_a_message_has_no_reasoning() {
     let refusal = |message: &str| (400, json!({"error":{"message":message}}).to_string());
     for (message, filled) in [

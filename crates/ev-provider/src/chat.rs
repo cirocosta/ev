@@ -9,10 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 pub type KeySource = Arc<dyn Fn() -> Result<String, Error> + Send + Sync>;
@@ -60,15 +57,13 @@ pub struct Chat {
     client: reqwest::Client,
     /// What earlier calls sent, by message.
     sent: Mutex<Sent>,
-    /// Whether the model takes no assistant message without reasoning.
-    reasoned: AtomicBool,
 }
 #[derive(Default)]
 struct Sent {
+    /// Whether the request filled in missing reasoning content.
+    reasoned: bool,
     /// Whether text went as parts, which changes every message.
     breakpoints: bool,
-    /// Whether messages without reasoning went with a blank one.
-    reasoned: bool,
     messages: Vec<Option<Encoded>>,
 }
 impl Chat {
@@ -82,10 +77,8 @@ impl Chat {
             ));
         }
         let shared = crate::shared()?;
-        let reasoned = lock_reasoned().contains(&(config.url.clone(), config.model.clone()));
         Ok(Self {
             config,
-            reasoned: reasoned.into(),
             runtime: &shared.runtime,
             client: shared.client.clone(),
             sent: Mutex::default(),
@@ -93,7 +86,14 @@ impl Chat {
     }
     /// What a first call sends for `request`.
     pub fn body(&self, request: &Request) -> Result<Value, Error> {
-        let json = self.encode_with(request, self.breakpoints(), &mut Vec::new())?;
+        let json = self.encode_with(
+            request,
+            &mut Sent {
+                breakpoints: self.breakpoints(),
+                reasoned: self.requires_reasoning(),
+                ..Sent::default()
+            },
+        )?;
         Ok(serde_json::from_slice(&json)?)
     }
     /// The JSON a call sends for `request`, with cache breakpoints when
@@ -101,16 +101,29 @@ impl Chat {
     /// call of this provider sent unchanged, such as the history before a
     /// turn's newest tool results.
     pub fn encode(&self, request: &Request, breakpoints: bool) -> Result<Vec<u8>, Error> {
+        self.encode_for(request, breakpoints, self.requires_reasoning())
+    }
+    fn requires_reasoning(&self) -> bool {
+        lock_reasoned().contains(&(self.config.url.clone(), self.config.model.clone()))
+    }
+    fn encode_for(
+        &self,
+        request: &Request,
+        breakpoints: bool,
+        reasoned: bool,
+    ) -> Result<Vec<u8>, Error> {
         let mut sent = crate::lock(&self.sent);
-        let reasoned = self.reasoned.load(Ordering::Acquire);
-        if (sent.breakpoints, sent.reasoned) != (breakpoints, reasoned) {
+        if sent.breakpoints != breakpoints {
             *sent = Sent {
                 breakpoints,
-                reasoned,
                 ..Sent::default()
             };
         }
-        self.encode_with(request, breakpoints, &mut sent.messages)
+        if sent.reasoned != reasoned {
+            sent.reasoned = reasoned;
+            sent.messages.clear();
+        }
+        self.encode_with(request, &mut sent)
     }
     /// Whether requests mark cache breakpoints: the connection asks for
     /// them and its endpoint has not refused them.
@@ -130,14 +143,9 @@ impl Chat {
             },
         }
     }
-    fn encode_with(
-        &self,
-        request: &Request,
-        breakpoints: bool,
-        sent: &mut Vec<Option<Encoded>>,
-    ) -> Result<Vec<u8>, Error> {
+    fn encode_with(&self, request: &Request, sent: &mut Sent) -> Result<Vec<u8>, Error> {
         let envelope = self.envelope(request)?;
-        let mut json = Vec::with_capacity(capacity(request, sent));
+        let mut json = Vec::with_capacity(capacity(request, &sent.messages));
         json.push(b'{');
         for (key, value) in envelope.as_object().expect("the body is an object") {
             if json.len() > 1 {
@@ -146,7 +154,7 @@ impl Chat {
             serde_json::to_writer(&mut json, key)?;
             json.push(b':');
             match key.as_str() {
-                "messages" => self.messages(request, breakpoints, sent, &mut json)?,
+                "messages" => self.messages(request, sent, &mut json)?,
                 "tools" => serde_json::to_writer(&mut json, &tools(request))?,
                 _ => serde_json::to_writer(&mut json, value)?,
             }
@@ -178,10 +186,12 @@ impl Chat {
     fn messages(
         &self,
         request: &Request,
-        breakpoints: bool,
-        sent: &mut Vec<Option<Encoded>>,
+        sent: &mut Sent,
         json: &mut Vec<u8>,
     ) -> Result<(), Error> {
+        let breakpoints = sent.breakpoints;
+        let reasoned = sent.reasoned;
+        let sent = &mut sent.messages;
         let messages: Vec<_> = images::messages(request).collect();
         let mut images = Budget::new(request);
         let left_out: Vec<_> = messages.iter().map(|m| images.left_out(m)).collect();
@@ -255,6 +265,11 @@ impl Chat {
                 Some(built) => built,
                 None => self.message(&message, left_out, breakpoints, &images)?,
             };
+            // the endpoint requires this exact field even if a different
+            // reasoning field was replayed. keep the latter intact.
+            if reasoned && message.role == "assistant" && value.get("reasoning_content").is_none() {
+                value["reasoning_content"] = json!(" ");
+            }
             if marked {
                 mark(&mut value);
             }
@@ -347,16 +362,6 @@ impl Chat {
                 }
             }
         }
-        // another model wrote it, or this one without thinking. a blank is
-        // enough, where DeepSeek refuses an empty string.
-        if message.role == "assistant"
-            && self.reasoned.load(Ordering::Acquire)
-            && !["reasoning", "reasoning_content", "reasoning_details"]
-                .iter()
-                .any(|key| projected.get(key).is_some())
-        {
-            projected["reasoning_content"] = json!(" ");
-        }
         Ok((projected, complete))
     }
     async fn execute(
@@ -367,7 +372,9 @@ impl Chat {
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
         let mut breakpoints = self.breakpoints();
-        let mut bytes = bytes::Bytes::from(self.encode(request, breakpoints)?);
+        let known = self.requires_reasoning();
+        let mut reasoned = known;
+        let mut bytes = bytes::Bytes::from(self.encode_for(request, breakpoints, reasoned)?);
         let key = (self.config.key)()?;
         let mut metrics = Stats::default();
         let start = Instant::now();
@@ -408,6 +415,10 @@ impl Chat {
                 .map_err(|error| crate::with_request_id(error, request_id.as_deref()));
             match result {
                 Ok(mut response) => {
+                    if reasoned && !known {
+                        lock_reasoned()
+                            .insert((self.config.url.clone(), self.config.model.clone()));
+                    }
                     metrics.first_output = response.stats.first_output;
                     metrics.cache = Some(self.cache(request, breakpoints, reported));
                     response.stats = metrics;
@@ -426,14 +437,16 @@ impl Chat {
                         // send it again as an endpoint that ignores them reads it.
                         lock_refused().insert(self.config.url.clone());
                         breakpoints = false;
-                        bytes = bytes::Bytes::from(self.encode(request, false)?);
+                        bytes = bytes::Bytes::from(self.encode_for(request, false, reasoned)?);
                         continue;
                     }
-                    if misses_reasoning(&error) && !self.reasoned.swap(true, Ordering::AcqRel) {
-                        let model = (self.config.url.clone(), self.config.model.clone());
-                        lock_reasoned().insert(model);
-                        bytes = bytes::Bytes::from(self.encode(request, breakpoints)?);
-                        continue;
+                    if !observed && !reasoned && misses_reasoning(&error) {
+                        let retry = self.encode_for(request, breakpoints, true)?;
+                        if retry != bytes {
+                            reasoned = true;
+                            bytes = bytes::Bytes::from(retry);
+                            continue;
+                        }
                     }
                     failed_usage.add(usage);
                     retries
@@ -496,9 +509,18 @@ fn lock_reasoned() -> std::sync::MutexGuard<'static, BTreeSet<(String, String)>>
 /// `DeepSeek` ("must be passed back") and Kimi ("is missing") word it. An
 /// endpoint that does not know the field names it too.
 fn misses_reasoning(error: &Error) -> bool {
-    matches!(error, Error::Provider { status: 400 | 422, message, .. }
-        if message.contains("reasoning_content")
-            && (message.contains("must be passed back") || message.contains("is missing")))
+    let Error::Provider {
+        status: 400 | 422,
+        message,
+        ..
+    } = error
+    else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase().replace(['\'', '"', '`'], "");
+    message.contains("reasoning_content is missing")
+        || message.contains("reasoning_content must be passed back")
+        || message.contains("reasoning_content in the thinking mode must be passed back")
 }
 /// A message's text. A breakpoint goes on a text part, so with them text
 /// is always sent as parts, and a request keeps the bytes of the one
@@ -1186,7 +1208,14 @@ mod tests {
                 let bytes = chat.encode(request, true).unwrap();
                 assert_eq!(
                     bytes,
-                    chat.encode_with(request, true, &mut Vec::new()).unwrap()
+                    chat.encode_with(
+                        request,
+                        &mut Sent {
+                            breakpoints: true,
+                            ..Sent::default()
+                        }
+                    )
+                    .unwrap()
                 );
                 serde_json::from_slice::<Value>(&bytes).unwrap()
             };
@@ -1332,7 +1361,13 @@ mod tests {
         let chat = Chat::new(config).unwrap();
         let check = |request: &Request| {
             for breakpoints in [true, true, false, false, true] {
-                let first = chat.encode_with(request, breakpoints, &mut Vec::new());
+                let first = chat.encode_with(
+                    request,
+                    &mut Sent {
+                        breakpoints,
+                        ..Sent::default()
+                    },
+                );
                 assert_eq!(
                     String::from_utf8(chat.encode(request, breakpoints).unwrap()).unwrap(),
                     String::from_utf8(first.unwrap()).unwrap()
