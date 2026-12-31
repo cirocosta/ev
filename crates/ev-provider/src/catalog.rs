@@ -162,7 +162,13 @@ fn codex_metadata(built: Model, overrides: impl Iterator<Item = ModelOverride>) 
 }
 
 pub fn budget(home: &Path, id: &str, adapter: &str, model_id: &str) -> (usize, usize) {
-    budget_with_window(home, id, adapter, model_id, 128_000)
+    // a Claude model that the list above lacks is as large as those on it.
+    let fallback = if adapter == "claude" {
+        1_000_000
+    } else {
+        128_000
+    };
+    budget_with_window(home, id, adapter, model_id, fallback)
 }
 pub fn budget_with_window(
     home: &Path,

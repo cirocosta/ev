@@ -265,17 +265,11 @@ impl Session {
         if !input.compact && input.text.trim().is_empty() && input.attachments.is_empty() {
             return Ok(None);
         }
-        if input.compact || !input.attachments.is_empty() {
-            // an exact retry survives a removed blob or provider. another
-            // submit can win while we do the file I/O, even if the read fails.
-            let provider = input
-                .compact
-                .then(|| owner.state.view.session.settings.provider.clone());
+        if !input.attachments.is_empty() {
+            // an exact retry survives a removed blob. another submit can win
+            // while we do the file I/O, even if the read fails.
             drop(owner);
-            let resolved = match provider {
-                Some(provider) => self.check_provider_compacts(&provider),
-                None => self.resolve_attachments(&mut input),
-            };
+            let resolved = self.resolve_attachments(&mut input);
             owner = lock(&self.inner);
             if let Some(receipt) = self.retry_input(&mut owner, client, &input, options)? {
                 return Ok(Some(receipt));
