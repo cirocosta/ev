@@ -20,6 +20,11 @@ actor CatalogServer: LocalTransport {
     private var malformed = false
     private var wrongTag = false
     private(set) var received: [String?] = []
+    private let regular: [String]
+
+    init(regular: [String] = []) {
+        self.regular = regular
+    }
 
     func switchAccount() {
         replacement = SampleChapter()
@@ -58,7 +63,8 @@ actor CatalogServer: LocalTransport {
             return (nil, tag)
         }
         let row = advanced ? second : first
-        return (Data(#"[{\#(row.identity),"status":"idle"}]"#.utf8), current)
+        let rows = [#"{\#(row.identity),"status":"idle"}"#] + regular
+        return (Data(("[" + rows.joined(separator: ",") + "]").utf8), current)
     }
 
     func request(_ path: String, method: String, body: Data, consume: SocketHTTP.Consumer?) async throws -> Data {
@@ -90,6 +96,36 @@ actor CatalogServer: LocalTransport {
         default: throw DaemonError.invalid("unexpected request")
         }
     }
+}
+
+@Test func `a 304 keeps both session slices when the assistant prefix grows`() async throws {
+    let life = newID()
+    func row(_ index: Int, day: Int, status: String = "idle", archive: Bool = false) -> String {
+        let id = String(format: "%032x", index)
+        return """
+        {"id":"\(id)","incarnation":"\(life)","status":"\(status)","title":"Case \(index)",
+         "updated":"2026-06-0\(day)T12:00:00Z","archive":\(archive ? "{}" : "null"),"labels":[],"label_revision":1}
+        """
+    }
+    let server = CatalogServer(regular: [
+        row(4, day: 2), row(1, day: 1, status: "closed"), row(3, day: 2),
+        row(5, day: 3), row(2, day: 4, archive: true),
+    ])
+    let daemon = Daemon(http: server)
+    let first = try await daemon.catalog()
+    await server.addAssistant()
+    let next = try await daemon.catalog(reusing: first)
+    let active = next.items(archived: false)
+    let archived = next.items(archived: true)
+    #expect(active.map(\.name) == ["Default", "Notes 1", "Travel", "Case 5", "Case 3", "Case 4"])
+    #expect(archived.map(\.name) == ["Case 2", "Case 1"])
+    #expect(next.profile(for: .named(server.second.worker))?.name == "Travel")
+    #expect(active.dropFirst(3) == first.items(archived: false).dropFirst(2))
+    #expect(archived == first.items(archived: true))
+    #expect(next.items.allSatisfy { next[$0.id] == $0 })
+    let same = try await daemon.catalog(reusing: next)
+    #expect(same === next)
+    #expect(await server.received == [nil, #""rows""#, #""rows""#])
 }
 
 @Test @MainActor func `a 304 reuses only the primary chapter for the same account`() async throws {

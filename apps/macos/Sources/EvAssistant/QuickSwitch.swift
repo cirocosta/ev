@@ -25,7 +25,7 @@ struct SwitchMatches: Sendable {
         var other: [ConversationItem] = []
         var count = 0
         func include(_ item: ConversationItem) {
-            guard item.archived == query.archived, match.matches(item) else { return }
+            guard match.matches(item) else { return }
             count += 1
             if !match.empty, item.name.localizedStandardCompare(query.text) == .orderedSame {
                 if exact.count < limit {
@@ -37,12 +37,12 @@ struct SwitchMatches: Sendable {
         }
         let ordered = match.empty ? Array(recent.dropFirst()) + recent.prefix(1) : recent
         for id in ordered {
-            if let item = query.catalog[id] {
+            if let item = query.catalog[id], item.archived == query.archived {
                 include(item)
             }
         }
         let seen = Set(ordered)
-        for (i, item) in query.catalog.items.enumerated() {
+        for (i, item) in query.catalog.items(archived: query.archived).enumerated() {
             if i.isMultiple(of: 128) {
                 try Task.checkCancellation()
             }
