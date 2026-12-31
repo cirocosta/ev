@@ -853,11 +853,23 @@ impl<'a> Stream<'a> {
         };
         Ok(())
     }
+    /// The index of a call that came without one, as Gemini streams them: a
+    /// new ID starts the next call, and a piece without an ID is the last's.
+    fn unnumbered(&self, id: &str) -> Option<usize> {
+        let last = self.calls.keys().next_back().copied();
+        if id.is_empty() {
+            return last;
+        }
+        let known = self.calls.iter().find(|(_, call)| call.id == id);
+        Some(known.map_or_else(|| last.map_or(0, |last| last + 1), |(index, _)| *index))
+    }
     fn record_call(&mut self, delta: &Value) -> Result<(), Error> {
-        let index = delta["index"]
-            .as_u64()
+        let index = match &delta["index"] {
+            Value::Null => self.unnumbered(delta["id"].as_str().unwrap_or_default()),
+            index => index.as_u64().and_then(|n| usize::try_from(n).ok()),
+        };
+        let index = index
             .filter(|i| *i < 128)
-            .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| Error::Protocol("invalid chat tool index".into()))?;
         if delta["type"]
             .as_str()
@@ -894,7 +906,8 @@ impl<'a> Stream<'a> {
     }
     fn finish_arguments(&self) -> Result<Vec<Value>, Error> {
         let invalid = match self.finish.as_str() {
-            "stop" if !self.calls.is_empty() => {
+            // Gemini stops after calls too; one with its arguments is whole.
+            "stop" if self.calls.values().any(|c| c.arguments.trim().is_empty()) => {
                 Some("chat completion stopped with unfinished tool calls")
             }
             "tool_calls" if self.calls.is_empty() => {
@@ -1820,7 +1833,7 @@ mod tests {
             let mut callback = |_| {};
             let mut stream = Stream::new("p", "m", &mut callback, Instant::now());
             let delta = if calls {
-                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":"{}"}}]})
+                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool"}}]})
             } else {
                 json!({})
             };
@@ -1849,6 +1862,53 @@ mod tests {
                 "chat tool arguments must be a JSON object",
                 "{arguments}"
             );
+        }
+    }
+    #[test]
+    fn calls_as_gemini_streams_them_have_no_index_and_end_with_stop() {
+        let call = |id: &str, path: &str| json!({"id":id,"type":"function","function":{"name":"read","arguments":json!({"path":path}).to_string()}});
+        for deltas in [
+            vec![json!({"tool_calls":[call("a", "one"), call("b", "two")]})],
+            vec![
+                json!({"tool_calls":[call("a", "one")]}),
+                json!({"tool_calls":[call("b", "two")]}),
+            ],
+            // a piece belongs to the call that its ID names, or to the last.
+            vec![
+                json!({"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{\"path\":"}}]}),
+                json!({"tool_calls":[{"function":{"arguments":"\"o"}}]}),
+                json!({"tool_calls":[{"id":"a","function":{"arguments":"ne\"}"}}, call("b", "two")]}),
+            ],
+        ] {
+            let mut cb = |_| {};
+            let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+            for delta in deltas {
+                let event = chunk(delta, Value::Null);
+                stream
+                    .consume(&serde_json::to_vec(&event).unwrap())
+                    .unwrap();
+            }
+            let end = chunk(json!({}), json!("stop"));
+            stream.consume(&serde_json::to_vec(&end).unwrap()).unwrap();
+            assert!(stream.consume(b"[DONE]").unwrap());
+            let calls = stream.into_response().unwrap().message.tool_calls;
+            let calls: Vec<_> = calls
+                .iter()
+                .map(|call| (call.id.as_str(), call.arguments["path"].as_str().unwrap()))
+                .collect();
+            assert_eq!(calls, [("a", "one"), ("b", "two")]);
+        }
+    }
+    #[test]
+    fn a_first_piece_without_index_or_id_and_an_odd_index_are_rejected() {
+        for call in [
+            json!({"function":{"name":"read","arguments":"{}"}}),
+            json!({"index":"0","id":"a","function":{"name":"read"}}),
+            json!({"index":-1,"id":"a","function":{"name":"read"}}),
+        ] {
+            let mut cb = |_| {};
+            let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+            assert!(stream.record_call(&call).is_err(), "accepted {call}");
         }
     }
     #[test]
