@@ -79,13 +79,30 @@ struct Peer {
     tools: Option<Catalog>,
 }
 impl Peer {
-    fn list(&mut self, cancel: &AtomicBool) -> Result<Catalog> {
+    fn list(&mut self, pool: &'static Pool, owner: u64, cancel: &AtomicBool) -> Result<Catalog> {
         let connection = self.connection.as_mut().expect("ready connection");
-        catalog(connection, &self.entry, cancel).inspect_err(|error| {
-            if connection.auth_rejected {
-                self.failure = Some(error.to_string());
+        let error = match catalog(connection, &self.entry, cancel) {
+            Ok(tools) => {
+                connection.unlisted = false;
+                return Ok(tools);
             }
-        })
+            Err(error) => error,
+        };
+        if connection.auth_rejected {
+            self.failure = Some(error.to_string());
+        }
+        // a slow process gets a second try. a cancelled wait tells us
+        // nothing about the process, and HTTP has no process to restart.
+        if self.entry.transport != "stdio" || matches!(error, crate::Error::Cancelled(_)) {
+            return Err(error);
+        }
+        if !std::mem::replace(&mut connection.unlisted, true) {
+            return Err(error);
+        }
+        pool.retire(owner, self.connection.take().expect("ready connection"));
+        let error = format!("{error}; ev starts it again next turn");
+        self.failure = Some(format!("MCP server {}: {error}", self.entry.name));
+        Err(err(error))
     }
 }
 pub(crate) struct Catalog {
@@ -263,36 +280,10 @@ impl Manager {
             connection.dirty = false;
             // a failed listing leaves no list the server said is stale.
             peer.tools = None;
-            match peer.list(cancel) {
-                Ok(tools) => peer.tools = Some(tools),
-                Err(error) => return Err(self.unlisted(name, error)),
-            }
-            if let Some(connection) = &mut peer.connection {
-                connection.unlisted = false;
-            }
+            peer.tools = Some(peer.list(self.pool, self.id, cancel)?);
         }
         peer.last = None;
         Ok(listing)
-    }
-    /// Note that `name` did not list its tools. A started server that is slow
-    /// the first time gets a second try. After that it is stopped, and the next
-    /// turn starts it again: kept, one that hangs would hold every search for
-    /// the whole timeout, turn after turn.
-    fn unlisted(&mut self, name: &str, error: crate::Error) -> crate::Error {
-        let peer = self.peers.get_mut(name).expect("listed peer");
-        let again = peer
-            .connection
-            .as_mut()
-            .is_some_and(|connection| std::mem::replace(&mut connection.unlisted, true));
-        if !again || peer.entry.transport != "stdio" {
-            return error;
-        }
-        if let Some(hung) = peer.connection.take() {
-            self.pool.retire(self.id, hung);
-        }
-        let error = format!("MCP server {name}: {error}; ev starts it again next turn");
-        peer.failure = Some(error.clone());
-        err(error)
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
         self.search_in(query, None, cancel)
@@ -554,7 +545,7 @@ impl Manager {
         // calls list first as before.
         if !listed && (peer.entry.transport == "http" || !offers(&peer.tools)) {
             let listed = peer
-                .list(cancel)
+                .list(self.pool, self.id, cancel)
                 .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
             peer.tools = Some(listed);
         }
@@ -1735,8 +1726,8 @@ done
         manager.close();
         assert!(!alive(&pids[0]));
     }
-    /// The counted fixture, which does not answer its first `hangs` listings.
-    fn hanging_server(dir: &std::path::Path, hangs: usize) -> crate::Server {
+    /// The counted fixture, skipping the listing numbers in the shell pattern.
+    fn hanging_server(dir: &std::path::Path, hangs: &str) -> crate::Server {
         let mut server = counted_server(dir);
         server.operation_timeout_ms = Some(300);
         let script = dir.join("server.sh");
@@ -1744,7 +1735,7 @@ done
         let lists = dir.join("lists").display().to_string();
         let hung = body.replace(
             &format!("echo >> '{lists}'; printf"),
-            &format!("echo >> '{lists}'; [ $(wc -l < '{lists}') -gt {hangs} ] && printf"),
+            &format!("echo >> '{lists}'; n=$(wc -l < '{lists}'); case $((n)) in {hangs}) continue;; esac; printf"),
         );
         assert_ne!(hung, body);
         fs::write(&script, hung).unwrap();
@@ -1753,7 +1744,9 @@ done
     #[test]
     fn a_server_that_hangs_on_its_listing_is_started_again() {
         let (dir, config) = fixture();
-        config.save("local", hanging_server(dir.path(), 2)).unwrap();
+        config
+            .save("local", hanging_server(dir.path(), "1|2"))
+            .unwrap();
         let off = AtomicBool::new(false);
         let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
         let pids = || lines(&dir.path().join("pids"));
@@ -1764,9 +1757,8 @@ done
         assert!(error.to_string().contains("starts it again"), "{error}");
         assert_eq!(pids().len(), 1);
         // the rest of the turn does not wait for it.
-        let start = Instant::now();
         assert!(manager.search("echo", &off).unwrap().is_empty());
-        assert!(start.elapsed() < Duration::from_millis(200));
+        assert_eq!(lines(&dir.path().join("lists")).len(), 2);
         assert_eq!(manager.health()[0].status, "connection failed");
         manager.renew();
         assert_eq!(manager.search("echo", &off).unwrap().len(), 1);
@@ -1776,16 +1768,71 @@ done
     #[test]
     fn a_server_that_lists_on_the_second_try_is_kept() {
         let (dir, config) = fixture();
-        config.save("local", hanging_server(dir.path(), 1)).unwrap();
+        config
+            .save("local", hanging_server(dir.path(), "1|3"))
+            .unwrap();
         let off = AtomicBool::new(false);
         let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
-        assert!(manager.search("echo", &off).unwrap().is_empty());
         for _ in 0..2 {
+            assert!(manager.search("echo", &off).unwrap().is_empty());
             assert_eq!(manager.search("echo", &off).unwrap().len(), 1);
+            // the next refresh gets its own second try.
+            manager.peers.get_mut("local").unwrap().tools = None;
             manager.renew();
         }
+        assert_eq!(lines(&dir.path().join("lists")).len(), 4);
         assert_eq!(lines(&dir.path().join("pids")).len(), 1);
         manager.close();
+    }
+    #[test]
+    fn a_call_that_rechecks_a_stale_selection_also_retires_a_hung_server() {
+        let (dir, config) = fixture();
+        config
+            .save("local", hanging_server(dir.path(), "2|3"))
+            .unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let mut old = manager.select("local", "echo", &off).unwrap();
+        let name = old.name.clone();
+        old.description.push_str(" (old)");
+        manager.restore("local", "echo", old).unwrap();
+        manager.definitions();
+        for _ in 0..2 {
+            manager.renew();
+            let error = manager.call(&name, &json!({}), &off).unwrap_err();
+            assert!(error.to_string().contains("call was not sent"), "{error}");
+        }
+        assert_eq!(manager.health()[0].status, "connection failed");
+        manager.renew();
+        assert_eq!(manager.search("echo", &off).unwrap().len(), 1);
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+    }
+    #[test]
+    fn cancelling_a_listing_is_not_a_second_server_failure() {
+        let (dir, config) = fixture();
+        config
+            .save("local", hanging_server(dir.path(), "1|2"))
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        assert!(manager.search("echo", &cancel).unwrap().is_empty());
+        let lists = dir.path().join("lists");
+        let error = thread::scope(|scope| {
+            scope.spawn(|| {
+                let until = Instant::now() + Duration::from_secs(3);
+                while lines(&lists).len() < 2 {
+                    assert!(Instant::now() < until, "no second listing");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                cancel.store(true, Ordering::Release);
+            });
+            manager.select("local", "echo", &cancel).unwrap_err()
+        });
+        assert!(matches!(error, crate::Error::Cancelled(_)), "{error}");
+        cancel.store(false, Ordering::Release);
+        manager.renew();
+        assert_eq!(manager.search("echo", &cancel).unwrap().len(), 1);
+        assert_eq!(lines(&dir.path().join("pids")).len(), 1);
     }
     #[test]
     fn a_kept_server_stops_once_idle_and_starts_again_on_next_use() {
