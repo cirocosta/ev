@@ -907,6 +907,27 @@ fn tools(request: &Request) -> Vec<impl Serialize> {
 mod tests {
     use super::*;
     use crate::Attachment;
+    #[test]
+    fn validation_input_cannot_trigger_compaction() {
+        let body = json!({"detail":[{"msg":"invalid type","input":"context length"}]});
+        let error = rejected(400, &body, None);
+        assert!(
+            matches!(error, Error::Provider { status: 400, .. }),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("invalid type"));
+        assert!(!error.to_string().contains("context length"));
+    }
+    #[test]
+    fn validation_input_cannot_disable_breakpoints() {
+        let body = json!({"detail":{
+            "message":"invalid type","input":{"cache_control":"private text"}
+        }});
+        let error = rejected(422, &body, None);
+        assert!(!refuses_breakpoints(&error), "{error:?}");
+        assert!(error.to_string().contains("invalid type"));
+        assert!(!error.to_string().contains("private text"));
+    }
     fn marked(body: &Value) -> Vec<usize> {
         body["messages"]
             .as_array()
