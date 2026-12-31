@@ -328,34 +328,44 @@ fn recent_records<'a>(
         }
     }
 
+    // Walk backward from results to calls. Only charge the shared budget
+    // when every result in this group has its call.
     let mut pending_calls = BTreeSet::new();
     let mut coherent = recent.len();
+    let mut available = *remaining;
+    let mut skipping = false;
     for (index, message) in records.iter().enumerate().rev().take(limit) {
         if message.role == "user" {
             continue;
         }
-        let (bytes, complete) = match encode_record(message, remaining.saturating_sub(1))? {
+        if message.role == "tool" {
+            pending_calls.insert(message.tool_call_id.as_str());
+        }
+        let mut paired = false;
+        for call in &message.tool_calls {
+            paired |= pending_calls.remove(call.id.as_str());
+        }
+        if skipping {
+            skipping = !pending_calls.is_empty();
+            continue;
+        }
+        let budget = available.saturating_sub(1);
+        let (bytes, complete) = match encode_record(message, budget)? {
             Some(bytes) => (bytes, true),
-            None => match fragment(message, remaining.saturating_sub(1) / 2) {
+            // A fragment omits the call IDs. Drop the whole exchange and
+            // walk past any overlapping calls whose results we just dropped.
+            None if paired => {
+                recent.truncate(coherent);
+                available = *remaining;
+                skipping = !pending_calls.is_empty();
+                continue;
+            }
+            None => match fragment(message, budget / 2) {
                 Ok(bytes) => (bytes, false),
                 Err(_) => break,
             },
         };
-        // A call too large to quote takes its results with it, and nothing
-        // else: older exchanges can still use the room.
-        if !complete
-            && message
-                .tool_calls
-                .iter()
-                .any(|call| pending_calls.contains(call.id.as_str()))
-        {
-            for (_, record) in recent.drain(coherent..) {
-                *remaining += record.bytes.len() + 1;
-            }
-            pending_calls.clear();
-            continue;
-        }
-        *remaining -= bytes.len() + 1;
+        available -= bytes.len() + 1;
         recent.push((
             index,
             Record {
@@ -363,23 +373,12 @@ fn recent_records<'a>(
                 clipped: (!complete).then_some(&**message),
             },
         ));
-        if message.role == "tool" {
-            pending_calls.insert(message.tool_call_id.as_str());
-        }
-        if complete {
-            for call in &message.tool_calls {
-                pending_calls.remove(call.id.as_str());
-            }
-        }
         if pending_calls.is_empty() {
             coherent = recent.len();
+            *remaining = available;
         }
     }
-    // Drop incomplete exchanges and redistribute their bytes to clipped
-    // records. The retained instructions are independent of tool pairing.
-    for (_, record) in recent.drain(coherent..) {
-        *remaining += record.bytes.len() + 1;
-    }
+    recent.truncate(coherent);
     recent.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
     Ok(recent.into_iter().map(|(_, record)| record).collect())
 }
@@ -765,6 +764,45 @@ mod tests {
         assert_eq!(ids(|item| &item["tool_call_id"]), kept);
         assert_eq!(records[5]["text"], "steering");
         assert_eq!(value["omitted_records"], 2);
+    }
+
+    #[test]
+    fn an_oversized_call_cannot_leave_an_overlapping_call_without_its_result() {
+        let value = transcript(
+            vec![
+                message("user", "task"),
+                call("older", json!({})),
+                result("older", "kept"),
+                call("outer", json!({})),
+                call("large", json!({"content":"x".repeat(40_000)})),
+                result("outer", "first"),
+                message("user", "steering"),
+                result("large", "second"),
+            ],
+            0,
+            32_000,
+        );
+        let records = value["records"].as_array().unwrap();
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[1]["tool_calls"][0]["id"], "older");
+        assert_eq!(records[2]["tool_call_id"], "older");
+        assert_eq!(records[3]["text"], "steering");
+        assert_eq!(value["omitted_records"], 4);
+    }
+
+    #[test]
+    fn a_result_that_fills_the_budget_still_refunds_its_bytes() {
+        let messages = [
+            call("earlier", json!({})),
+            result("earlier", "done"),
+            call("large", json!({"content":"x".repeat(4000)})),
+            result("large", "x".repeat(1000)),
+        ];
+        let mut remaining = 1100;
+        let records = recent_records(&messages, None, &mut remaining, 4096).unwrap();
+        assert_eq!(records.len(), 2);
+        let spent: usize = records.iter().map(|record| record.bytes.len() + 1).sum();
+        assert_eq!(remaining + spent, 1100);
     }
 
     #[test]
