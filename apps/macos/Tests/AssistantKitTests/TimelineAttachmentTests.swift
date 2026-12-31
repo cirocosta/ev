@@ -42,7 +42,7 @@ import Testing
             voiceKeys: [:].keys, endedRooms: [:].keys,
             reply: nil, question: nil, cards: [], turn: nil, endedTurns: 0,
             settings: ModelSelection(choice: ModelChoice(provider: "codex", model: ""), effort: ""), activity: "",
-            controller: "", planning: false, waiting: 0, children: [], reports: [:],
+            controller: "", planning: false, waiting: 0, children: [], hasUnfinishedChildren: false, reports: [:],
             goal: nil, checklist: nil, closed: false,
         )
         let timeline = Timeline(

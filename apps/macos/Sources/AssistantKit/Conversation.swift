@@ -113,6 +113,7 @@ package struct Conversation: Sendable {
     package let planning: Bool
     package let waiting: Int
     package let children: [LinkedChild]
+    package let hasUnfinishedChildren: Bool
     package let reports: [String: String]
     package let goal: Goal?
     package let checklist: Checklist?
@@ -259,7 +260,8 @@ struct Journal {
             cards: transcript.cards.waiting.compactMap { transcript.cards.card($0, in: transcript.items) },
             turn: transcript.runningTurn, endedTurns: transcript.endedTurns, settings: settings,
             activity: transcript.activity, controller: transcript.controller, planning: transcript.planningSelected,
-            waiting: transcript.waiting, children: transcript.linked.rows, reports: reports,
+            waiting: transcript.waiting, children: transcript.linked.rows,
+            hasUnfinishedChildren: transcript.linked.hasUnfinished, reports: reports,
             goal: transcript.goal, checklist: transcript.checklist, closed: closed, cwd: transcript.cwd,
         )
     }

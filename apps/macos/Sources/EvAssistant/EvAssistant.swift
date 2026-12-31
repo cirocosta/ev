@@ -355,7 +355,7 @@ struct Home: View {
                     TaskPanel(book: book, presented: $tasks).frame(width: 320, height: 390)
                 }
                 .overlay(alignment: .topTrailing) {
-                    if book.page?.view?.children.contains(where: { !$0.finished }) == true {
+                    if book.page?.view?.hasUnfinishedChildren == true {
                         Circle().fill(.blue).frame(width: 7, height: 7)
                     }
                 }

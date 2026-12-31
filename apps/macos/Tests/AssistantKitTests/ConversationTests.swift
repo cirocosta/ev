@@ -271,9 +271,11 @@ struct SampleChapter {
     let ended = try journal.receive(lineage: s.log, bytes: end)
     #expect(ended?.checklist?.steps.map(\.status) == [.done, .pending])
     #expect(ended?.children.first?.finished == false)
+    #expect(ended?.hasUnfinishedChildren == true)
     let update = s
         .line(#"{"seq":7,"type":"delegation","delegation":{"action":"update","child":"\#(s.worker)","status":"done"}}"#)
     let later = try journal.receive(lineage: s.log, bytes: update)
     #expect(later?.children.first?.finished == true)
+    #expect(later?.hasUnfinishedChildren == false)
     #expect(later?.checklist == ended?.checklist)
 }
