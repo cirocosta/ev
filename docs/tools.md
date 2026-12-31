@@ -187,7 +187,8 @@ needs a new decision. Use `ev help mcp` for authentication and removal.
 
 In a session, `mcp_search` finds tools. `mcp_select_tool` selects one
 or several by name for the next model request. Inspect the advertised
-schema before calling them.
+schema before calling them. The model also sees PNG, JPEG and GIF images
+that a tool returns, such as a screenshot.
 
 ### Built-in GitHub tools
 

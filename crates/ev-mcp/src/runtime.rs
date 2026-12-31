@@ -3,6 +3,7 @@ use crate::{
     idle::{Kept, POOL, Pool},
     transport::{Connection, Failure},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -46,6 +47,8 @@ pub struct ToolResult {
     pub failed: bool,
     /// The server's `structuredContent`.
     pub data: Option<Value>,
+    /// The PNG, JPEG, and GIF images it returned, in order.
+    pub images: Vec<Vec<u8>>,
 }
 /// An in-process catalog owned by ev, not by MCP configuration.
 pub trait Builtin: Send + Sync {
@@ -907,8 +910,18 @@ fn project_result(value: &Value) -> Result<ToolResult> {
         return Err(err("MCP returned an empty result"));
     }
     let mut parts = Vec::new();
+    let mut images = Vec::new();
     let mut repeated = false;
     for item in content.into_iter().flatten() {
+        if let Some(image) = image(item) {
+            if images.len() < MAX_IMAGES {
+                images.push(image);
+                parts.push(format!("[image {}]", images.len()));
+            } else {
+                parts.push(format!("[image left out: a result shows {MAX_IMAGES}]"));
+            }
+            continue;
+        }
         if item.get("type").and_then(Value::as_str) == Some("text") {
             let text = item
                 .get("text")
@@ -935,7 +948,23 @@ fn project_result(value: &Value) -> Result<ToolResult> {
         },
         failed,
         data: structured.cloned(),
+        images,
     })
+}
+/// The most images one result shows, as many as a request to a model does.
+const MAX_IMAGES: usize = 8;
+/// The image in a content item: an `image`, or an embedded resource that is one.
+fn image(item: &Value) -> Option<Vec<u8>> {
+    let data = match item["type"].as_str()? {
+        "image" => &item["data"],
+        "resource" => &item["resource"]["blob"],
+        _ => return None,
+    };
+    let bytes = STANDARD.decode(data.as_str()?.trim()).ok()?;
+    [&b"\x89PNG\r\n\x1a\n"[..], b"\xff\xd8\xff", b"GIF8"]
+        .iter()
+        .any(|start| bytes.starts_with(start))
+        .then_some(bytes)
 }
 pub fn tool_name(server: &str, remote: &str) -> String {
     let prefix = format!("mcp__{server}__");
@@ -1258,6 +1287,7 @@ done
                 text: "built-in".into(),
                 failed: false,
                 data: None,
+                images: Vec::new(),
             })
         }
     }
@@ -1562,6 +1592,31 @@ done
         }
         let other = json!({"content":[{"type":"text","text":"3"}],"structuredContent":{"result":3,"unit":"s"}});
         assert_ne!(project_result(&other).unwrap().text, "3");
+    }
+    #[test]
+    fn images_come_apart_from_the_text() {
+        let gif = "R0lGODlhAQABAAAAACw=";
+        let shot = json!({"type":"image","data":gif,"mimeType":"image/gif"});
+        let file = json!({"type":"resource","resource":{"uri":"repo://a.gif","blob":gif}});
+        let result = json!({"content":[{"type":"text","text":"saved"},shot,file]});
+        let result = project_result(&result).unwrap();
+        assert_eq!(result.text, "saved\n[image 1]\n[image 2]");
+        assert_eq!(result.images.len(), 2);
+        assert!(
+            result
+                .images
+                .iter()
+                .all(|image| image.starts_with(b"GIF89a"))
+        );
+        // neither an unknown format nor bad data counts as one.
+        for data in ["AAAA", "?", ""] {
+            let other = json!({"content":[{"type":"image","data":data}]});
+            let other = project_result(&other).unwrap();
+            assert!(other.images.is_empty() && !other.text.is_empty());
+        }
+        let many = project_result(&json!({"content":vec![shot; MAX_IMAGES + 1]})).unwrap();
+        assert_eq!(many.images.len(), MAX_IMAGES);
+        assert!(many.text.ends_with("[image left out: a result shows 8]"));
     }
     #[test]
     fn stray_stdout_lines_leave_the_server_usable() {

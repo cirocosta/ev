@@ -603,6 +603,7 @@ impl ev_mcp::Builtin for GithubGate {
                         text: id.into(),
                         data: Some(json!({"id":id,"next":args["next"]})),
                         failed: false,
+                        images: Vec::new(),
                     });
                 }
                 Ok(true) => return Err(ev_mcp::Error::Message(format!("fixture failure {id}"))),
