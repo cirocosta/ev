@@ -314,6 +314,27 @@ impl Chat {
                     projected[key] = Value::String(joined);
                 }
             }
+            // back as they came: they may hold a signature that the model
+            // needs to go on after a tool call.
+            let details: Vec<_> = replay
+                .items
+                .iter()
+                .filter_map(|i| i["reasoning_details"].as_array())
+                .flatten()
+                .collect();
+            if !details.is_empty() {
+                projected["reasoning_details"] = json!(details);
+            }
+            let calls = projected.get_mut("tool_calls");
+            for call in calls.and_then(Value::as_array_mut).into_iter().flatten() {
+                let extra = replay
+                    .items
+                    .iter()
+                    .find_map(|i| i["extra_content"].get(call["id"].as_str()?));
+                if let Some(extra) = extra {
+                    call["extra_content"] = extra.clone();
+                }
+            }
         }
         Ok((projected, complete))
     }
@@ -545,6 +566,8 @@ struct Call {
     id: String,
     name: String,
     arguments: String,
+    /// What Gemini's own endpoint adds to a call: its thought signature.
+    extra: Value,
 }
 impl Call {
     /// The arguments as JSON. Some endpoints send none for a tool without
@@ -563,6 +586,8 @@ struct Stream<'a> {
     text: String,
     reasoning: String,
     reasoning_content: String,
+    /// `OpenRouter`'s reasoning blocks, which may be signed or encrypted.
+    details: Vec<Value>,
     calls: BTreeMap<usize, Call>,
     usage: Usage,
     /// Whether `usage` counted the cache.
@@ -572,6 +597,7 @@ struct Stream<'a> {
     completed_arguments: Option<Vec<Value>>,
     observed: bool,
     thinking: bool,
+    detail_bytes: usize,
     start: Instant,
     first: Option<Duration>,
     bytes: usize,
@@ -591,6 +617,7 @@ impl<'a> Stream<'a> {
             text: String::new(),
             reasoning: String::new(),
             reasoning_content: String::new(),
+            details: Vec::new(),
             calls: BTreeMap::new(),
             usage: Usage::default(),
             reported: CacheReported::default(),
@@ -598,6 +625,7 @@ impl<'a> Stream<'a> {
             completed_arguments: None,
             observed: false,
             thinking: false,
+            detail_bytes: 0,
             start,
             first: None,
             bytes: 0,
@@ -654,6 +682,8 @@ impl<'a> Stream<'a> {
         let reasoning = delta["reasoning"].as_str().unwrap_or_default();
         let content = delta["reasoning_content"].as_str().unwrap_or_default();
         let calls = delta["tool_calls"].as_array();
+        // before the check of the finish: a signature may be the last to come.
+        self.record_details(&delta["reasoning_details"])?;
         let output = !text.is_empty()
             || !reasoning.is_empty()
             || !content.is_empty()
@@ -705,6 +735,53 @@ impl<'a> Stream<'a> {
             self.finish = finish.into();
         }
         Ok(false)
+    }
+    fn record_details(&mut self, details: &Value) -> Result<(), Error> {
+        for detail in details.as_array().into_iter().flatten() {
+            self.observed = true;
+            self.record_detail(detail)?;
+        }
+        Ok(())
+    }
+    /// Adds a reasoning block, or the next piece of the last one: text comes
+    /// in pieces, and its signature may come after it.
+    fn record_detail(&mut self, detail: &Value) -> Result<(), Error> {
+        let key = match detail["type"].as_str() {
+            Some("reasoning.text") => Some("text"),
+            Some("reasoning.summary") => Some("summary"),
+            _ => None,
+        };
+        let last = self.details.last_mut().filter(|last| {
+            last["type"] == detail["type"]
+                && last["index"] == detail["index"]
+                && last["signature"].as_str().is_none_or(str::is_empty)
+        });
+        // a piece adds only its text to what is kept.
+        let kept = |bytes| {
+            if bytes > 4 << 20 {
+                return Err(Error::Protocol("chat reasoning exceeds byte limit".into()));
+            }
+            Ok(bytes)
+        };
+        let (Some(key), Some(last), Some(fields)) = (key, last, detail.as_object()) else {
+            self.detail_bytes = kept(self.detail_bytes + detail.to_string().len())?;
+            self.details.push(detail.clone());
+            return Ok(());
+        };
+        let added = [key, "signature"].map(|name| detail[name].as_str().map_or(0, str::len));
+        self.detail_bytes = kept(self.detail_bytes + added[0] + added[1])?;
+        for (name, value) in fields {
+            if name == key {
+                let text = value.as_str().unwrap_or_default();
+                match &mut last[key] {
+                    Value::String(joined) => joined.push_str(text),
+                    joined => *joined = value.clone(),
+                }
+            } else if !value.is_null() {
+                last[name] = value.clone();
+            }
+        }
+        Ok(())
     }
     fn record_usage(&mut self, usage: &Value) -> Result<(), Error> {
         let input = count(usage, "prompt_tokens")?.unwrap_or(self.usage.input_tokens);
@@ -775,6 +852,9 @@ impl<'a> Stream<'a> {
         call.name
             .push_str(delta["function"]["name"].as_str().unwrap_or_default());
         call.arguments.push_str(arguments);
+        if delta["extra_content"].is_object() {
+            call.extra = delta["extra_content"].clone();
+        }
         if call.id.len() > 1024 || call.name.len() > 1024 || call.arguments.len() > 4 << 20 {
             return Err(Error::Protocol("chat tool call exceeds byte limit".into()));
         }
@@ -820,6 +900,22 @@ impl<'a> Stream<'a> {
         let Some(arguments) = self.completed_arguments else {
             return Err(Error::Protocol("chat stream has no DONE marker".into()));
         };
+        let reasoned = !self.reasoning.is_empty()
+            || !self.reasoning_content.is_empty()
+            || !self.details.is_empty();
+        // the details hold the same text as `reasoning`.
+        let reasoning = if self.details.is_empty() {
+            self.reasoning
+        } else {
+            String::new()
+        };
+        let mut item = json!({"reasoning":reasoning,"reasoning_content":self.reasoning_content});
+        if !self.details.is_empty() {
+            item["reasoning_details"] = Value::Array(self.details);
+        }
+        for call in self.calls.values().filter(|call| !call.extra.is_null()) {
+            item["extra_content"][&call.id] = call.extra.clone();
+        }
         let mut message = Message {
             role: "assistant".into(),
             text: self.text,
@@ -835,13 +931,11 @@ impl<'a> Stream<'a> {
                 .collect(),
             ..Message::default()
         };
-        if !self.reasoning.is_empty() || !self.reasoning_content.is_empty() {
+        if reasoned || !item["extra_content"].is_null() {
             message.replay = Some(Replay {
                 provider: self.provider.into(),
                 model: self.model.into(),
-                items: vec![
-                    json!({"reasoning":self.reasoning,"reasoning_content":self.reasoning_content}),
-                ],
+                items: vec![item],
                 ..Replay::default()
             });
         }
@@ -1787,6 +1881,91 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+    /// What a chat replays of an assistant message that `deltas` streamed.
+    fn replayed(deltas: &[Value]) -> Value {
+        let mut cb = |_| {};
+        let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+        for delta in deltas {
+            let event = chunk(delta.clone(), Value::Null);
+            stream
+                .consume(&serde_json::to_vec(&event).unwrap())
+                .unwrap();
+        }
+        let finish = if stream.calls.is_empty() {
+            "stop"
+        } else {
+            "tool_calls"
+        };
+        let end = chunk(json!({}), json!(finish));
+        stream.consume(&serde_json::to_vec(&end).unwrap()).unwrap();
+        stream.consume(b"[DONE]").unwrap();
+        let answer = stream.into_response().unwrap().message;
+        // as the journal keeps it.
+        let answer: Message =
+            serde_json::from_value(serde_json::to_value(answer).unwrap()).unwrap();
+        let chat = Chat::new(Config::new(
+            "p".into(),
+            "m".into(),
+            "https://example.com/v1".into(),
+            Arc::new(|| Ok(String::new())),
+        ))
+        .unwrap();
+        let request = Request {
+            messages: vec![answer.into()],
+            ..Request::default()
+        };
+        chat.body(&request).unwrap()["messages"][0].clone()
+    }
+    #[test]
+    fn reasoning_details_go_back_as_the_model_wrote_them() {
+        let text = |text: &str| json!({"type":"reasoning.text","text":text,"index":0,"format":"f"});
+        let encrypted = json!({"type":"reasoning.encrypted","data":"opaque","id":"c","index":0});
+        let sent = replayed(&[
+            json!({"reasoning":"look ","reasoning_details":[text("look ")]}),
+            json!({"reasoning":"first","reasoning_details":[text("first")]}),
+            json!({"reasoning_details":[{"type":"reasoning.text","signature":"signed","index":0}]}),
+            // a signed block is complete; the same index starts another.
+            json!({"reasoning":"then","reasoning_details":[text("then")]}),
+            json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{}"}}],
+                "reasoning_details":[encrypted]}),
+        ]);
+        assert_eq!(
+            sent["reasoning_details"],
+            json!([
+                {"type":"reasoning.text","text":"look first","signature":"signed","index":0,"format":"f"},
+                text("then"),
+                encrypted,
+            ])
+        );
+        assert!(sent.get("reasoning").is_none(), "{sent}");
+        let sent = replayed(&[json!({"content":"done","reasoning_details":[text("why")]})]);
+        assert_eq!(
+            sent,
+            json!({"role":"assistant","content":"done","reasoning_details":[text("why")]})
+        );
+    }
+    #[test]
+    fn a_long_block_in_small_pieces_fits_the_byte_limit() {
+        let piece = json!({"type":"reasoning.text","text":"a ","index":0,"format":"f".repeat(400)});
+        let mut cb = |_| {};
+        let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+        for _ in 0..20_000 {
+            stream.record_detail(&piece).unwrap();
+        }
+        assert_eq!(stream.details.len(), 1);
+        let block = json!({"type":"reasoning.encrypted","data":"a".repeat(5 << 20)});
+        assert!(stream.record_detail(&block).is_err());
+    }
+    #[test]
+    fn a_call_s_thought_signature_goes_back_with_the_call() {
+        let extra = json!({"google":{"thought_signature":"opaque"}});
+        let sent = replayed(&[json!({"tool_calls":[
+            {"index":0,"id":"a","extra_content":extra,"function":{"name":"read","arguments":"{}"}},
+            {"index":1,"id":"b","function":{"name":"read","arguments":"{}"}},
+        ]})]);
+        assert_eq!(sent["tool_calls"][0]["extra_content"], extra);
+        assert!(sent["tool_calls"][1].get("extra_content").is_none());
     }
     #[test]
     fn multiple_choices_negative_usage_and_legacy_calls_fail() {
