@@ -38,7 +38,7 @@ struct GitHubMarkdownTests {
 
     @Test func discussionLinksSurviveBothCacheOrders() {
         for order in [[24, 25], [25, 24]] {
-            let source = "order \(order) [section](#notes)"
+            let source = "\(UUID()) [section](#notes)"
             for number in order + order {
                 let result = MarkdownText.styled(source, gitHub: context(number: number))
                 #expect(links(result)["section"] == "\(host)/acme/checkout/issues/\(number)#notes")
@@ -47,7 +47,7 @@ struct GitHubMarkdownTests {
     }
 
     @Test func discussionRetriesFailedParsingAndQuestionsCacheTheLiteral() {
-        let source = "**fallback** #313"
+        let source = "**fallback** #313 \(UUID())"
         let gitHub = context(number: 24)
         let failed = Inline.styled(source, cache: true, gitHub: gitHub) { _, _ in throw CocoaError(.coderReadCorrupt) }
         #expect(failed == AttributedString(source))
@@ -57,15 +57,15 @@ struct GitHubMarkdownTests {
         let question = inlineMarkdown(source) { _ in throw CocoaError(.coderReadCorrupt) }
         #expect(question == failed)
         #expect(inlineMarkdown(source) == failed)
-        #expect(String(MarkdownText.styled(source).characters) == "fallback #313")
+        #expect(String(MarkdownText.styled(source).characters).hasPrefix("fallback #313"))
     }
 
     @Test func unsettledProseBypassesCacheInBothDirections() {
-        let source = "growing *prefix*"
+        let source = "growing *prefix* \(UUID())"
         let prefix = Inline.styled(source, cache: false) { _, _ in AttributedString("live") }
         #expect(prefix == AttributedString("live"))
         let finished = MarkdownText.styled(source)
-        #expect(String(finished.characters) == "growing prefix")
+        #expect(String(finished.characters).hasPrefix("growing prefix"))
         let repeated = Inline.styled(source, cache: false) { _, _ in AttributedString("live again") }
         #expect(repeated == AttributedString("live again"))
         #expect(MarkdownText.styled(source) == finished)

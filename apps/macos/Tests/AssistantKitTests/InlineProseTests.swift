@@ -14,7 +14,7 @@ import Testing
 }
 
 @Test @MainActor func `inline prose caches only settled text including decorated fallback`() throws {
-    let text = "Try **this** in Fallback.swift:17"
+    let text = "Try **this** in Fallback.swift:17 (\(UUID()))"
     let part = Prose(block: .paragraph(text), streaming: true)
     let complete = Prose(block: .paragraph(text))
     let parsed = try InlineMarkdown.parse(text, failurePolicy: .returnPartiallyParsedIfPossible)
