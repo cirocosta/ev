@@ -70,6 +70,9 @@ const SHOWN: usize = 8;
 /// the images. This leaves room for the conversation under a 32 MiB limit, and
 /// one image of the largest size a session stores still fits.
 const SHOWN_BYTES: u64 = 18 << 20;
+/// A first frame can grow when written as PNG. Reserve at least this much
+/// for a GIF so that eight still fit, even when earlier encodings are reused.
+const GIF_ROOM: usize = 2 << 20;
 /// Images leave the request this many at a time. A provider caches a
 /// prompt only as far as the next request repeats it, and an image that
 /// becomes a note rewrites the history after it: aging one image per
@@ -91,7 +94,14 @@ fn left_out_of(request: &Request) -> usize {
             .messages
             .iter()
             .flat_map(|message| &message.attachments)
-            .map(|attachment| u64::try_from(attachment.size).unwrap_or_default())
+            .map(|attachment| {
+                let size = u64::try_from(attachment.size).unwrap_or_default();
+                if attachment.mime == "image/gif" {
+                    size.max(GIF_ROOM as u64)
+                } else {
+                    size
+                }
+            })
     };
     let count = sizes().count();
     let mut skip = left_out(count);
@@ -215,7 +225,16 @@ fn first_frame(gif: &[u8]) -> Option<Vec<u8>> {
     frame
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
         .ok()?;
-    Some(png)
+    let room = gif.len().max(GIF_ROOM);
+    if png.len() > room {
+        // even an uncompressed 700 by 700 RGBA thumbnail fits in 2 MiB.
+        png.clear();
+        frame
+            .thumbnail(700, 700)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .ok()?;
+    }
+    (png.len() <= room).then_some(png)
 }
 
 fn image_part(mime: &str, data: &[u8], chat: bool) -> Value {
@@ -436,6 +455,62 @@ mod tests {
                 [json!({"type":"image_url","image_url":{"url":expected}})]
             );
         }
+    }
+    #[test]
+    fn a_gif_reserves_room_for_its_larger_png() {
+        let gif = STANDARD
+            .decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+            .unwrap();
+        let png = first_frame(&gif).unwrap();
+        assert!(png.len() > gif.len());
+        let size = i64::try_from(gif.len()).unwrap();
+        let request = Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                attachments: vec![
+                    Attachment {
+                        size: 9 << 20,
+                        ..image(0)
+                    },
+                    Attachment {
+                        size: (9 << 20) - size,
+                        ..image(1)
+                    },
+                    Attachment {
+                        size,
+                        mime: "image/gif".into(),
+                        ..image(2)
+                    },
+                ],
+                ..Message::default()
+            })],
+            ..Request::default()
+        };
+        assert_eq!(images_left_out(&request, None), 2);
+    }
+    #[test]
+    fn an_expanding_gif_frame_stays_within_its_share() {
+        use image::{Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+        // palette indices fit in one byte but the PNG carries four channels.
+        let mut seed = 7_u32;
+        let frame = RgbaImage::from_fn(1024, 1024, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = seed.to_be_bytes()[0];
+            Rgba([x, x.wrapping_mul(17), x.rotate_left(3), 255])
+        });
+        let mut gif = Vec::new();
+        GifEncoder::new(&mut gif)
+            .encode_frame(Frame::new(frame))
+            .unwrap();
+        assert!(gif.len() < 2 << 20, "{}", gif.len());
+        let png = first_frame(&gif).unwrap();
+        assert!(
+            png.len() <= 2 << 20,
+            "{} from {} bytes",
+            png.len(),
+            gif.len()
+        );
+        assert!(image::load_from_memory(&png).is_ok());
     }
     #[test]
     fn a_gif_is_shown_as_a_png_of_its_first_frame() {
