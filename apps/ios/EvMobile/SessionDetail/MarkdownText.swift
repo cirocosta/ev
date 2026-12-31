@@ -226,38 +226,22 @@ extension MarkdownText {
 
 /// Inline Markdown, styled once per text: parsing it is slow, and lazy
 /// rows parse again each time they scroll back into view.
-private enum Inline {
-    private final class Box {
-        let value: AttributedString
-        init(_ value: AttributedString) {
-            self.value = value
-        }
-    }
-
-    /// NSCache is thread-safe and evicts under memory pressure.
-    private nonisolated(unsafe) static let cache: NSCache<NSString, Box> = {
-        let cache = NSCache<NSString, Box>()
-        cache.totalCostLimit = 4 << 20
-        return cache
-    }()
-
-    private nonisolated(unsafe) static let discussionCache: NSCache<NSString, Box> = {
-        let cache = NSCache<NSString, Box>()
-        cache.totalCostLimit = 4 << 20
-        cache.countLimit = 2048
-        return cache
-    }()
+enum Inline {
+    private static let cache = InlineMarkdown.Cache(costLimit: 4 << 20)
+    private static let discussionCache = InlineMarkdown.Cache(costLimit: 4 << 20, countLimit: 2048)
 
     /// `cache` is off for text still streaming, whose passing states
     /// would push finished messages out.
-    static func styled(_ text: String, cache useCache: Bool, gitHub: GitHubMarkdown? = nil) -> AttributedString {
+    static func styled(
+        _ text: String, cache useCache: Bool, gitHub: GitHubMarkdown? = nil,
+        parse: (String, URL?) throws -> AttributedString = { try InlineMarkdown.parse($0, baseURL: $1) }
+    ) -> AttributedString {
         let store = gitHub == nil ? cache : discussionCache
         let key = (gitHub.map { ($0.page?.absoluteString ?? "") + "\0" + text } ?? text) as NSString
-        if useCache, let hit = store.object(forKey: key) {
-            return hit.value
+        if useCache, let hit = store.value(for: key) {
+            return hit
         }
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var attributed = try? AttributedString(markdown: text, options: options, baseURL: gitHub?.page) else {
+        guard var attributed = try? parse(text, gitHub?.page) else {
             return AttributedString(text)
         }
         for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
@@ -280,7 +264,7 @@ private enum Inline {
         }
         if useCache {
             let cost = gitHub == nil ? text.utf8.count : key.length * 2 + text.utf8.count
-            store.setObject(Box(attributed), forKey: key, cost: cost)
+            store.insert(attributed, for: key, cost: cost)
         }
         return attributed
     }
@@ -344,28 +328,17 @@ struct CodeBlock: View {
 /// Inline Markdown such as `code` and *emphasis*, as models write in
 /// short text like questions; the text as written when it does not parse.
 /// Parsed once per text: question cards are rebuilt as they scroll.
-func inlineMarkdown(_ text: String) -> AttributedString {
-    if let hit = PlainInline.cache.object(forKey: text as NSString) {
-        return hit.value
+func inlineMarkdown(
+    _ text: String,
+    parse: (String) throws -> AttributedString = { try InlineMarkdown.parse($0) }
+) -> AttributedString {
+    let key = text as NSString
+    if let hit = plainInlineCache.value(for: key) {
+        return hit
     }
-    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-    PlainInline.cache.setObject(PlainInline.Box(parsed), forKey: text as NSString, cost: text.utf8.count)
+    let parsed = (try? parse(text)) ?? AttributedString(text)
+    plainInlineCache.insert(parsed, for: key, cost: text.utf8.count)
     return parsed
 }
 
-private enum PlainInline {
-    final class Box {
-        let value: AttributedString
-        init(_ value: AttributedString) {
-            self.value = value
-        }
-    }
-
-    /// NSCache is thread-safe and evicts under memory pressure.
-    nonisolated(unsafe) static let cache: NSCache<NSString, Box> = {
-        let cache = NSCache<NSString, Box>()
-        cache.totalCostLimit = 1 << 20
-        return cache
-    }()
-}
+private let plainInlineCache = InlineMarkdown.Cache(costLimit: 1 << 20)
