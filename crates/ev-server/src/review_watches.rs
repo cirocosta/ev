@@ -1,7 +1,7 @@
 //! Submitted GitHub reviews for one explicitly selected session lifetime.
 use crate::routes::{Call, Pending, Reply, json_response};
 use crate::{App, ServerError, wait_shutdown};
-use ev_session::github::{ReviewPoll, ReviewSnapshot, SubmittedReview};
+use ev_session::github::{ReviewPoll, ReviewSnapshot, ReviewSource, SubmittedReview};
 use ev_session::{ErrorCode, SessionError, new_id, valid_id};
 use ev_store::fs;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ struct Grant {
 #[derive(Serialize, Deserialize)]
 struct Watch {
     grant: Grant,
-    source: String,
+    source: ReviewSource,
     seen: BTreeSet<u64>,
     pending: VecDeque<Update>,
     next: i64,
@@ -62,6 +62,17 @@ struct Update {
     review: u64,
     input: String,
     text: String,
+}
+
+impl Update {
+    fn recover(&self, app: &App, grant: &Grant) -> ev_session::Result<bool> {
+        app.sessions.recover_review_notification(
+            &grant.session,
+            &grant.incarnation,
+            self.input.clone(),
+            self.text.clone(),
+        )
+    }
 }
 
 impl Grant {
@@ -206,10 +217,13 @@ impl Registry {
         }
     }
 
-    fn replay(&self, grant: &Grant) -> Result<Option<Value>> {
+    fn replay(&self, app: &App, grant: &Grant) -> Result<Option<Value>> {
         for watch in &self.watches {
             let other = &watch.grant;
             if grant == other {
+                // A prior replace may have renamed the file but failed
+                // to sync its directory. Confirm the grant before success.
+                fs::sync(&app.config.state_dir)?;
                 return Ok(Some(watch.summary(self.blocked_until)));
             }
             if grant.id == other.id {
@@ -253,6 +267,18 @@ pub(crate) fn cancel(call: &Call) -> Reply {
         .find(|w| w.grant.id == call.param(0))
         .ok_or_else(|| ServerError::not_found("no such review watch"))?;
     if !watch.cancelled {
+        if let Some(update) = watch.pending.front() {
+            // An uncertain journal append can still be published by repair.
+            // Settle it before revoking the grant, or fail cancellation.
+            match update.recover(app, &watch.grant) {
+                Ok(true) => watch.last_input = Some(update.input.clone()),
+                Ok(false) => {}
+                Err(error)
+                    if error.code == ErrorCode::NotFound
+                        || error.reason == Some("input_incarnation_mismatch") => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         watch.stop(None);
     }
     let row = watch.summary(state.blocked_until);
@@ -272,7 +298,11 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(move || action(&app)).await?
 }
 
-async fn fetch(app: &App, grant: &Grant, source: Option<&str>) -> Result<ReviewPoll> {
+async fn fetch(
+    app: &App,
+    grant: &Grant,
+    source: Option<(&ReviewSource, &BTreeSet<u64>)>,
+) -> Result<ReviewPoll> {
     tokio::select! {
         biased;
         () = wait_shutdown(app.shutdown.subscribe()) => Err(SessionError::closed().into()),
@@ -289,7 +319,7 @@ pub(crate) fn create(call: Call) -> Pending {
         let check = grant.clone();
         let replay = blocking(app, move |app| {
             let state = Registry::read(app)?;
-            if let Some(row) = state.replay(&check)? {
+            if let Some(row) = state.replay(app, &check)? {
                 return Ok(Some(row));
             }
             check.target(app)?;
@@ -320,7 +350,7 @@ pub(crate) fn create(call: Call) -> Pending {
             target?;
             // A disconnected caller's publication may have outlived its
             // async request. Recheck uniqueness under the publication gate.
-            if let Some(row) = state.replay(&grant)? {
+            if let Some(row) = state.replay(app, &grant)? {
                 return Ok(row);
             }
             let watch = Watch {
@@ -362,11 +392,9 @@ fn received(app: &App, grant: &Grant, poll: ReviewPoll, at: i64) -> Result<bool>
 }
 
 fn deliver(app: &App, grant: &Grant, at: i64) -> Result<()> {
-    // Loading can wait for another owner and repair a dormant journal. Do
-    // that before taking the gate. Check the grant afresh for every input.
-    let session = app.sessions.get(&grant.session);
+    let mut session = None;
     loop {
-        let _guard = app.review_watches.gate.lock().unwrap();
+        let guard = app.review_watches.gate.lock().unwrap();
         let mut state = Registry::read(app)?;
         let Some(watch) = state.active(grant) else {
             return Ok(());
@@ -377,13 +405,31 @@ fn deliver(app: &App, grant: &Grant, at: i64) -> Result<()> {
         if *app.shutdown.borrow() {
             return Ok(());
         }
-        let receipt = session.as_ref().map_err(Clone::clone).and_then(|session| {
-            session.submit_review_notification(
-                &grant.incarnation,
-                update.input.clone(),
-                update.text.clone(),
-            )
-        });
+        let receipt = match &session {
+            None => {
+                // Confirm the persisted ID even after a failed directory sync.
+                fs::sync(&app.config.state_dir)?;
+                match update.recover(app, grant) {
+                    Ok(true) => Ok(()),
+                    Err(error) => Err(error),
+                    Ok(false) => {
+                        // Loading can wait for another owner. Release the gate
+                        // and check the grant again before every admission.
+                        drop(guard);
+                        session = Some(app.sessions.get(&grant.session));
+                        continue;
+                    }
+                }
+            }
+            Some(Ok(session)) => session
+                .submit_review_notification(
+                    &grant.incarnation,
+                    update.input.clone(),
+                    update.text.clone(),
+                )
+                .map(drop),
+            Some(Err(error)) => Err(error.clone()),
+        };
         if let Err(error) = receipt {
             watch.target_error(at, &error);
             return state.save(app);
@@ -441,7 +487,7 @@ pub(crate) async fn pass(app: &App, at: i64) -> Result<()> {
             if !ready {
                 continue;
             }
-            let poll = fetch(app, &grant, Some(&watch.source)).await?;
+            let poll = fetch(app, &grant, Some((&watch.source, &watch.seen))).await?;
             let check = grant.clone();
             if !blocking(app, move |app| received(app, &check, poll, at.max(now()))).await? {
                 continue;

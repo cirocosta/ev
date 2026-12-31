@@ -8,6 +8,7 @@ const WATCHES: &str = "/v1/review-watches";
 
 #[derive(Clone, Default)]
 struct GitHub {
+    pull_id: Arc<AtomicUsize>,
     reviews: Arc<Mutex<Vec<(u64, &'static str)>>>,
     reads: Arc<AtomicUsize>,
     fail: Arc<Mutex<Option<StatusCode>>>,
@@ -26,8 +27,13 @@ impl GitHub {
             &json!({"api_url":url,"token":"fixture","repositories":["o/r"]}),
         );
         let state = fixture.clone();
+        let pull_id = fixture.pull_id.clone();
         let router = Router::new()
             .route("/user", get(|| async { Json(json!({"login":"fixture"})) }))
+            .route("/repos/o/r/pulls/3", get(move || {
+                let id = pull_id.load(Ordering::Relaxed) + 1;
+                async move { Json(json!({"id":id,"number":3,"base":{"repo":{"full_name":"o/r"}}})) }
+            }))
             .route("/repos/o/r/pulls/3/reviews", get(move || {
                 let state = state.clone();
                 let url = url.clone();
@@ -126,6 +132,48 @@ async fn registration_binds_an_immutable_grant_to_an_observed_session() {
         let response = request(app.clone(), "POST", WATCHES, &altered.to_string()).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
+    assert_eq!(github.reads.load(Ordering::Relaxed), 1);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn an_empty_baseline_still_pins_the_original_pull_request() {
+    let (_root, app, session, _model, release) = input_receipt_fixture(&"a".repeat(32));
+    let github = GitHub::start(&app).await;
+    let due = register(&app, &grant(&session)).await;
+    github.pull_id.store(8, Ordering::Relaxed);
+    github.reviews.lock().unwrap().push((5, "APPROVED"));
+    release.send(()).unwrap();
+    pass(&app, due).await.unwrap();
+    assert_eq!(updates(&session), Vec::<Value>::new());
+    assert!(row(&app).await["error"].is_string());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_reused_session_id_does_not_inherit_a_watch() {
+    let id = "a".repeat(32);
+    let (root, app, session, _model, _release) = input_receipt_fixture(&id);
+    let github = GitHub::start(&app).await;
+    let original = grant(&session);
+    let due = register(&app, &original).await;
+    github.reviews.lock().unwrap().push((5, "APPROVED"));
+    app.sessions.archive(&id, "test", false).unwrap();
+    app.sessions.delete(&id).unwrap();
+    let replacement = app
+        .sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            vec![],
+            ev_protocol::Settings::default(),
+            None,
+        )
+        .unwrap();
+    assert_ne!(original["incarnation"], replacement.info()["incarnation"]);
+    pass(&app, due).await.unwrap();
+    assert_eq!(updates(&replacement), Vec::<Value>::new());
+    assert_eq!(row(&app).await["state"], "cancelled");
     assert_eq!(github.reads.load(Ordering::Relaxed), 1);
     app.sessions.shutdown().unwrap();
 }
@@ -307,10 +355,66 @@ async fn detached_worker_recovers_both_sides_of_admission_once() {
     github.reviews.lock().unwrap()[1].1 = "DISMISSED";
     pass(&app, at).await.unwrap();
     assert_eq!(row(&app).await["last_input"], admitted[0]["id"]);
+    assert_eq!(app.sessions.loaded_counts(), ev_session::Loaded::default());
     assert_eq!(github.reads.load(Ordering::Relaxed), 2);
     pass(&app, at + 120).await.unwrap();
     assert_eq!(github.reads.load(Ordering::Relaxed), 3);
     assert_eq!(updates(&app.sessions.get(&id).unwrap()), admitted);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_visible_rename_still_needs_a_directory_sync() {
+    let (root, app, session, _model, _release) = input_receipt_fixture(&"a".repeat(32));
+    let github = GitHub::start(&app).await;
+    let body = grant(&session);
+    // A symlink allows replacing the file, but fs::sync refuses to follow it.
+    let path = &app.config.state_dir;
+    let moved = root.path().join("moved");
+    std::fs::rename(path, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, path).unwrap();
+    for _ in 0..2 {
+        let response = request(app.clone(), "POST", WATCHES, &body.to_string()).await;
+        assert!(response.status().is_server_error());
+    }
+    let due = row(&app).await["next_attempt"].as_i64().unwrap();
+    github.reviews.lock().unwrap().push((5, "APPROVED"));
+    for _ in 0..2 {
+        assert!(pass(&app, due).await.is_err());
+        assert_eq!(row(&app).await["pending"], 1);
+        assert_eq!(updates(&session), Vec::<Value>::new());
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::rename(moved, path).unwrap();
+    register(&app, &body).await;
+    cancel(&app).await;
+    assert_eq!(updates(&session), Vec::<Value>::new());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn cancellation_settles_only_the_attempted_input_before_returning() {
+    let (_root, app, session, _model, release) = input_receipt_fixture(&"a".repeat(32));
+    let github = GitHub::start(&app).await;
+    let due = register(&app, &grant(&session)).await;
+    *github.reviews.lock().unwrap() = vec![(7, "APPROVED"), (9, "COMMENTED")];
+    session.fail_journal_sync_for("input");
+    pass(&app, due).await.unwrap();
+    assert_eq!(row(&app).await["pending"], 2);
+    assert_eq!(updates(&session), Vec::<Value>::new());
+    session.fail_journal_sync_for("input");
+    let path = format!("{WATCHES}/{}/cancel", "b".repeat(32));
+    let refused = request(app.clone(), "POST", &path, "").await;
+    assert!(refused.status().is_server_error());
+    assert_eq!(row(&app).await["state"], "active");
+    release.send(()).unwrap();
+    cancel(&app).await;
+    let admitted = updates(&session);
+    assert_eq!(admitted.len(), 1);
+    assert!(admitted[0]["text"].as_str().unwrap().ends_with("review-7"));
+    assert_eq!(row(&app).await["last_input"], admitted[0]["id"]);
+    pass(&app, due + 600).await.unwrap();
+    assert_eq!(updates(&session), admitted);
     app.sessions.shutdown().unwrap();
 }
 

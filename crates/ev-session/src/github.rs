@@ -40,7 +40,7 @@ mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
 
 pub use review::ReviewComment;
-pub use submitted::{ReviewPoll, ReviewSnapshot, SubmittedReview};
+pub use submitted::{ReviewPoll, ReviewSnapshot, ReviewSource, SubmittedReview};
 pub use writes::{OperationRequest, Phase};
 
 /// The settings file, `$EV_HOME/github.json`.
