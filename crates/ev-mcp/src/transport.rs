@@ -68,6 +68,8 @@ pub(crate) struct Connection {
     next: u64,
     pub dirty: bool,
     pub auth_rejected: bool,
+    /// Whether the last listing of its tools failed.
+    pub unlisted: bool,
     binding: Binding,
 }
 struct Binding {
@@ -151,6 +153,7 @@ impl Connection {
             next: 0,
             dirty: false,
             auth_rejected: false,
+            unlisted: false,
             binding: Binding {
                 config: config.clone(),
                 entry: entry.clone(),
