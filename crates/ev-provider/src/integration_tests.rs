@@ -1372,6 +1372,68 @@ fn prose_only_context_refusal_can_trigger_safe_compaction_before_output() {
 }
 
 #[test]
+fn each_endpoint_s_words_for_a_long_conversation_can_trigger_compaction() {
+    let refuse = |body: Value| {
+        let (address, handle, _) = server(vec![(400, body.to_string())]);
+        let error = chat(address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap_err();
+        handle.join().unwrap();
+        error
+    };
+    for message in [
+        "prompt is too long: 215400 tokens > 200000 maximum",
+        "the request exceeds the available context size, try increasing it",
+        "The input token count (135538) exceeds the maximum number of tokens allowed (131072).",
+        "Your request exceeded model token limit: 262144 (requested: 270000)",
+        "Input is too long for requested model.",
+    ] {
+        let error = refuse(json!({"error":{"code":400,"message":message}}));
+        assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
+        assert!(error.to_string().contains(message), "{error}");
+    }
+    // the refusal may come in an array, or its words as the error itself.
+    for body in [
+        json!([{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The input token count (9) exceeds the maximum number of tokens allowed (8)."}}]),
+        json!({"code":"invalid argument","error":"This model's maximum prompt length is 8 but the request contains 9 tokens."}),
+    ] {
+        let error = refuse(body);
+        assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
+    }
+    // another refused length is not the conversation's.
+    for message in [
+        "max_tokens: 300000 > 200000, which is the maximum allowed number of output tokens",
+        "tools.0.function.name is too long",
+    ] {
+        let error = refuse(json!({"error":{"code":400,"message":message}}));
+        assert!(!matches!(error.cause(), Error::ContextLimit(_)), "{error}");
+    }
+}
+
+#[test]
+fn a_refusal_in_an_array_or_as_plain_words_keeps_its_reason() {
+    for (body, code) in [
+        (
+            json!([{"error":{"code":403,"message":"the key has no access"}}]),
+            "403",
+        ),
+        (
+            json!({"code":"forbidden","error":"the key has no access"}),
+            "forbidden",
+        ),
+    ] {
+        let (address, handle, _) = server(vec![(403, body.to_string())]);
+        let error = chat(address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap_err();
+        handle.join().unwrap();
+        let error = error.to_string();
+        assert!(error.contains("the key has no access"), "{error}");
+        assert!(error.contains(code), "{error}");
+    }
+}
+
+#[test]
 fn malformed_claude_stdout_cancels_a_host_waiting_for_approval() {
     struct WaitingHost {
         marker: PathBuf,

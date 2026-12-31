@@ -479,6 +479,26 @@ fn mark(message: &mut Value) {
     let part = text_part(message).expect("marked message has a text part");
     message["content"][part]["cache_control"] = json!({"type":"ephemeral"});
 }
+/// Whether a refusal's words say the conversation does not fit the model.
+/// Few compatible endpoints send `OpenAI`'s code for it, so each phrase is
+/// one that some endpoint uses and that names the length of the input.
+fn refuses_length(message: &str) -> bool {
+    const PHRASES: [&str; 11] = [
+        "context length",               // vLLM, OpenRouter, Together, LM Studio, Mistral
+        "exceeds the context window",   // OpenAI
+        "context window exceeds limit", // MiniMax
+        "available context size",       // llama.cpp
+        "prompt is too long",           // Anthropic
+        "exceed context limit",         // Anthropic, counting the output too
+        "input is too long",            // Bedrock
+        "input token count",            // Gemini
+        "maximum prompt length",        // xAI
+        "maximum allowed input length", // Poolside
+        "exceeded model token limit",   // Kimi
+    ];
+    let message = message.to_ascii_lowercase();
+    PHRASES.iter().any(|phrase| message.contains(phrase))
+}
 fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error {
     let fault = crate::fault(status, value, retry_after);
     match fault {
@@ -488,7 +508,7 @@ fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error 
             mut message,
             retry_after,
         } => {
-            if status == 400 && message.to_ascii_lowercase().contains("context length") {
+            if status == 400 && refuses_length(&message) {
                 return Error::ContextLimit(message);
             }
             let hint = match status {
