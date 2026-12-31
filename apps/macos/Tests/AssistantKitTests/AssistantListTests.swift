@@ -286,10 +286,7 @@ func `quick switch reveals a destination hidden by a sidebar filter`(count: Int)
             catalog: catalog, selected: selection, filter: navigation.filter, revealRequest: navigation.revealRequest,
             select: { _ in Issue.record("unexpected navigation") }, action: { _ in },
         ))
-        let deadline = ContinuousClock.now + .seconds(2)
-        while table.numberOfRows != rows, deadline > .now {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await sidebar.preparing?.value
         sidebar.layoutSubtreeIfNeeded()
         try #require(table.numberOfRows == rows)
     }
@@ -305,6 +302,28 @@ func `quick switch reveals a destination hidden by a sidebar filter`(count: Int)
     navigation.reveal(destination)
     try await render(destination.id, rows: count + 2)
     #expect(table.visibleRect.intersects(table.rect(ofRow: table.selectedRow)))
+}
+
+@MainActor @Test func `a newer sidebar search supersedes pending results`() async throws {
+    let catalog = try sidebarCatalog(numberedAssistants(460))
+    let sidebar = AssistantScroll(frame: NSRect(x: 0, y: 0, width: 236, height: 420))
+    func search(_ text: String) {
+        sidebar.update(AssistantTable(
+            catalog: catalog, selected: .primary, filter: SidebarFilter(text: text),
+            select: { _ in Issue.record("unexpected navigation") }, action: { _ in },
+        ))
+    }
+    // Submit both searches before the main actor can install either result.
+    search("Assistant")
+    let first = try #require(sidebar.preparing)
+    search("Default")
+    let latest = try #require(sidebar.preparing)
+    #expect(first.isCancelled)
+    await latest.value
+    await first.value
+    #expect(sidebar.table.numberOfRows == 2)
+    #expect(sidebar.list.positions == [.primary: 1])
+    #expect(sidebar.table.selectedRow == 1)
 }
 
 @MainActor @Test func `detached sidebar notifications cannot switch assistants`() async throws {

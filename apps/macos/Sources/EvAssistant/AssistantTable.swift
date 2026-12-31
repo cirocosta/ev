@@ -24,7 +24,7 @@ final class AssistantScroll: NSScrollView {
     let table = ConversationTable()
     private(set) var list = ConversationList()
     private(set) var source: AssistantTable?
-    private var preparing: Task<Void, Never>?
+    private(set) var preparing: Task<Void, Never>?
     private var lastReveal = 0
     private var updating = false
     private weak var menuCell: SidebarCell?
