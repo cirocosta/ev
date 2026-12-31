@@ -30,11 +30,9 @@ public enum GitHubImageAsset {
         var prose = ""
         var fence: MarkdownFence?
         let lines = excerpt.components(separatedBy: "\n")
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         func flush() {
-            result +=
-                recognizingHTML(in: (try? AttributedString(markdown: prose, options: options)) ??
-                    AttributedString(prose))
+            let parsed = (try? InlineMarkdown.parse(prose)) ?? AttributedString(prose)
+            result += recognizingHTML(in: parsed)
             prose = ""
         }
         for (index, raw) in lines.enumerated() {
