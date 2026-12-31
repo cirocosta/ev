@@ -180,8 +180,8 @@ struct SidebarRow: Equatable, Sendable {
     }
 }
 
-/// Preserve catalog order within a group. The move menu needs every known
-/// label, but a search should only visit the groups in its own results.
+/// Preserve catalog order within a group. Hold indices into the
+/// active or archived slice until we know which groups are open.
 struct ConversationList: Sendable {
     var rows: [SidebarRow] = []
     var positions: [ConversationID: Int] = [:]
@@ -208,14 +208,19 @@ struct ConversationList: Sendable {
                 groups[item.label(filter.key), default: []].append(index)
             }
         }
-        let labels = groups.keys.compactMap(\.self).sorted()
-        for label in [nil] + labels {
-            guard let indices = groups[label] else { continue }
+        headings.reserveCapacity(groups.count)
+        if query.empty, filter.collapsed.isEmpty {
+            rows.reserveCapacity(groups.count + items.count)
+            positions.reserveCapacity(items.count)
+        }
+
+        func append(_ label: SessionLabel?) {
+            guard let indices = groups[label] else { return }
             let group = ConversationGroup(filter.key, value: label?.value)
             let collapsed = filter.collapsed.contains(group) && query.empty
             headings[group] = rows.count
             rows.append(SidebarRow(group: group, item: nil, count: indices.count, collapsed: collapsed))
-            guard !collapsed else { continue }
+            guard !collapsed else { return }
             for index in indices {
                 let item = items[index]
                 var row = SidebarRow(group: group, item: item)
@@ -225,6 +230,15 @@ struct ConversationList: Sendable {
                 positions[item.id] = rows.count
                 rows.append(row)
             }
+        }
+        // Reuse catalog order when it costs at most two lookups per
+        // matching group. A new, empty group can be absent from it.
+        let known = catalog.values[filter.key] ?? []
+        let labels = filter.emptyGroups.isEmpty && known.count <= 2 * groups.count
+            ? known : groups.keys.compactMap(\.self).sorted()
+        append(nil)
+        for label in labels {
+            append(label)
         }
     }
 
