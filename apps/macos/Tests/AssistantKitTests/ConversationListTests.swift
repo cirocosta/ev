@@ -57,6 +57,34 @@ private struct Directory {
     #expect(missing.replacement(for: closed) == nil)
 }
 
+@Test func `archive labels stay in the move menu without creating active headings`() async throws {
+    let life = newID()
+    let rows = (0 ..< 2000).map { index in
+        let id = String(format: "%032x", index + 1)
+        return """
+        {"id":"\(id)","incarnation":"\(life)","status":"closed","title":"Case \(index)",
+         "labels":[{"key":"project","value":"past\(index)"}],"label_revision":1}
+        """
+    }
+    let catalog = try sidebarCatalog([], rows: Data(("[" + rows.joined(separator: ",") + "]").utf8))
+    let missing = ConversationGroup("project")
+    let empty = SessionLabel(key: "project", value: "future")
+    let shared = SessionLabel(key: "project", value: "past4")
+    var filter = SidebarFilter(emptyGroups: [empty, shared, SessionLabel(key: "team", value: "other")])
+    #expect(filter.groups(in: catalog).count == 2002)
+    let active = ConversationList(catalog, filter: filter)
+    #expect(active.headings == [missing: 0, ConversationGroup(empty): 2, ConversationGroup(shared): 3])
+    filter.text = "project=past4"
+    #expect(ConversationList(catalog, filter: filter).rows.isEmpty)
+    filter.archived = true
+    let matches = ConversationList(catalog, filter: filter)
+    #expect(matches.headings == [ConversationGroup(shared): 0])
+    #expect(matches.rows.last?.item?.name == "Case 4")
+    let query = SwitchMatches.Query(catalog: catalog, text: filter.text, archived: true)
+    let found = try await SwitchMatches.find(query, recent: [.primary])
+    #expect(found.items.map(\.id) == matches.rows.compactMap(\.id))
+}
+
 @Test func `moves replace a single key and the missing group removes it`() throws {
     let d = try Directory()
     let missing = ConversationGroup("project")

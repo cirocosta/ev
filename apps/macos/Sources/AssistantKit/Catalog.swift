@@ -61,16 +61,20 @@ package struct ConversationItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Capture sessions separately from profiles. A 304 on one says nothing
-/// about edits to the other, including assistants with no chapter yet.
+/// Only the session listing has a validator. A 304 tells us nothing about
+/// profile edits, including those to assistants with no chapter yet.
 struct Sessions: Sendable {
-    var primary: Chapter?
-    var regular: [ConversationItem] = []
-    var tag: String?
+    let primary: Chapter?
+    let regular: ArraySlice<ConversationItem>
+    let tag: String?
+}
 
+extension Sessions {
     init(data: Data, tag: String?, domain: DaemonInfo.Owner) throws {
-        self.tag = tag
         let rows = try JSONDecoder().decode([Row].self, from: data)
+        var primary: Chapter?
+        var regular: [ConversationItem] = []
+        regular.reserveCapacity(rows.count)
         var seen = Set<String>()
         for row in rows {
             guard let chapter = row.chapter else { continue }
@@ -98,12 +102,16 @@ struct Sessions: Sendable {
             }
         }
         regular.sort {
+            if $0.archived != $1.archived {
+                return !$0.archived
+            }
             let a = $0.updated ?? .distantPast, b = $1.updated ?? .distantPast
             if a == b {
                 return ($0.chapter?.id ?? "") < ($1.chapter?.id ?? "")
             }
             return a > b
         }
+        self.init(primary: primary, regular: regular[...], tag: tag)
     }
 
     private struct Row: Decodable {
@@ -152,6 +160,8 @@ package final class Catalog: Sendable, Equatable {
 
     package let items: [ConversationItem]
     package let values: [String: [SessionLabel]]
+    package let duplicateNames: Set<String>
+    private let archiveStart: Int
     private let positions: [ConversationID: Int]
     fileprivate let profiles: ProfileCatalog
     fileprivate let sessions: Sessions
@@ -164,7 +174,6 @@ package final class Catalog: Sendable, Equatable {
     init(host: DaemonInfo, profiles: ProfileCatalog, sessions: Sessions, socket: String) {
         self.host = host
         self.profiles = profiles
-        self.sessions = sessions
         self.socket = socket
         func assistant(_ profile: Profile?, _ chapter: Chapter?) -> ConversationItem {
             let target = LabelTarget(
@@ -179,22 +188,44 @@ package final class Catalog: Sendable, Equatable {
                 chapter: chapter, updated: nil, needsReply: chapter?.status == "question", archived: false,
             )
         }
+        // The assistant prefix follows profile order so a named position
+        // also identifies its profile. A hidden namesake still needs a badge.
+        var seen = Set<String>()
+        var duplicates: Set = ["Default", "ev"]
         var items = [assistant(nil, sessions.primary)]
         items.reserveCapacity(1 + profiles.named.count + sessions.regular.count)
         for entry in profiles.named {
+            if !seen.insert(entry.config.name).inserted {
+                duplicates.insert(entry.config.name)
+            }
             items.append(assistant(entry.config, entry.current))
         }
+        duplicateNames = duplicates
+        let start = items.count
         items.append(contentsOf: sessions.regular)
         self.items = items
+        // Retain a slice of this buffer for profile-only refreshes. Keeping
+        // the decoded listing here would hold a second copy of every row.
+        self.sessions = Sessions(primary: sessions.primary, regular: items[start...], tag: sessions.tag)
         var positions: [ConversationID: Int] = [:]
         var pairs = Set<SessionLabel>()
+        var archiveStart = items.endIndex
         positions.reserveCapacity(items.count)
         for (index, item) in items.enumerated() {
+            if item.archived, archiveStart == items.endIndex {
+                archiveStart = index
+            }
             positions[item.id] = index
             pairs.formUnion(item.labels)
         }
         self.positions = positions
+        self.archiveStart = archiveStart
         values = Dictionary(grouping: pairs.sorted(), by: \.key)
+    }
+
+    /// Both searches use the same order. Restrict the scan before matching.
+    package func items(archived: Bool) -> ArraySlice<ConversationItem> {
+        archived ? items[archiveStart...] : items[..<archiveStart]
     }
 
     package subscript(id: ConversationID) -> ConversationItem? {

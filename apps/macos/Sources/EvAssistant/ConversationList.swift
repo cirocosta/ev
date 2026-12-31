@@ -180,54 +180,46 @@ struct SidebarRow: Equatable, Sendable {
     }
 }
 
-/// Keep a stable order while filtering. Counts and duplicate-name badges
-/// come from different sets. A hidden namesake can still be confused with
-/// the visible assistant in a menu.
+/// Preserve catalog order within a group. The move menu needs every known
+/// label, but a search should only visit the groups in its own results.
 struct ConversationList: Sendable {
     var rows: [SidebarRow] = []
     var positions: [ConversationID: Int] = [:]
     var headings: [ConversationGroup: Int] = [:]
 
-    static func duplicateNames(_ entries: [CatalogEntry]) -> Set<String> {
-        var seen = Set<String>()
-        var duplicates: Set = ["Default", "ev"]
-        for entry in entries where !seen.insert(entry.config.name).inserted {
-            duplicates.insert(entry.config.name)
-        }
-        return duplicates
-    }
-
     init() {}
 
     init(_ catalog: Catalog, filter: SidebarFilter) {
         let query = ConversationSearch(filter.text)
-        let duplicates = Self.duplicateNames(catalog.named)
-        var groups: [ConversationGroup: [ConversationItem]] = [:]
-        for (index, item) in catalog.items.enumerated() {
+        let items = catalog.items(archived: filter.archived)
+        var groups: [SessionLabel?: [Int]] = [:]
+        if !filter.archived, query.empty {
+            groups[nil] = []
+            for label in filter.emptyGroups where label.key == filter.key {
+                groups[label] = []
+            }
+        }
+        for index in items.indices {
             if index.isMultiple(of: 256), Task.isCancelled {
                 return
             }
-            if item.archived == filter.archived, query.matches(item) {
-                groups[item.group(by: filter.key), default: []].append(item)
+            let item = items[index]
+            if query.matches(item) {
+                groups[item.label(filter.key), default: []].append(index)
             }
         }
-        for group in filter.groups(in: catalog) {
-            let items = groups[group] ?? []
-            if items.isEmpty {
-                if filter.archived || !query.empty {
-                    continue
-                }
-                if let label = group.label, !filter.emptyGroups.contains(label) {
-                    continue
-                }
-            }
+        let labels = groups.keys.compactMap(\.self).sorted()
+        for label in [nil] + labels {
+            guard let indices = groups[label] else { continue }
+            let group = ConversationGroup(filter.key, value: label?.value)
             let collapsed = filter.collapsed.contains(group) && query.empty
             headings[group] = rows.count
-            rows.append(SidebarRow(group: group, item: nil, count: items.count, collapsed: collapsed))
+            rows.append(SidebarRow(group: group, item: nil, count: indices.count, collapsed: collapsed))
             guard !collapsed else { continue }
-            for item in items {
+            for index in indices {
+                let item = items[index]
                 var row = SidebarRow(group: group, item: item)
-                if case let .named(id) = item.id, duplicates.contains(item.name) {
+                if case let .named(id) = item.id, catalog.duplicateNames.contains(item.name) {
                     row.badge = String(id.prefix(8))
                 }
                 positions[item.id] = rows.count

@@ -33,7 +33,7 @@ func `assistant duplicate badges use exact unfiltered names`(count: Int) throws 
         ]]
     }
     let entries = try JSONDecoder().decode([CatalogEntry].self, from: JSONSerialization.data(withJSONObject: rows))
-    let duplicates = ConversationList.duplicateNames(entries)
+    let duplicates = try sidebarCatalog(entries).duplicateNames
     for name in names + ["absent", "Default", "ev", "default", "EV"] {
         let expected = name == "Default" || name == "ev" || names.filter { $0 == name }.count > 1
         #expect(duplicates.contains(name) == expected)
