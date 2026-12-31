@@ -2,7 +2,7 @@
 import Testing
 
 @MainActor struct TimelineSparseShiftTests {
-    @Test func sparseShiftMatchesDirectionalDenseMoves() {
+    @Test func `sparse shifts match directional dense moves`() {
         // A small exhaustive range oracle, covering a gap, replacement,
         // insertion at the start/end, deletion and overlapping shifts.
         let count = 7
@@ -30,7 +30,7 @@ import Testing
         }
     }
 
-    @Test func sparseGuardPreservesDenseSemanticsWithStaleKeys() {
+    @Test func `stale cache keys preserve dense moves`() {
         let tail = 4 ..< 100
         for shift in [-3, 2] {
             for stale in 0 ... 2 {

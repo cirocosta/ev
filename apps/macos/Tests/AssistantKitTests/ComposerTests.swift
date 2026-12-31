@@ -29,7 +29,7 @@ private struct DraftSurface: View {
     private let temp = TemporaryOutbox()
     let window: NSWindow
     let field: NSView
-    let editor: NSTextView
+    let editor: DraftText
 
     init(width: CGFloat, voice: VoiceController = VoiceController()) throws {
         let sample = SampleChapter()
@@ -46,8 +46,8 @@ private struct DraftSurface: View {
         window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
         window.displayIfNeeded()
-        func input(_ view: NSView) -> NSTextView? {
-            if let field = view as? NSTextView, field.isEditable {
+        func input(_ view: NSView) -> DraftText? {
+            if let field = view as? DraftText, field.isEditable {
                 return field
             }
             for child in view.subviews {
@@ -102,19 +102,13 @@ private struct DraftSurface: View {
     }
 }
 
-@MainActor @Test func `native draft echo preserves literal text selection undo and marked text`() throws {
+@MainActor @Test func `native draft echo preserves literal text, selection and undo`() throws {
     let ui = try DraftWindow(width: 600)
     defer { ui.window.contentView = nil }
-    let editor = try #require(ui.editor as? DraftText)
+    let editor = ui.editor
     let initial = "Start here"
     ui.draft.text = initial
     ui.settle()
-    var changed: String?
-    let publish = editor.changed
-    editor.changed = { value in
-        changed = value
-        publish(value)
-    }
 
     // Insert in the middle so a replacement that jumps to the end is visible.
     editor.setSelectedRange(NSRange(location: 2, length: 1))
@@ -122,7 +116,7 @@ private struct DraftSurface: View {
     editor.insertText("Cafe\u{301} 🦊\r\n", replacementRange: editor.selectedRange())
     editor.breakUndoCoalescing()
     let after = editor.string
-    let echo = try #require(changed)
+    let echo = ui.draft.text
     let caret = editor.selectedRange()
     let undo = try #require(editor.undoManager)
     #expect(after.utf16.elementsEqual(echo.utf16))
@@ -142,13 +136,15 @@ private struct DraftSurface: View {
     ui.settle()
     #expect(editor.string.utf16.elementsEqual(after.utf16))
     #expect(ui.draft.text.utf16.elementsEqual(after.utf16))
+}
 
-    let publishMarked = editor.changed
-    changed = nil
-    editor.changed = { value in
-        changed = value
-        publishMarked(value)
-    }
+@MainActor @Test func `a draft echo preserves marked text until the UTF-16 spelling changes`() throws {
+    let ui = try DraftWindow(width: 600)
+    defer { ui.window.contentView = nil }
+    let editor = ui.editor
+    ui.type("Start here")
+    editor.breakUndoCoalescing()
+    let undo = try #require(editor.undoManager)
     editor.setSelectedRange(NSRange(location: 1, length: 0))
     editor.setMarkedText(
         "e\u{301}東京", selectedRange: NSRange(location: 4, length: 0),
@@ -157,7 +153,7 @@ private struct DraftSurface: View {
     let marked = editor.markedRange()
     let markedCaret = editor.selectedRange()
     let markedValue = editor.string
-    let markedEcho = try #require(changed)
+    let markedEcho = ui.draft.text
     try #require(editor.hasMarkedText())
     #expect(markedEcho.utf16.elementsEqual(markedValue.utf16))
     editor.replace(markedEcho)
@@ -172,6 +168,7 @@ private struct DraftSurface: View {
         ? markedValue.decomposedStringWithCanonicalMapping : composed
     #expect(markedValue == replacement)
     try #require(!markedValue.utf16.elementsEqual(replacement.utf16))
+    try #require(undo.canUndo)
     editor.replace(replacement)
     #expect(!editor.hasMarkedText())
     #expect(editor.string.utf16.elementsEqual(replacement.utf16))
@@ -183,7 +180,7 @@ private struct DraftSurface: View {
     let ui = try DraftWindow(width: 440)
     defer { ui.window.contentView = nil }
     let insertion = DraftInsertion()
-    insertion.field = try #require(ui.editor as? DraftText)
+    insertion.field = ui.editor
     let initial = "Review the café from last week."
     let editor = ui.editor
     let undo = try #require(editor.undoManager)
@@ -304,7 +301,7 @@ func `the composer expands as a line wraps`(width: Double) throws {
     let image = try #require(Data(
         base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     ))
-    let editor = try #require(ui.editor as? DraftText)
+    let editor = ui.editor
     var paste: [Data] = []
     editor.attach = { paste += $0.items.indices.compactMap($0.data) }
     let range = NSRange(location: 0, length: 4)
@@ -479,7 +476,7 @@ func `text wins even when the image occupies a separate pasteboard item`(imageFi
     defer { board.releaseGlobally() }
     let provider = PreviewSource()
     let daemon = Daemon(socket: "/dev/null")
-    let editor = try #require(ui.editor as? DraftText)
+    let editor = ui.editor
     editor.attach = { images in
         ui.draft.paste(count: images.items.count, via: daemon, read: images.data)
     }
@@ -528,7 +525,7 @@ func `dictation keeps the composer anchored until the text is accepted`(width: D
     }
     let anchor = ui.field.convert(ui.field.bounds, to: nil)
     let insertion = DraftInsertion()
-    insertion.field = try #require(ui.editor as? DraftText)
+    insertion.field = ui.editor
     var foreground = true
     voice.dictate(.init(
         page: UUID(), draft: ui.draft, link: CallFixture(), check: {},

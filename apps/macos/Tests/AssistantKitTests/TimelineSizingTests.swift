@@ -19,6 +19,11 @@ private extension Reader {
         window.displayIfNeeded()
     }
 
+    func resize(_ window: NSWindow, to size: NSSize) {
+        window.setContentSize(size)
+        settle(in: window)
+    }
+
     var narrowSize: NSSize {
         NSSize(width: 544, height: 420)
     }
@@ -80,8 +85,7 @@ private extension Reader {
         NSSize(width: 900, height: 310), NSSize(width: 900, height: 440),
         NSSize(width: 510, height: 330), NSSize(width: 730, height: 310),
     ] {
-        window.setContentSize(size)
-        reader.settle(in: window)
+        reader.resize(window, to: size)
         #expect(reader.following)
         #expect(abs(reader.scroll.contentView.bounds.maxY - reader.table.frame.height) <= 0.5)
     }
@@ -100,11 +104,9 @@ private extension Reader {
         NSSize(width: 544, height: 560), NSSize(width: 880, height: 510),
         NSSize(width: 820, height: 870),
     ] {
-        window.setContentSize(expanded)
-        reader.settle(in: window)
+        reader.resize(window, to: expanded)
         try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
-        window.setContentSize(narrow)
-        reader.settle(in: window)
+        reader.resize(window, to: narrow)
         let actual = clip.bounds.minY - table.rect(ofRow: row).minY
         try #require(abs(actual - offset) <= 0.5, "wanted \(offset), got \(actual)")
         #expect(!reader.following)
@@ -124,19 +126,16 @@ func `restore the offset in a paragraph that briefly fits on fewer lines`(pastEn
     table.scrollRowToVisible(row)
     reader.settle(in: window)
     let offset = table.rect(ofRow: row).height + pastEnd
-    window.setContentSize(narrow)
-    reader.settle(in: window)
+    reader.resize(window, to: narrow)
     try #require(table.rect(ofRow: row).height > offset)
     clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: row).minY + offset))
     reader.settle(in: window)
     try #require(!reader.following)
     try #require(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
-    window.setContentSize(NSSize(width: 900, height: 420))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 900, height: 420))
     try #require(table.rect(ofRow: row).height == offset - pastEnd)
     try #require(table.frame.height - clip.bounds.maxY > 420)
-    window.setContentSize(narrow)
-    reader.settle(in: window)
+    reader.resize(window, to: narrow)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
     #expect(!reader.following)
 }
@@ -149,8 +148,7 @@ func `restore the offset in a paragraph that briefly fits on fewer lines`(pastEn
     let clip = reader.scroll.contentView
     let table = reader.table
     let narrow = reader.narrowSize
-    window.setContentSize(NSSize(width: 780, height: 420))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 780, height: 420))
     try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
     let y = clip.bounds.minY - table.rect(ofRow: row).minY
     let more = String(repeating: #"Another line.\n\n"#, count: 15)
@@ -165,12 +163,10 @@ func `restore the offset in a paragraph that briefly fits on fewer lines`(pastEn
         NSSize(width: 780, height: 402), NSSize(width: 781, height: 402),
         NSSize(width: 779, height: 402),
     ] {
-        window.setContentSize(size)
-        reader.settle(in: window)
+        reader.resize(window, to: size)
         #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - y) <= 0.5)
     }
-    window.setContentSize(narrow)
-    reader.settle(in: window)
+    reader.resize(window, to: narrow)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 
@@ -180,8 +176,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let window = reader.wideWindow(height: 420)
     defer { window.contentView = nil }
     _ = try reader.readNearEnd(in: window)
-    window.setContentSize(NSSize(width: 780, height: 420))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 780, height: 420))
     let clip = reader.scroll.contentView
     try #require(abs(clip.bounds.maxY - reader.table.frame.height) <= 0.5)
     if latest {
@@ -191,8 +186,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
         reader.table.scrollRowToVisible(0)
     }
     reader.settle(in: window)
-    window.setContentSize(reader.narrowSize)
-    reader.settle(in: window)
+    reader.resize(window, to: reader.narrowSize)
     #expect(reader.following == latest)
     if latest {
         #expect(abs(clip.bounds.maxY - reader.table.frame.height) <= 0.5)
@@ -219,13 +213,11 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     reader.settle(in: window)
     let row = table.rows(in: clip.bounds).location
     let offset = clip.bounds.minY - table.rect(ofRow: row).minY
-    window.setContentSize(NSSize(width: 780, height: 420))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 780, height: 420))
     try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
     try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"\#(lines)"}}"#)
     reader.settle(in: window)
-    window.setContentSize(reader.narrowSize)
-    reader.settle(in: window)
+    reader.resize(window, to: reader.narrowSize)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 
@@ -247,8 +239,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let row = table.rows(in: clip.bounds).location
     let y = clip.bounds.minY - table.rect(ofRow: row).minY
     try reader.append(#"{"seq":5,"type":"message","message":{"role":"assistant","text":"A new answer."}}"#)
-    window.setContentSize(NSSize(width: 900, height: 402))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 900, height: 402))
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - y) <= 0.5)
 }
 
@@ -313,21 +304,17 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let clip = reader.scroll.contentView
     let table = reader.table
     let wide = NSSize(width: 780, height: 420)
-    window.setContentSize(wide)
-    reader.settle(in: window)
+    reader.resize(window, to: wide)
     try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
     let atEdge = clip.bounds.minY - table.rect(ofRow: row).minY
     try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"One more line."}}"#)
     reader.settle(in: window)
     try #require(table.frame.height - clip.bounds.maxY > 0.5)
-    window.setContentSize(NSSize(width: 780, height: 560))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 780, height: 560))
     try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
-    window.setContentSize(wide)
-    reader.settle(in: window)
+    reader.resize(window, to: wide)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - atEdge) <= 0.5)
-    window.setContentSize(reader.narrowSize)
-    reader.settle(in: window)
+    reader.resize(window, to: reader.narrowSize)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 
@@ -350,8 +337,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     reader.settle(in: window)
     try #require(!reader.following && abs(clip.bounds.minY - offset) <= 0.5)
     for width: CGFloat in [780, 720, 680, 640, 580, 548, 545, 544] {
-        window.setContentSize(NSSize(width: width, height: 420))
-        reader.settle(in: window)
+        reader.resize(window, to: NSSize(width: width, height: 420))
         let target = min(offset, table.rect(ofRow: 0).maxY)
         #expect(abs(clip.bounds.minY - target) <= 0.5, "width \(width)")
     }
@@ -365,8 +351,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let clip = reader.scroll.contentView
     let table = reader.table
     for height: CGFloat in [560, 540, 520, 500, 480, 460, 440, 420] {
-        window.setContentSize(NSSize(width: 544, height: height))
-        reader.settle(in: window)
+        reader.resize(window, to: NSSize(width: 544, height: height))
         let target = min(table.rect(ofRow: row).minY + offset, table.frame.height - height)
         #expect(abs(clip.bounds.minY - target) <= 0.5, "height \(height)")
     }
@@ -380,12 +365,10 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let clip = reader.scroll.contentView
     let table = reader.table
     for height: CGFloat in [402, 420, 402] {
-        window.setContentSize(NSSize(width: 780, height: height))
-        reader.settle(in: window)
+        reader.resize(window, to: NSSize(width: 780, height: height))
         #expect(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
     }
-    window.setContentSize(reader.narrowSize)
-    reader.settle(in: window)
+    reader.resize(window, to: reader.narrowSize)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 
@@ -400,8 +383,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
         NSSize(width: 780, height: 420), NSSize(width: 780, height: 560),
         NSSize(width: 544, height: 560),
     ] {
-        window.setContentSize(size)
-        reader.settle(in: window)
+        reader.resize(window, to: size)
         try #require(abs(clip.bounds.maxY - table.frame.height) <= 0.5)
     }
     let here = table.rows(in: clip.bounds).location
@@ -409,11 +391,9 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let more = String(repeating: #"Another line.\n\n"#, count: 15)
     try reader.append(#"{"seq":3,"type":"message","message":{"role":"assistant","text":"\#(more)"}}"#)
     reader.settle(in: window)
-    window.setContentSize(NSSize(width: 780, height: 560))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 780, height: 560))
     #expect(abs(clip.bounds.minY - table.rect(ofRow: here).minY - top) <= 0.5)
-    window.setContentSize(reader.narrowSize)
-    reader.settle(in: window)
+    reader.resize(window, to: reader.narrowSize)
     #expect(abs(clip.bounds.minY - table.rect(ofRow: row).minY - offset) <= 0.5)
 }
 
@@ -493,8 +473,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     let wide = table.rect(ofRow: row).height
     #expect(wide > initial)
     for width: CGFloat in [900, 792, 640, 1100] {
-        window.setContentSize(NSSize(width: width, height: 420))
-        reader.settle(in: window)
+        reader.resize(window, to: NSSize(width: width, height: 420))
         let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
         #expect(table.rect(ofRow: row).height == max(1, ceil(cell.fittingSize.height)))
         if width >= 792 {
@@ -509,8 +488,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     scroll.needsLayout = true
     scroll.layoutSubtreeIfNeeded()
     window.contentView = scroll
-    window.setContentSize(NSSize(width: 900, height: 420))
-    reader.settle(in: window)
+    reader.resize(window, to: NSSize(width: 900, height: 420))
     let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
     #expect(table.rect(ofRow: row).height == max(1, ceil(cell.fittingSize.height)))
     #expect(table.rect(ofRow: row).height == wide)
@@ -550,8 +528,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     try #require(table.numberOfRows == 5)
     var wide: [CGFloat] = []
     for width: CGFloat in [900, 901, 1100, 791, 792, 793, 680, 900] {
-        window.setContentSize(NSSize(width: width, height: 620))
-        reader.settle(in: window)
+        reader.resize(window, to: NSSize(width: width, height: 620))
         var actual: [CGFloat] = []
         for row in 0 ..< table.numberOfRows {
             let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
@@ -594,8 +571,7 @@ func `new navigation supersedes a clamped position`(latest: Bool) throws {
     #expect(abs(position - centeredOrigin()) <= 0.001)
 
     for expanded: CGFloat in [1020, 941, 900, 901] {
-        window.setContentSize(NSSize(width: expanded, height: 420))
-        reader.settle(in: window)
+        reader.resize(window, to: NSSize(width: expanded, height: 420))
         #expect(reader.table.view(atColumn: 0, row: 0, makeIfNecessary: true) === cell)
         #expect(cell.subviews.first === host)
         #expect(host.frame.width == width)
