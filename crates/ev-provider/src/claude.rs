@@ -220,6 +220,7 @@ impl Claude {
                     streamed: HashMap::new(),
                     message_id: "".into(),
                     blocks: HashMap::new(),
+                    failure: String::new(),
                 };
                 // one registration for the run, so no signal is lost
                 // between frames.
