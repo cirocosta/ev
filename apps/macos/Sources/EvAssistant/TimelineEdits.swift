@@ -1,5 +1,5 @@
+import AppKit
 import AssistantKit
-import Foundation
 
 extension Timeline {
     private var parts: Int {
@@ -33,6 +33,36 @@ extension Timeline {
         let removed: Range<Int>
         let added: Range<Int>
         let revised: IndexSet
+
+        @MainActor func replaceRows(in table: NSTableView) {
+            if canReload(table) {
+                table.reloadData()
+                return
+            }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                table.beginUpdates()
+                table.removeRows(at: IndexSet(integersIn: removed))
+                table.insertRows(at: IndexSet(integersIn: added))
+                table.endUpdates()
+            }
+        }
+
+        /// Rebuilding the viewport costs more than a short splice. On long
+        /// suffixes the native remove/insert bookkeeping dominates instead.
+        /// A reload discards every host, including offscreen text selections.
+        @MainActor private func canReload(_ table: NSTableView) -> Bool {
+            guard removed == added, removed.count >= 10000,
+                  removed.upperBound == table.numberOfRows, removed.count > table.numberOfRows / 2,
+                  table.numberOfSelectedRows == 0, table.window != nil, !table.visibleRect.isEmpty else { return false }
+            var replacesAll = true
+            table.enumerateAvailableRowViews { _, row in
+                if !removed.contains(row) {
+                    replacesAll = false
+                }
+            }
+            return replacesAll
+        }
 
         /// A saved reply replaces the live paragraphs in place.
         func position(of row: Int) -> Int {

@@ -168,7 +168,7 @@ final class MessageScroll: NSScrollView {
                     anchor?.row = edits.position(of: row)
                 }
                 resizeAnchor = resizeAnchor?.applying(edits)
-                replace(removed, with: added, previousCount: old.count)
+                replace(edits, previousCount: old.count)
             }
             for row in edits.revised {
                 revise(row, next)
@@ -193,7 +193,8 @@ final class MessageScroll: NSScrollView {
         }
     }
 
-    private func replace(_ removed: Range<Int>, with added: Range<Int>, previousCount: Int) {
+    private func replace(_ edits: Timeline.Edits, previousCount: Int) {
+        let (removed, added) = (edits.removed, edits.added)
         // new replies below the reader leave earlier row numbers intact.
         recent.discard(from: removed.lowerBound)
         for index in removed {
@@ -205,13 +206,7 @@ final class MessageScroll: NSScrollView {
         if shift != 0, removed.upperBound != previousCount {
             Self.shiftCaches(&heights, &prepared, tail: removed.upperBound ..< previousCount, by: shift)
         }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            table.beginUpdates()
-            table.removeRows(at: IndexSet(integersIn: removed))
-            table.insertRows(at: IndexSet(integersIn: added))
-            table.endUpdates()
-        }
+        edits.replaceRows(in: table)
     }
 
     /// Move both row caches after the removed range has been cleared.
@@ -591,7 +586,12 @@ extension MessageScroll {
         source = next
         revise(row, next)
         let first = row + 1
-        replace(first ..< (first + max(0, -delta)), with: first ..< (first + max(0, delta)), previousCount: count)
+        let edits = Timeline.Edits(
+            removed: first ..< (first + max(0, -delta)),
+            added: first ..< (first + max(0, delta)),
+            revised: [],
+        )
+        replace(edits, previousCount: count)
         // Even at the bottom, leave the disclosure under the pointer.
         measure(around: anchor, bounce: bounce)
         updateFollowing()
