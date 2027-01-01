@@ -311,73 +311,66 @@ impl Background {
                 if !self.policy("background")?.0 {
                     break;
                 }
-                // only roots own observation companions.
-                if info["parent"].is_object()
-                    || info["archive"].is_object()
-                    || text(info, "status") == "closed"
-                {
-                    continue;
-                }
-                if let Some(source) = info["source_seq"].as_u64()
-                    && source <= info["label"]["through"].as_u64().unwrap_or_default()
-                {
-                    continue;
-                }
-                let id = text(info, "id");
-                // Recovery can make a label stale by appending turn.end.
-                // Loading an interrupted parent just to refresh that label
-                // could also launch its still-pending children.
-                if info["settled"] == false
-                    && text(&info["ended"], "status") == "interrupted"
-                    && self.manager.loaded(id).is_none()
-                {
-                    continue;
-                }
-                let previous = self.results.get("label", id).map_err(store_unavailable)?;
-                // a session not yet due stays as it is: loading it only to
-                // skip it would reload an unloaded one on every tick.
-                let listed = format!(
-                    "{}:{}",
-                    info["label"]["through"].as_u64().unwrap_or_default(),
-                    info["source_seq"].as_u64().unwrap_or_default()
-                );
-                if !self.due(&listed, previous.as_ref()) {
-                    continue;
-                }
-                let Some(session) =
-                    self.open_target("label", id, &listed, previous.as_ref(), cancel)?
-                else {
-                    continue;
-                };
-                let mut marker = {
-                    let owner = lock(&session.inner);
-                    if label_eligible(&owner).is_err() {
-                        continue;
-                    }
-                    let base = owner.state.view.label.as_ref().map_or(0, |l| l.through);
-                    let source = owner.state.view.source_seq();
-                    if source <= base {
-                        continue;
-                    }
-                    format!("{base}:{source}")
-                };
-                if marker != listed && !self.due(&marker, previous.as_ref()) {
-                    continue;
-                }
-                let result = self.observe_caught_up(&session, id, &mut marker, cancel);
-                if self.cancelled(cancel) {
-                    return self.check_cancel(cancel);
-                }
-                // disabled policies do not stamp an error and impose a retry delay
-                // when enabled again. A durable reply remains publishable later.
-                if !self.policy("background")?.0 {
-                    break;
-                }
-                self.save_result("label", id, &marker, previous.as_ref(), result)?;
+                self.label(info, cancel)?;
             }
         }
-        self.tick_audits(&sessions, cancel)?;
-        Ok(())
+        self.tick_audits(&sessions, cancel)
+    }
+    /// Bring the label of a listed session up to date, if it is due.
+    fn label(&self, info: &Value, cancel: &AtomicBool) -> Result<()> {
+        if !wants_label(info) {
+            return Ok(());
+        }
+        let id = text(info, "id");
+        // Recovery can make a label stale by appending turn.end.
+        // Loading an interrupted parent just to refresh that label
+        // could also launch its still-pending children.
+        if info["settled"] == false
+            && text(&info["ended"], "status") == "interrupted"
+            && self.manager.loaded(id).is_none()
+        {
+            return Ok(());
+        }
+        let previous = self.results.get("label", id).map_err(store_unavailable)?;
+        // a session not yet due stays as it is: loading it only to
+        // skip it would reload an unloaded one on every tick.
+        let listed = format!(
+            "{}:{}",
+            info["label"]["through"].as_u64().unwrap_or_default(),
+            info["source_seq"].as_u64().unwrap_or_default()
+        );
+        if !self.due(&listed, previous.as_ref()) {
+            return Ok(());
+        }
+        let Some(session) = self.open_target("label", id, &listed, previous.as_ref(), cancel)?
+        else {
+            return Ok(());
+        };
+        let mut marker = {
+            let owner = lock(&session.inner);
+            if label_eligible(&owner).is_err() {
+                return Ok(());
+            }
+            let base = owner.state.view.label.as_ref().map_or(0, |l| l.through);
+            let source = owner.state.view.source_seq();
+            if source <= base {
+                return Ok(());
+            }
+            format!("{base}:{source}")
+        };
+        if marker != listed && !self.due(&marker, previous.as_ref()) {
+            return Ok(());
+        }
+        let result = self.observe_caught_up(&session, id, &mut marker, cancel);
+        if self.cancelled(cancel) {
+            return self.check_cancel(cancel);
+        }
+        // disabled policies do not stamp an error and impose a retry delay
+        // when enabled again. A durable reply remains publishable later.
+        if !self.policy("background")?.0 {
+            return Ok(());
+        }
+        self.save_result("label", id, &marker, previous.as_ref(), result)
     }
     /// Open one target of a pass. Answers none when it went away since it was
     /// listed. A failure is kept with the target, which waits as after any
@@ -812,6 +805,17 @@ fn observation_eligible(owner: &Inner) -> Result<()> {
         ));
     }
     Ok(())
+}
+/// Whether a listed session can have a label newer than the one it has.
+fn wants_label(info: &Value) -> bool {
+    // only roots own observation companions.
+    let root = !info["parent"].is_object();
+    let open = !info["archive"].is_object() && text(info, "status") != "closed";
+    let labelled = info["label"]["through"].as_u64().unwrap_or_default();
+    root && open
+        && info["source_seq"]
+            .as_u64()
+            .is_none_or(|source| source > labelled)
 }
 /// The assistant is not about one thing: a title drawn from its latest turns
 /// would rename it every day.
