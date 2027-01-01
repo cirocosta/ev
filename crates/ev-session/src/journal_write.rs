@@ -45,6 +45,40 @@ enum GroupRefusal {
     RejectGroup,
 }
 
+/// A group of records that the state has applied and the journal not yet
+/// written.
+struct Group<'a> {
+    /// Each record's type and the record.
+    admitted: Vec<(&'a str, Arc<Value>)>,
+    lines: Vec<bytes::Bytes>,
+    /// Why the next record was refused, if one was.
+    refused: Option<SessionError>,
+    /// That record's transition failed after its admission, and may have
+    /// changed the state.
+    damaged: bool,
+}
+
+/// Apply a record that follows `before` bytes of its group, which count
+/// against the size limit, and return its line. `damaged` is set if the
+/// transition failed halfway.
+fn admit(
+    owner: &mut Inner,
+    event: &Value,
+    before: u64,
+    class: AppendClass,
+    damaged: &mut bool,
+) -> Result<bytes::Bytes> {
+    let line = journal::encode(event)?;
+    owner
+        .journal
+        .check_capacity_after(before, line.len(), class)?;
+    let prepared = owner.state.prepare_text(event, &line)?;
+    let applied = owner.state.apply_prepared(prepared);
+    *damaged = applied.is_err();
+    applied?;
+    Ok(line)
+}
+
 impl Manager {
     /// End the work that failed writes stopped, in every loaded session.
     pub(crate) fn settle_stopped_work(&self) {
@@ -147,47 +181,12 @@ impl Session {
         // before the group applies: the state stays hidden until it is
         // durable.
         self.keep_summary(owner);
-        let mut admitted = Vec::with_capacity(records.len());
-        let mut encoded = Vec::with_capacity(records.len());
-        let mut before = 0;
-        let mut refused = None;
-        // a transition that failed after admission may have changed state.
-        let mut damaged = false;
-        for (kind, payload, value) in records {
-            let event = Self::next_event(owner, kind, payload, value);
-            // the group's own bytes count against the size limit.
-            let line = match journal::encode(&event) {
-                Ok(line) => line,
-                Err(error) => {
-                    refused = Some(error);
-                    break;
-                }
-            };
-            if let Err(error) = owner
-                .journal
-                .check_capacity_after(before, line.len(), class)
-            {
-                refused = Some(error);
-                break;
-            }
-            let prepared = match owner.state.prepare_text(&event, &line) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    refused = Some(error.into());
-                    break;
-                }
-            };
-            // later records are admitted against this one's transition, which
-            // the owner's mutex hides until the group is durable.
-            if let Err(error) = owner.state.apply_prepared(prepared) {
-                refused = Some(error.into());
-                damaged = true;
-                break;
-            }
-            before += line.len() as u64;
-            encoded.push(line);
-            admitted.push((kind, event));
-        }
+        let Group {
+            admitted,
+            lines,
+            refused,
+            damaged,
+        } = Self::admit_group(owner, records, class);
         if admitted.is_empty()
             || (matches!(on_refusal, GroupRefusal::RejectGroup) && refused.is_some())
         {
@@ -197,7 +196,7 @@ impl Session {
             }
             return Err(error);
         }
-        let lines = match owner.journal.append_lines(encoded, class) {
+        let lines = match owner.journal.append_lines(lines, class) {
             Ok(lines) => lines,
             Err(error) => {
                 self.write_failed(owner, &error);
@@ -227,6 +226,38 @@ impl Session {
         // after any restore: the summary kept is of the state that stands.
         self.keep_summary(owner);
         refused
+    }
+    /// Apply the records to the state in order, up to the first that it or
+    /// the journal refuses.
+    fn admit_group<'a>(
+        owner: &mut Inner,
+        records: impl ExactSizeIterator<Item = (&'a str, &'a str, Value)>,
+        class: AppendClass,
+    ) -> Group<'a> {
+        let mut group = Group {
+            admitted: Vec::with_capacity(records.len()),
+            lines: Vec::with_capacity(records.len()),
+            refused: None,
+            damaged: false,
+        };
+        let mut bytes = 0;
+        for (kind, payload, value) in records {
+            let event = Self::next_event(owner, kind, payload, value);
+            // later records are admitted against this one's transition, which
+            // the owner's mutex hides until the group is durable.
+            match admit(owner, &event, bytes, class, &mut group.damaged) {
+                Ok(line) => {
+                    bytes += line.len() as u64;
+                    group.lines.push(line);
+                }
+                Err(error) => {
+                    group.refused = Some(error);
+                    break;
+                }
+            }
+            group.admitted.push((kind, event));
+        }
+        group
     }
     /// Return the state to the journal's durable records. If they do not
     /// fold, the state stays ahead of them, so the session stays fenced
