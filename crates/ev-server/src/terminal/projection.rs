@@ -279,9 +279,10 @@ fn inks(attr: fux_vt::Attributes) -> (u32, u32) {
         (true, true) => (fg, fg),
     }
 }
-/// Add a cell to a run. A run lists its glyphs only from its first one that
-/// is not a single ASCII byte one column wide.
-fn extend(run: &mut wire::Run, text: &str, width: u16) {
+/// Add a cell to a run, which a new run gets its first cell from too. A run
+/// lists no glyphs while each of its cells is one ASCII byte, one column
+/// wide. The first other cell lists all those before it, then itself.
+fn append_cell(run: &mut wire::Run, text: &str, width: u16) {
     let end = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX);
     let plain = width == 1 && text.len() == 1 && text.is_ascii();
     if !plain && run.glyphs.is_empty() {
@@ -325,7 +326,7 @@ fn project(row: Row<'_>, id: u64) -> wire::Row {
                     && run.flags == flags
                     && usize::from(run.x + run.width) == x =>
             {
-                extend(run, c.shown(), width);
+                append_cell(run, c.shown(), width);
             }
             _ => {
                 let mut run = wire::Run {
@@ -337,7 +338,7 @@ fn project(row: Row<'_>, id: u64) -> wire::Row {
                     flags,
                     glyphs: Vec::new(),
                 };
-                extend(&mut run, c.shown(), width);
+                append_cell(&mut run, c.shown(), width);
                 runs.push(run);
             }
         }
