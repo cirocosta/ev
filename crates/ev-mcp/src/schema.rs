@@ -175,7 +175,7 @@ fn references(
             edit(reference, base);
         }
     }
-    let mut visit = |child: &mut Value| {
+    subschemas(fields, |child| {
         let Some(child) = child.as_object_mut() else {
             return;
         };
@@ -186,7 +186,24 @@ fn references(
         } else {
             references(child, base, edit);
         }
-    };
+    });
+}
+/// A lifted schema can contain further named resources at any depth. Leave
+/// their definitions in place and point the lifted copy to those definitions.
+fn link_resources(fields: &mut Map<String, Value>, base: Option<&Url>) -> bool {
+    let mut linked = false;
+    subschemas(fields, |child| {
+        if let Some(id) = child["$id"].as_str() {
+            let target = base.and_then(|base| base.join(id).ok());
+            *child = json!({"$ref":target.as_ref().map_or(id, Url::as_str)});
+            linked = true;
+        } else if let Some(fields) = child.as_object_mut() {
+            linked |= link_resources(fields, base);
+        }
+    });
+    linked
+}
+fn subschemas(fields: &mut Map<String, Value>, mut visit: impl FnMut(&mut Value)) {
     for (key, child) in fields {
         match (key.as_str(), child) {
             (
@@ -224,6 +241,9 @@ fn projected<'a>(
     path: &str,
     sources: &mut Sources,
 ) -> Cow<'a, Map<String, Value>> {
+    if path.is_empty() {
+        return Cow::Borrowed(fields);
+    }
     // a reference can take us below several resources. each relative
     // identifier inherits the base of its enclosing resource.
     let mut resource = "";
@@ -241,36 +261,26 @@ fn projected<'a>(
             base = Url::options().base_url(base.as_ref()).parse(id).ok();
         }
     }
-    if resource.is_empty() {
-        return Cow::Borrowed(fields);
-    }
-    // a local pointer can lead to a resource anywhere below a removed
-    // keyword. lifted names and anchors still need its original base.
-    if let Some(first) = resource.split('/').nth(1) {
-        sources.keep_rule |= REFUSED.contains(&first);
-    }
-    let location = format!("#{}", utf8_percent_encode(resource, ESCAPE));
     if let Some(url) = &mut base {
         url.set_fragment(None);
     }
     let mut part = fields.clone();
+    let removed = path
+        .split('/')
+        .nth(1)
+        .is_some_and(|key| REFUSED.contains(&key));
+    if resource.is_empty() {
+        // a sibling can keep this branch in the document too.
+        sources.keep_rule |= link_resources(&mut part, base.as_ref()) && removed;
+        return Cow::Owned(part);
+    }
+    sources.keep_rule |= removed;
+    let location = format!("#{}", utf8_percent_encode(resource, ESCAPE));
     part.remove("$id");
     // references still resolve in the original resource. copying its
     // definitions to the root would also declare their identifiers twice.
     part.remove("$defs");
     part.remove("definitions");
-    // lifting an identifier would declare it twice or give it a new base.
-    if let Some(base) = &base
-        && let Some(Value::Object(props)) = part.get_mut("properties")
-    {
-        for prop in props.values_mut() {
-            if let Some(id) = prop["$id"].as_str()
-                && let Ok(target) = base.join(id)
-            {
-                *prop = json!({"$ref":target.as_str()});
-            }
-        }
-    }
     references(&mut part, None, &mut |reference, _| {
         if let Some(fragment) = local(reference, base.as_ref(), base.as_ref())
             && pointer(fragment).is_some_and(|path| path.is_empty() || path.starts_with('/'))
@@ -282,6 +292,7 @@ fn projected<'a>(
             *reference = target.into();
         }
     });
+    link_resources(&mut part, base.as_ref());
     Cow::Owned(part)
 }
 /// The fields of a schema, with those of the definition it refers to.
@@ -616,6 +627,29 @@ mod tests {
         .parameters;
         assert_eq!(schema["properties"]["copy"], json!({"type":"string"}));
         assert_eq!(schema["required"], json!(["copy"]));
+    }
+    #[test]
+    fn named_subschemas_are_declared_once_when_the_rule_is_retained() {
+        let target = json!({"$id":"https://example.org/name","type":"string"});
+        let literal = json!({"$id":"https://example.org/literal"});
+        for named in [false, true] {
+            let mut branch = json!({
+                "properties":{"x":{"type":"array","items":target},"example":{"const":literal}}
+            });
+            if named {
+                branch["$id"] = json!("https://example.org/child");
+            }
+            let schema = offer_of(json!({
+                "allOf":[{"$id":"https://example.org/other"},branch]
+            }))
+            .parameters;
+            assert_eq!(
+                schema["properties"]["x"]["items"],
+                json!({"$ref":"https://example.org/name"})
+            );
+            assert_eq!(schema["properties"]["example"]["const"], literal);
+            assert_eq!(schema["$defs"]["evRule"]["allOf"][1], branch);
+        }
     }
     #[test]
     fn a_relative_resource_keeps_the_document_base() {
