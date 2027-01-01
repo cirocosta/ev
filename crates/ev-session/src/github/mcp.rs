@@ -752,17 +752,7 @@ fn discussion_window(result: &mut Value, args: &ReadArgs, page_size: usize, trim
                 continue;
             };
             if key == "threads" {
-                rows.sort_by_key(|thread| {
-                    thread["comments"]
-                        .as_array()
-                        .and_then(|comments| {
-                            comments
-                                .iter()
-                                .filter_map(|comment| comment["id"].as_u64())
-                                .max()
-                        })
-                        .unwrap_or_default()
-                });
+                rows.sort_by_key(latest_comment);
             }
             let page = args.page.unwrap_or(1);
             let end = rows.len().saturating_sub(
@@ -777,22 +767,7 @@ fn discussion_window(result: &mut Value, args: &ReadArgs, page_size: usize, trim
             }
             for row in &mut window {
                 trim_body(row, 768, &mut trimmed);
-                if let Some(comments) = row.get_mut("comments").and_then(Value::as_array_mut) {
-                    // Keep the root reply anchor and the most recent replies.
-                    if trim_replies && comments.len() > 4 {
-                        comments.drain(1..comments.len() - 3);
-                        row["replies_omitted"] = json!(true);
-                        trimmed = true;
-                    }
-                    if let Some(comments) = row["comments"].as_array_mut() {
-                        for comment in comments {
-                            if let Some(fields) = comment.as_object_mut() {
-                                fields.remove("diff_hunk");
-                            }
-                            trim_body(comment, 512, &mut trimmed);
-                        }
-                    }
-                }
+                trim_comments(row, trim_replies, &mut trimmed);
             }
             *rows = window;
         }
@@ -804,6 +779,34 @@ fn discussion_window(result: &mut Value, args: &ReadArgs, page_size: usize, trim
         );
     }
     result["discussion_text_omitted"] = json!(trimmed);
+}
+
+fn latest_comment(thread: &Value) -> u64 {
+    let comments = thread["comments"].as_array().into_iter().flatten();
+    let ids = comments.filter_map(|comment| comment["id"].as_u64());
+    ids.max().unwrap_or_default()
+}
+
+/// Shorten the comments of a thread and, if asked, leave out its middle
+/// replies: the root keeps the anchor and the last ones are the most recent.
+fn trim_comments(row: &mut Value, trim_replies: bool, trimmed: &mut bool) {
+    let Some(comments) = row.get_mut("comments").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let omits = trim_replies && comments.len() > 4;
+    if omits {
+        comments.drain(1..comments.len() - 3);
+        *trimmed = true;
+    }
+    for comment in comments {
+        if let Some(fields) = comment.as_object_mut() {
+            fields.remove("diff_hunk");
+        }
+        trim_body(comment, 512, trimmed);
+    }
+    if omits {
+        row["replies_omitted"] = json!(true);
+    }
 }
 
 fn trim_body(row: &mut Value, limit: usize, trimmed: &mut bool) {
