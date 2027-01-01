@@ -576,19 +576,6 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
 }
 
 #[test]
-fn an_empty_voice_delegation_is_rejected_not_acknowledged() {
-    let (root, manager, session) = fixture(&Script::new(vec![]));
-    session.claim("client").unwrap();
-    let error = session
-        .voice_request("client", json!({"id":"r1","text":" \n"}))
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::Invalid);
-    assert!(!session.events().iter().any(|e| text(e, "type") == "input"));
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn reconnect_live_frame_restores_typed_activity_and_partial_text() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);

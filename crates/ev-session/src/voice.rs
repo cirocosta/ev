@@ -1,5 +1,5 @@
 use crate::journal::AppendClass;
-use crate::{Arc, Inner, Input, Result, Session, SessionError, Value, json, lock, new_id};
+use crate::{Inner, Input, Result, Session, SessionError, Value, json, lock};
 use serde::Deserialize as _;
 
 pub(crate) fn prepare_voice_input(input: &mut Input) -> Result<()> {
@@ -56,31 +56,6 @@ impl Session {
         }
         Ok(())
     }
-    pub fn voice_request(self: &Arc<Self>, client: &str, mut value: Value) -> Result<Value> {
-        let request = take_text(&mut value, "id")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| take_text(&mut value, "request").unwrap_or_default());
-        let id = take_text(&mut value, "input")
-            .filter(|id| !id.is_empty())
-            .unwrap_or_else(new_id);
-        let input = Input {
-            id: id.clone(),
-            mode: "steer".into(),
-            text: take_text(&mut value, "text").unwrap_or_default(),
-            voice: Some(ev_protocol::VoiceInput {
-                request,
-                human: take_text(&mut value, "human_text").unwrap_or_default(),
-                revision: value.get("revision").and_then(Value::as_u64).unwrap_or(1),
-                correction: value
-                    .get("correction")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            }),
-            ..Input::default()
-        };
-        self.submit(client, input)?;
-        Ok(json!({"input":id}))
-    }
     pub fn record_voice(&self, client: &str, mut value: Value) -> Result<()> {
         if !value.is_object() {
             return Err(SessionError::invalid("voice event must be an object"));
@@ -123,12 +98,6 @@ impl Session {
         lock(&self.inner).state.voice_handoff("")
     }
 }
-fn take_text(value: &mut Value, key: &str) -> Option<String> {
-    match value.get_mut(key).map(Value::take) {
-        Some(Value::String(text)) => Some(text),
-        _ => None,
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +135,7 @@ mod tests {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+    use crate::new_id;
     #[test]
     fn restart_ends_the_lost_attachment_and_preserves_its_discussion_once() {
         check_recovery(
