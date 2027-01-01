@@ -1112,83 +1112,47 @@ impl Session {
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        let mut first = 0;
-        while first < calls.len() {
+        let mut rest = calls;
+        while let Some((call, after)) = rest.split_first() {
             if cancel.load(Ordering::Acquire) {
                 return Ok(());
             }
             self.verify_workspace()?;
-            if !offered.iter().any(|tool| tool.name == calls[first].name) {
-                let name = &calls[first].name;
-                let error = if name.starts_with("mcp__") {
-                    codemode::mcp_not_offered(name)
+            if !is_offered(call, offered) {
+                let error = if call.name.starts_with("mcp__") {
+                    codemode::mcp_not_offered(&call.name)
                 } else {
-                    not_offered(name, offered)
+                    not_offered(&call.name, offered)
                 };
-                self.record_tool(&calls[first], ev_tools::ToolResult::failure(error))?;
-                first += 1;
+                self.record_tool(call, ev_tools::ToolResult::failure(error))?;
+                rest = after;
                 continue;
             }
             if self.pending_steer() {
-                for call in &calls[first..] {
+                for call in rest {
                     self.record(json!({"role":"tool","tool_call_id":call.id,"text":"skipped because new steering input arrived before this call ran","skipped":true,"failed":true}))?;
                 }
                 return Ok(());
             }
-            let mut end = first;
-            let mut resources = BTreeSet::new();
-            while end < calls.len() && end - first < 4 {
-                if !offered.iter().any(|tool| tool.name == calls[end].name) {
-                    break;
-                }
-                match tools.read_policy(&calls[end]) {
-                    ev_tools::ReadPolicy::Independent => end += 1,
-                    ev_tools::ReadPolicy::Resource(resource)
-                        if resources.insert(resource.clone()) =>
-                    {
-                        end += 1;
-                    }
-                    _ => break,
-                }
-            }
-            if end > first {
-                let results = thread::scope(|scope| {
-                    let handles: Vec<_> = calls[first..end]
-                        .iter()
-                        .map(|call| scope.spawn(move || tools.execute(call, cancel)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|handle| {
-                            handle.join().unwrap_or_else(|_| {
-                                ev_tools::ToolResult::failure("internal tool panic")
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                });
+            let (reads, others) = rest.split_at(read_group(tools, rest, offered));
+            if !reads.is_empty() {
                 // output consumption can finish while cancellation arrives;
                 // retain every observation, in one write for the group.
-                let messages = calls[first..end]
+                let messages = reads
                     .iter()
-                    .zip(results)
+                    .zip(execute_together(tools, reads, cancel))
                     .map(|(call, result)| ("message", "message", tool_message(call, result)))
                     .collect::<Vec<_>>();
                 self.append_group(&mut lock(&self.inner), messages, AppendClass::Normal)?;
-                first = end;
+                rest = others;
                 continue;
             }
-            let call = &calls[first];
-            if call.name == ev_tools::codemode::TOOL {
-                self.codemode(tools, call, offered, cancel)?;
-                first += 1;
-                continue;
+            match call.name.as_str() {
+                ev_tools::codemode::TOOL => self.codemode(tools, call, offered, cancel)?,
+                ev_tools::sessions::UPDATE => self.session_update(call, through, cancel)?,
+                _ => self.serial_call(tools, call, offered, settings, cancel)?,
             }
-            if call.name == ev_tools::sessions::UPDATE {
-                self.session_update(call, through, cancel)?;
-            } else {
-                self.serial_call(tools, call, offered, settings, cancel)?;
-            }
-            first += 1;
+            rest = after;
         }
         Ok(())
     }
@@ -1984,6 +1948,48 @@ fn cancel_at(
     }
 }
 
+fn is_offered(call: &ToolCall, offered: &[ToolSpec]) -> bool {
+    offered.iter().any(|tool| tool.name == call.name)
+}
+
+/// How many of the first `calls` can run at once: reads that share nothing.
+fn read_group(tools: &ev_tools::ToolSet, calls: &[ToolCall], offered: &[ToolSpec]) -> usize {
+    let mut resources = BTreeSet::new();
+    calls
+        .iter()
+        .take(4)
+        .take_while(|call| {
+            is_offered(call, offered)
+                && match tools.read_policy(call) {
+                    ev_tools::ReadPolicy::Independent => true,
+                    ev_tools::ReadPolicy::Resource(resource) => resources.insert(resource),
+                    ev_tools::ReadPolicy::Serial => false,
+                }
+        })
+        .count()
+}
+
+/// Run `calls` at once, each on its own thread; results are in their order.
+fn execute_together(
+    tools: &ev_tools::ToolSet,
+    calls: &[ToolCall],
+    cancel: &AtomicBool,
+) -> Vec<ev_tools::ToolResult> {
+    thread::scope(|scope| {
+        let handles: Vec<_> = calls
+            .iter()
+            .map(|call| scope.spawn(move || tools.execute(call, cancel)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| ev_tools::ToolResult::failure("internal tool panic"))
+            })
+            .collect()
+    })
+}
 fn keep_boundary(messages: &[Arc<Message>], minimum: usize) -> usize {
     let mut start = messages.len().saturating_sub(minimum);
     loop {
