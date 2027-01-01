@@ -41,6 +41,32 @@ fn shell_lifecycle_persists_exit_without_poll_and_shutdown_joins_publishers() {
 }
 
 #[test]
+fn shutdown_gives_the_commands_of_all_sessions_the_same_time_to_end() {
+    let (root, manager, first) = fixture(&Script::new(vec![]));
+    let mut sessions = vec![first];
+    for _ in 0..2 {
+        let cwd = root.to_str().unwrap();
+        let environment = vec!["PATH=/usr/bin:/bin".into()];
+        let session = manager.create(&new_id(), cwd, environment, settings_for_test(), None);
+        sessions.push(session.unwrap());
+    }
+    // each command ends once all three were told to.
+    for (n, session) in sessions.iter().enumerate() {
+        let command = format!(
+            "trap ': >told{n}; until [ -e told0 -a -e told1 -a -e told2 ]; do sleep 0.01; done; \
+             : >ended{n}; exit' TERM; : >up{n}; while :; do sleep 0.01; done"
+        );
+        assert!(!shell(session, &command).failed);
+        wait(|| root.join(format!("up{n}")).exists());
+    }
+    manager.shutdown().unwrap();
+    for n in 0..3 {
+        assert!(root.join(format!("ended{n}")).exists(), "{n}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn shell_lifecycle_recovery_marks_idle_history_unknown_and_reserves_its_id() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();

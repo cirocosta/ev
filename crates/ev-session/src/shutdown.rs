@@ -3,7 +3,14 @@
 #[cfg(test)]
 use crate::lifecycle;
 use crate::{Inner, Manager, Result, Session, lock, summary::durable_catalog_row};
-use std::sync::{MutexGuard, atomic::Ordering};
+use std::{
+    sync::{Mutex, MutexGuard, atomic::Ordering},
+    thread,
+};
+
+/// How many sessions close at once. Each waits up to 2 s for its commands to
+/// end, and a client waits 15 s for the server.
+const CLOSING: usize = 32;
 
 impl Manager {
     pub fn shutdown(&self) -> Result<()> {
@@ -33,20 +40,35 @@ impl Manager {
         for (_, session) in &sessions {
             session.signal_shutdown(&mut lock(&session.inner));
         }
-        for (id, session) in sessions {
-            match session.finish_shutdown(lock(&session.inner), |owner| {
-                if session.inner.is_poisoned() {
-                    return None;
+        let helpers = sessions.len().min(CLOSING).saturating_sub(1);
+        let sessions = Mutex::new(sessions.into_iter());
+        let failure = Mutex::new(failure);
+        let close = || {
+            loop {
+                let Some((id, session)) = lock(&sessions).next() else {
+                    return;
+                };
+                match session.finish_shutdown(lock(&session.inner), |owner| {
+                    if session.inner.is_poisoned() {
+                        return None;
+                    }
+                    let metadata = owner.journal.metadata()?;
+                    durable_catalog_row(owner, &metadata)
+                }) {
+                    Ok(row) => self.retire_catalog_row(&id, row),
+                    Err(error) => *lock(&failure) = Some(error),
                 }
-                let metadata = owner.journal.metadata()?;
-                durable_catalog_row(owner, &metadata)
-            }) {
-                Ok(row) => self.retire_catalog_row(&id, row),
-                Err(error) => failure = Some(error),
             }
-        }
+        };
+        thread::scope(|scope| {
+            for _ in 0..helpers {
+                // this thread closes what a helper that cannot start would.
+                let _ = thread::Builder::new().spawn_scoped(scope, close);
+            }
+            close();
+        });
         self.flush_catalog();
-        if let Some(error) = failure {
+        if let Some(error) = lock(&failure).take() {
             Err(error)
         } else {
             Ok(())
