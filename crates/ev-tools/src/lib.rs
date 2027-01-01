@@ -903,6 +903,11 @@ impl<'de> serde::Deserializer<'de> for WorkspaceFields<'de> {
                 continue;
             };
             if value.is_null() {
+                // a missing replacement defaults to deletion. only a batch
+                // leaves the top-level replacement unused.
+                if name == "new_string" && self.0["edits"].is_null() {
+                    continue;
+                }
                 args.remove(name);
             } else if NON_TEXT.contains(&name)
                 && let Some(text) = value.as_str()
@@ -977,6 +982,43 @@ mod tests {
         assert!(result.failed, "{}", result.text);
         assert!(result.text.contains("unknown field `unexpected`"));
         assert!(!directory.path().join("new").exists());
+    }
+
+    #[test]
+    fn a_null_replacement_cannot_delete_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let path = directory.path().join("f");
+        fs::write(&path, "abc").unwrap();
+        for arguments in [
+            json!({"path":"f","old_string":"b","new_string":null}),
+            json!({"path":"f","old_string":"b","new_string":null,"edits":null}),
+            json!({"path":"f","edits":[{"old_string":"b","new_string":null}]}),
+        ] {
+            let edit = call("edit_file", arguments);
+            let effect = tools.effect(&edit);
+            let result = tools.execute(&edit, &AtomicBool::new(false));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "abc", "{edit:?}");
+            assert!(effect.is_err());
+            assert!(result.failed, "{}", result.text);
+        }
+        // a batch can still omit unused fields with null.
+        let batch = run(
+            &tools,
+            "edit_file",
+            json!({
+                "path":"f","old_string":null,"new_string":null,
+                "edits":[{"old_string":"b","new_string":"B"}]
+            }),
+        );
+        assert!(!batch.failed, "{}", batch.text);
+        let delete = run(
+            &tools,
+            "edit_file",
+            json!({"path":"f","old_string":"B","new_string":""}),
+        );
+        assert!(!delete.failed, "{}", delete.text);
+        assert_eq!(fs::read_to_string(path).unwrap(), "ac");
     }
 
     #[test]
