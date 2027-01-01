@@ -766,7 +766,10 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             retry_after,
             ..
         } if (500..600).contains(status)
-            || matches!(code.as_str(), "server_error" | "internal_server_error")
+            || matches!(
+                code.as_str(),
+                "server_error" | "internal_server_error" | BROKEN_CALL
+            )
             || code.parse::<u16>().is_ok_and(|n| (500..600).contains(&n)) =>
         {
             Some(
@@ -787,6 +790,10 @@ pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, 
 
 /// The longest wait before retrying a rate-limited request.
 const RATE_LIMIT_MAX_DELAY: Duration = Duration::from_secs(60);
+/// The model wrote a tool call that its own provider could not read. This is
+/// Groq's code for it, with a 400 or in the stream. The model writes another
+/// call when asked again.
+pub(crate) const BROKEN_CALL: &str = "tool_use_failed";
 /// An Anthropic account past its spend cap: a 429 of the same type as a rate
 /// limit, that keeps failing until the cap resets.
 const SPEND_CAP: &str = "enforced_spend_limit_reached";

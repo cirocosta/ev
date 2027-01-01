@@ -1896,6 +1896,32 @@ fn a_refusal_in_an_array_or_as_plain_words_keeps_its_reason() {
 }
 
 #[test]
+fn a_model_that_writes_a_broken_tool_call_is_asked_again() {
+    let groq = json!({"error":{
+        "message":"Failed to call a function. Please adjust your prompt. See 'failed_generation' for more details.",
+        "type":"invalid_request_error","code":"tool_use_failed","failed_generation":"<function=shell{"
+    }});
+    let gemini = |reason: &str| {
+        let chunk =
+            json!({"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":reason}]});
+        (200, event(chunk) + "data: [DONE]\n\n")
+    };
+    for broken in [
+        (400, groq.to_string()),
+        (200, event(groq)),
+        gemini("function_call_filter: MALFORMED_FUNCTION_CALL"),
+        gemini("MALFORMED_FUNCTION_CALL"),
+    ] {
+        let (address, _, sent) = server(vec![broken.clone(), broken, (200, finish())]);
+        let answer = chat(address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        assert_eq!(answer.message.text, "answer");
+        assert_eq!(sent.load(Ordering::Acquire), 3);
+    }
+}
+
+#[test]
 fn malformed_claude_stdout_cancels_a_host_waiting_for_approval() {
     struct WaitingHost {
         marker: PathBuf,
