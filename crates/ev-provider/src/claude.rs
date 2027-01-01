@@ -308,14 +308,18 @@ pub struct Writer<'a> {
 }
 struct Answer<'a> {
     text: String,
-    started: std::time::Instant,
-    first: Option<Duration>,
+    started: Option<std::time::Instant>,
+    stats: crate::Stats,
     progress: &'a mut dyn FnMut(Progress),
 }
 impl Host for Answer<'_> {
     fn progress(&mut self, progress: Progress) {
-        if !matches!(progress, Progress::Retry { .. }) {
-            self.first.get_or_insert_with(|| self.started.elapsed());
+        if let Progress::Retry { delay, .. } = progress {
+            // Claude Code owns the wait and reports its duration before each retry.
+            self.stats.retries += 1;
+            self.stats.retry_wait += delay;
+        } else if let Some(started) = self.started.take() {
+            self.stats.first_output = started.elapsed();
         }
         (self.progress)(progress);
     }
@@ -351,8 +355,8 @@ impl crate::Provider for Writer<'_> {
             .collect();
         let mut answer = Answer {
             text: String::new(),
-            started: std::time::Instant::now(),
-            first: None,
+            started: Some(std::time::Instant::now()),
+            stats: crate::Stats::default(),
             progress,
         };
         let process = self
@@ -366,10 +370,7 @@ impl crate::Provider for Writer<'_> {
                 ..Message::default()
             },
             usage,
-            stats: crate::Stats {
-                first_output: answer.first.unwrap_or_default(),
-                ..crate::Stats::default()
-            },
+            stats: answer.stats,
         })
     }
 }
