@@ -109,6 +109,13 @@ impl std::ops::Deref for App {
     }
 }
 impl App {
+    /// The same server behind a listener whose callers must be admitted.
+    fn untrusted(&self) -> Self {
+        Self {
+            trusted: false,
+            ..self.clone()
+        }
+    }
     /// The environment of a new session: the one a trusted caller
     /// supplies, else the server's. A network caller cannot set one.
     fn environment(&self, supplied: Vec<String>) -> Vec<String> {
@@ -209,7 +216,6 @@ pub(crate) async fn run_until(
     .await
 }
 
-#[allow(clippy::too_many_lines)] // startup and teardown own all listener lifetimes.
 async fn run_with_network<F, B>(
     mut config: Config,
     stopped: impl Future<Output = ()> + Send + 'static,
@@ -218,7 +224,7 @@ async fn run_with_network<F, B>(
 ) -> Result<(), ServerError>
 where
     F: FnOnce(Arc<ev_remote::tailnet::Daemon>) -> B + Send + 'static,
-    B: Future<Output = std::io::Result<ev_remote::discovery::Listener>> + Send,
+    B: Future<Output = std::io::Result<ev_remote::discovery::Listener>> + Send + 'static,
 {
     ev_provider::metrics::initialize();
     limits::raise_open_files();
@@ -236,19 +242,7 @@ where
     if let Some(listener) = &tcp {
         config.listen = Some(listener.local_addr()?);
     }
-    let token = if tcp.is_some() {
-        config
-            .token
-            .clone()
-            .map_or_else(|| load_token(&config.state_dir), Ok)?
-    } else {
-        String::new()
-    };
-    if tcp.is_some() && token.is_empty() {
-        return Err(ServerError::invalid(
-            "a TCP listener requires a nonempty token",
-        ));
-    }
+    let token = listener_token(&config, tcp.is_some())?;
     let (shutdown, _) = watch::channel(false);
     let network = network_settings(&config);
     // before the first session, which captures its skills when it is created.
@@ -259,20 +253,11 @@ where
     // whose reply was lost are looked for. none is sent twice.
     let github = app.github.clone();
     tokio::spawn(async move { github.recover().await });
-    let github = app.github.clone();
-    let stop = shutdown.subscribe();
-    tokio::spawn(async move {
-        let warm = async {
-            loop {
-                github.warm_pull_pass().await;
-                let jitter = chrono::Utc::now().timestamp_subsec_nanos() % 31;
-                tokio::time::sleep(std::time::Duration::from_secs(300 + u64::from(jitter))).await;
-            }
-        };
-        tokio::select! { () = warm => {}, () = wait_shutdown(stop) => {} }
-    });
-    let notices = notifications::start(app.clone());
-    let reviews = review_watches::start(app.clone());
+    tokio::spawn(warm_pulls(app.github.clone(), shutdown.subscribe()));
+    let watchers = Watchers {
+        notices: notifications::start(app.clone()),
+        reviews: review_watches::start(app.clone()),
+    };
     let mut listeners = tokio::task::JoinSet::new();
     let unix_router = router(app.clone());
     let unix_stop = shutdown.subscribe();
@@ -285,50 +270,17 @@ where
                 Err(error) => eprintln!("ev: LAN discovery unavailable: {error}"),
             }
         }
-        let mut remote_app = app.clone();
-        remote_app.trusted = false;
-        let remote_stop = shutdown.subscribe();
-        listeners.spawn(async move {
-            transport::serve(listener, network_router(remote_app), remote_stop, Some).await
-        });
+        let router = network_router(app.untrusted());
+        let stop = shutdown.subscribe();
+        listeners.spawn(async move { transport::serve(listener, router, stop, Some).await });
     }
     if network.tailnet {
-        let mut remote_app = app.clone();
-        remote_app.trusted = false;
-        let remote_stop = shutdown.subscribe();
-        listeners.spawn(async move {
-            let daemon = remote_app.daemon.clone();
-            let listener = tokio::select! {
-                ()=wait_shutdown(remote_stop.clone())=>return Ok(()),
-                listener=bind(daemon)=>listener,
-            };
-            let Ok(listener) = listener else {
-                wait_shutdown(remote_stop).await;
-                return Ok(());
-            };
-            if *remote_stop.borrow() {
-                return Ok(());
-            }
-            listener.listener.set_nonblocking(true)?;
-            let socket = tokio::net::TcpListener::from_std(listener.listener)?;
-            let local = socket.local_addr()?;
-            let _ = remote_app.tailnet_address.set(local);
-            let _ = remote_app.name.set(listener.name.clone());
-            let admission = Arc::new(listener.admission);
-            remote_app.admission = Some(admission.clone());
-            let announce_stop = network.announce.then(|| remote_stop.clone());
-            let serve = transport::serve(socket, network_router(remote_app), remote_stop, Some);
-            announce::while_serving(
-                serve,
-                announce_stop,
-                admission,
-                &listener.name,
-                local,
-                announce::PORT,
-                listener.online_phones,
-            )
-            .await
-        });
+        listeners.spawn(serve_tailnet(
+            app.untrusted(),
+            bind,
+            network.announce,
+            shutdown.subscribe(),
+        ));
     }
     let mut stop_rx = shutdown.subscribe();
     let ended = tokio::select! {
@@ -342,42 +294,8 @@ where
     if let Some(advertisement) = advertisement {
         advertisement.stop().await;
     }
-    let terminals = app.terminals.clone();
-    // kept like every step below: a failure here must not skip the rest
-    // of the teardown, which closes the sessions and their journals.
-    let terminals_result = tokio::task::spawn_blocking(move || terminals.shutdown())
-        .await
-        .map_err(ServerError::from);
-    if let Some(voice) = app.voice.get() {
-        voice.close().await;
-    }
-    let background = app.background.clone();
-    let background_result = tokio::task::spawn_blocking(move || background.shutdown())
-        .await
-        .map_err(ServerError::from)
-        .and_then(|result| result.map_err(Into::into));
-    let notices_result = notices.await.map_err(ServerError::from);
-    let reviews_result = reviews.await.map_err(ServerError::from);
-    let ssh = app.ssh.clone();
-    let workers = app.workers.clone();
-    let host_result = tokio::task::spawn_blocking(move || {
-        ssh.close();
-        if let Some(workers) = workers.get() {
-            workers.close();
-        }
-    })
-    .await
-    .map_err(ServerError::from);
-    let schedule_runners = app.schedule_runners.clone();
-    let schedules_result = tokio::task::spawn_blocking(move || schedule_runners.shutdown())
-        .await
-        .map_err(ServerError::from);
-    let sessions = app.sessions.clone();
-    let sessions_result = tokio::task::spawn_blocking(move || sessions.shutdown())
-        .await
-        .map_err(ServerError::from)
-        .and_then(|result| result.map_err(Into::into));
     let mut listener_error = ended.and_then(|result| listener_result(result).err());
+    let closed = close(&app, watchers).await;
     while let Some(result) = listeners.join_next().await {
         if let Err(error) = listener_result(result) {
             listener_error = Some(error);
@@ -385,20 +303,134 @@ where
     }
     app.terminals.tasks.close();
     app.terminals.tasks.wait().await;
-    for result in [
-        terminals_result,
-        background_result,
-        notices_result,
-        reviews_result,
-        host_result,
-        schedules_result,
-        sessions_result,
-    ] {
-        if let Err(error) = result {
-            listener_error.get_or_insert(error);
-        }
+    listener_error.map_or(closed, Err)
+}
+
+/// The token that a TCP listener requires; empty without one.
+fn listener_token(config: &Config, listens: bool) -> Result<String, ServerError> {
+    if !listens {
+        return Ok(String::new());
     }
-    listener_error.map_or(Ok(()), Err)
+    let token = config
+        .token
+        .clone()
+        .map_or_else(|| load_token(&config.state_dir), Ok)?;
+    if token.is_empty() {
+        return Err(ServerError::invalid(
+            "a TCP listener requires a nonempty token",
+        ));
+    }
+    Ok(token)
+}
+
+/// Keep the pull requests that people read ready, until the server stops.
+async fn warm_pulls(github: Arc<ev_session::github::Service>, stop: watch::Receiver<bool>) {
+    let warm = async {
+        loop {
+            github.warm_pull_pass().await;
+            let jitter = chrono::Utc::now().timestamp_subsec_nanos() % 31;
+            tokio::time::sleep(std::time::Duration::from_secs(300 + u64::from(jitter))).await;
+        }
+    };
+    tokio::select! { () = warm => {}, () = wait_shutdown(stop) => {} }
+}
+
+/// Serve the tailnet from when its listener is bound, or nothing if that
+/// fails: the other listeners do not depend on it.
+async fn serve_tailnet<F, B>(
+    mut app: App,
+    bind: F,
+    announce: bool,
+    stop: watch::Receiver<bool>,
+) -> std::io::Result<()>
+where
+    F: FnOnce(Arc<ev_remote::tailnet::Daemon>) -> B + Send + 'static,
+    B: Future<Output = std::io::Result<ev_remote::discovery::Listener>> + Send + 'static,
+{
+    let listener = tokio::select! {
+        () = wait_shutdown(stop.clone()) => return Ok(()),
+        listener = bind(app.daemon.clone()) => listener,
+    };
+    let Ok(listener) = listener else {
+        wait_shutdown(stop).await;
+        return Ok(());
+    };
+    if *stop.borrow() {
+        return Ok(());
+    }
+    listener.listener.set_nonblocking(true)?;
+    let socket = tokio::net::TcpListener::from_std(listener.listener)?;
+    let local = socket.local_addr()?;
+    let _ = app.tailnet_address.set(local);
+    let _ = app.name.set(listener.name.clone());
+    let admission = Arc::new(listener.admission);
+    app.admission = Some(admission.clone());
+    let announce_stop = announce.then(|| stop.clone());
+    announce::while_serving(
+        transport::serve(socket, network_router(app), stop, Some),
+        announce_stop,
+        admission,
+        &listener.name,
+        local,
+        announce::PORT,
+        listener.online_phones,
+    )
+    .await
+}
+
+/// The tasks that run for as long as the server does.
+struct Watchers {
+    notices: tokio::task::JoinHandle<()>,
+    reviews: tokio::task::JoinHandle<()>,
+}
+
+/// Close what the server owns, the sessions and their journals last. Every
+/// step runs whatever became of the ones before it; the first error is
+/// returned.
+async fn close(app: &App, watchers: Watchers) -> Result<(), ServerError> {
+    let terminals = app.terminals.clone();
+    let terminals = blocking(move || {
+        terminals.shutdown();
+        Ok(())
+    })
+    .await;
+    if let Some(voice) = app.voice.get() {
+        voice.close().await;
+    }
+    let background = app.background.clone();
+    let background = blocking(move || background.shutdown().map_err(Into::into)).await;
+    let notices = watchers.notices.await.map_err(ServerError::from);
+    let reviews = watchers.reviews.await.map_err(ServerError::from);
+    let (ssh, hosts) = (app.ssh.clone(), app.workers.clone());
+    let hosts = blocking(move || {
+        ssh.close();
+        if let Some(hosts) = hosts.get() {
+            hosts.close();
+        }
+        Ok(())
+    })
+    .await;
+    let schedules = app.schedule_runners.clone();
+    let schedules = blocking(move || {
+        schedules.shutdown();
+        Ok(())
+    })
+    .await;
+    let sessions = app.sessions.clone();
+    let sessions = blocking(move || sessions.shutdown().map_err(Into::into)).await;
+    terminals
+        .and(background)
+        .and(notices)
+        .and(reviews)
+        .and(hosts)
+        .and(schedules)
+        .and(sessions)
+}
+
+async fn blocking(
+    step: impl FnOnce() -> Result<(), ServerError> + Send + 'static,
+) -> Result<(), ServerError> {
+    tokio::task::spawn_blocking(step).await?
 }
 
 fn listener_result(
