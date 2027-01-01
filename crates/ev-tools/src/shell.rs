@@ -339,6 +339,30 @@ struct Registry {
     /// say the output was dropped rather than that the shell never was.
     dropped: VecDeque<String>,
 }
+impl Registry {
+    /// Remove ended shells until one more fits, for the caller to drop once
+    /// it lets go of the registry. One whose output was read loses nothing;
+    /// one holding unread output goes only when no other ended shell can.
+    fn make_room(&mut self) -> Vec<Arc<Process>> {
+        let mut evicted = Vec::new();
+        while self.processes.len() >= MAX_RETAINED {
+            let read = self.processes.iter().position(|p| p.settled());
+            let Some(index) = read.or_else(|| self.processes.iter().position(|p| !p.running()))
+            else {
+                break;
+            };
+            let old = self.processes.remove(index).expect("existing process");
+            if read.is_none() {
+                if self.dropped.len() == MAX_RETAINED {
+                    self.dropped.pop_front();
+                }
+                self.dropped.push_back(old.id.clone());
+            }
+            evicted.push(old);
+        }
+        evicted
+    }
+}
 
 #[derive(Clone, Default)]
 struct Counts {
@@ -444,7 +468,7 @@ impl Manager {
         step: bool,
     ) -> Result<Observation> {
         // eviction cleanup can join a waiter appending through the sink.
-        let mut evicted = Vec::new();
+        let evicted;
         let process = {
             let mut registry = self
                 .registry
@@ -479,24 +503,7 @@ impl Manager {
                 self.counts.clone(),
                 self.sink.clone(),
             )?);
-            // a shell whose output was read loses nothing; one holding unread
-            // output goes only when no other ended shell can.
-            while registry.processes.len() >= MAX_RETAINED {
-                let read = registry.processes.iter().position(|p| p.settled());
-                let Some(index) =
-                    read.or_else(|| registry.processes.iter().position(|p| !p.running()))
-                else {
-                    break;
-                };
-                let old = registry.processes.remove(index).expect("existing process");
-                if read.is_none() {
-                    if registry.dropped.len() == MAX_RETAINED {
-                        registry.dropped.pop_front();
-                    }
-                    registry.dropped.push_back(old.id.clone());
-                }
-                evicted.push(old);
-            }
+            evicted = registry.make_room();
             registry.processes.push_back(process.clone());
             // The waiter cannot settle until publication is released below.
             self.counts.update(1);
