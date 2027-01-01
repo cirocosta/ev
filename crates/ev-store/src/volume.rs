@@ -74,29 +74,6 @@ pub struct CreationOwnership {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const CREATION_XATTR: &str = "user.ev.creation-ownership";
 
-/// Inspect existing store state without initializing directories or locks.
-pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
-    fn inspect(root: &Path, binding: &CreationOwnership) -> Option<()> {
-        use rustix::fs::{Mode, OFlags, open, openat};
-        let root = stdfs::canonicalize(root).ok()?;
-        if !creation_path_matches(&root, binding) {
-            return None;
-        }
-        let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let dir = read | OFlags::DIRECTORY;
-        let mode = Mode::empty();
-        let root = open(&root, dir, mode).ok()?;
-        let locks = openat(&root, "locks", dir, mode).ok()?;
-        let lock = File::from(openat(&locks, binding.handle.as_str(), read, mode).ok()?);
-        fs::check_file(&lock, Path::new(&binding.handle)).ok()?;
-        // Busy is unproven for this passive check, not a reason to wait.
-        lock.try_lock_shared().ok()?;
-        let _shared = Lock(lock);
-        inspect_creation(&root, "live", &binding.handle, binding)
-    }
-    inspect(root, binding).is_some()
-}
-
 fn creation_path_matches(root: &Path, binding: &CreationOwnership) -> bool {
     binding.version == 1
         && check_handle(&binding.handle).is_ok()

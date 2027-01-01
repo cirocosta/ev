@@ -717,33 +717,6 @@ impl Manager {
         )
     }
 
-    /// Passive ownership inspection, separate from readiness and startup.
-    #[allow(dead_code)] // consumed by the future reclamation policy
-    pub(crate) fn confirms_volume_creation(&self, session: &Session) -> bool {
-        let Ok(root) = self.state_directory() else {
-            return false;
-        };
-        let Some(header) = session.event(1) else {
-            return false;
-        };
-        let info = &header["session"];
-        let Some(event) = session
-            .events_mentioning("workspace_ready")
-            .into_iter()
-            .find(|event| event["type"] == "workspace_ready")
-        else {
-            return false;
-        };
-        let ready = &event["workspace_ready"];
-        let Ok(binding) = serde_json::from_value::<ev_store::volume::CreationOwnership>(
-            ready["creation_ownership"].clone(),
-        ) else {
-            return false;
-        };
-        creation_matches_session(&binding, info, ready)
-            && ev_store::volume::confirms_creation(&root.join("volumes"), &binding)
-    }
-
     /// The recorded volume exists where the session runs.
     pub(crate) fn verify_volume(&self, description: &Value) -> Result<()> {
         let handle = text(&description["volume"], "handle");
@@ -1076,19 +1049,6 @@ thread_local! {
     pub(crate) static BEFORE_OWNED_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEFORE_FENCED_VOLUME_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEFORE_WORKING_REPLAY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-}
-
-fn creation_matches_session(
-    binding: &ev_store::volume::CreationOwnership,
-    info: &Value,
-    ready: &Value,
-) -> bool {
-    binding.session_id == text(info, "id")
-        && binding.session_id == text(ready, "id")
-        && binding.incarnation == text(info, "incarnation")
-        && binding.handle == text(&info["volume"], "handle")
-        && binding.path.as_os_str() == text(info, "cwd")
-        && binding.path.as_os_str() == text(ready, "path")
 }
 
 /// Check the shape of the sources asked for, before anything is acquired.

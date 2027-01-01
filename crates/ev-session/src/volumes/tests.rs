@@ -498,19 +498,6 @@ fn creation_ownership_survives_reopening_a_non_git_workspace() {
     let session = fixture
         .create(&id, &json!([{"name":"plain","directory":input}]))
         .unwrap();
-    assert!(fixture.manager.confirms_volume_creation(&session));
-    let mut info = session.event(1).unwrap()["session"].clone();
-    let mut ready = durable_ready(&session);
-    let binding = serde_json::from_value(ready["creation_ownership"].clone()).unwrap();
-    assert!(creation_matches_session(&binding, &info, &ready));
-    let original_cwd = info["cwd"].clone();
-    info["cwd"] = json!("/other");
-    assert!(!creation_matches_session(&binding, &info, &ready));
-    info["cwd"] = original_cwd;
-    ready["path"] = json!("/other");
-    assert!(!creation_matches_session(&binding, &info, &ready));
-    info["cwd"] = ready["path"].clone();
-    assert!(!creation_matches_session(&binding, &info, &ready));
     assert_eq!(
         fs::metadata(cwd(&session).join("plain/large"))
             .unwrap()
@@ -545,7 +532,6 @@ fn creation_ownership_survives_reopening_a_non_git_workspace() {
     )
     .unwrap();
     assert_eq!(&raw[..len], generation);
-    assert!(reopened.confirms_volume_creation(&session));
     assert!(lock(&session.inner).state.workspace_ready());
     reopened.shutdown().unwrap();
     fs::remove_dir_all(input).unwrap();
@@ -587,7 +573,6 @@ fn creation_ownership_is_not_recovered_after_interrupted_publication() {
     assert!(error.to_string().contains("interrupted after publish"));
     let session = fixture.manager.get(&id).unwrap();
     assert!(cwd(&session).exists());
-    assert!(!fixture.manager.confirms_volume_creation(&session));
     drop(session);
     let mut config = (*fixture.manager.config).clone();
     config.bugs = None;
@@ -602,7 +587,7 @@ fn creation_ownership_is_not_recovered_after_interrupted_publication() {
         )
         .unwrap();
     assert!(lock(&session.inner).state.workspace_ready());
-    assert!(!reopened.confirms_volume_creation(&session));
+    assert!(durable_ready(&session).get("creation_ownership").is_none());
     reopened.shutdown().unwrap();
     fs::remove_dir_all(input).unwrap();
 }
@@ -714,7 +699,7 @@ fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
     });
     let session = fixture.create(&id, &inputs).unwrap();
     assert!(BEFORE_PUBLISH.with(|hook| hook.take().is_none()));
-    let check = |manager: &Manager, session: &Session| {
+    let check = |session: &Session| {
         assert!(lock(&session.inner).state.workspace_ready());
         assert!(durable_ready(session).get("creation_ownership").is_none());
         assert!(
@@ -722,9 +707,8 @@ fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
                 .get("creation_ownership")
                 .is_none()
         );
-        assert!(!manager.confirms_volume_creation(session));
     };
-    check(&fixture.manager, &session);
+    check(&session);
     // Make the published directory writable before retry to show that reuse
     // cannot add ownership even after the original refusal is gone.
     fs::set_permissions(cwd(&session), fs::Permissions::from_mode(0o700)).unwrap();
@@ -733,7 +717,7 @@ fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
     drop(session);
     fixture.manager.shutdown().unwrap();
     let reopened = Manager::open(config).unwrap();
-    check(&reopened, &reopened.get(&id).unwrap());
+    check(&reopened.get(&id).unwrap());
     let session = reopened
         .create_volumes(
             json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model"}}),
@@ -742,7 +726,7 @@ fn creation_ownership_denied_by_filesystem_still_replays_and_reuses() {
             &|_| {},
         )
         .unwrap();
-    check(&reopened, &session);
+    check(&session);
     reopened.shutdown().unwrap();
 }
 
@@ -958,7 +942,7 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
             &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
         )
         .unwrap();
-    assert!(lock(&one.inner).state.runnable());
+    assert!(lock(&one.inner).state.workspace_ready());
     let commit = header(&one).inputs[0].commit.clone();
     assert_eq!(header(&two).inputs[0].commit, commit);
 
@@ -2241,7 +2225,7 @@ fn forks_share_the_source_volume_and_keep_it_from_deletion() {
     let forked = lock(&fork.inner).state.session.clone();
     assert!(forked["volume"].is_null());
     assert_eq!(PathBuf::from(text(&forked, "cwd")), cwd(&source));
-    assert!(lock(&fork.inner).state.runnable());
+    assert!(!lock(&fork.inner).state.workspace_pending());
 
     fixture.close(&source);
     let volume = header(&source).handle;

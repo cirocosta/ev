@@ -76,6 +76,13 @@ fn created_retirement_keeps_source_and_retries_only_its_generation() {
     );
 }
 
+/// Whether retiring `binding`'s workspace would find the one it published.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
+    creation_path_matches(root, binding)
+        && inspect_creation(&data_fd(root).unwrap(), "live", &binding.handle, binding).is_some()
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn creation_ownership_does_not_follow_transfers_or_replacements() {
@@ -173,27 +180,6 @@ fn creation_ownership_does_not_follow_transfers_or_replacements() {
     assert!(!confirms_creation(&volumes.root, &binding));
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn creation_inspection_does_not_create_store_or_lock() {
-    let (dir, volumes) = store();
-    let stage = staged(&volumes);
-    let binding = stage
-        .publish_session(&"a".repeat(32), &"b".repeat(32))
-        .unwrap()
-        .unwrap();
-    let missing = dir.path().join("missing");
-    assert!(!confirms_creation(&missing, &binding));
-    assert!(!missing.exists());
-    let lock = volumes.root.join("locks").join(&binding.handle);
-    stdfs::rename(&binding.path, binding.path.with_extension("away")).unwrap();
-    assert!(!confirms_creation(&volumes.root, &binding));
-    assert!(!binding.path.exists());
-    stdfs::remove_file(&lock).unwrap();
-    assert!(!confirms_creation(&volumes.root, &binding));
-    assert!(!lock.exists());
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn failed_nonce_write_still_publishes() {
@@ -219,7 +205,7 @@ fn failed_nonce_write_still_publishes() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn creation_inspection_rejects_store_aliases() {
-    for component in ["handle", "live", "locks"] {
+    for component in ["handle", "live"] {
         let (dir, volumes) = store();
         let binding = staged(&volumes)
             .publish_session(&"a".repeat(32), &"b".repeat(32))
@@ -238,29 +224,6 @@ fn creation_inspection_rejects_store_aliases() {
             "followed {component} alias"
         );
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn creation_inspection_shares_readers_but_does_not_wait_for_writers() {
-    let (_dir, volumes) = store();
-    let binding = staged(&volumes)
-        .publish_session(&"a".repeat(32), &"b".repeat(32))
-        .unwrap()
-        .unwrap();
-    let header = binding.path.parent().unwrap().join(METADATA);
-    let before = stdfs::read(&header).unwrap();
-    let reader = volumes.reader(&binding.handle).unwrap();
-    assert!(confirms_creation(&volumes.root, &binding));
-    drop(reader);
-    let writer = volumes.hold_now(&binding.handle).unwrap().unwrap();
-    assert!(!confirms_creation(&volumes.root, &binding));
-    drop(writer);
-    assert!(confirms_creation(&volumes.root, &binding));
-    assert_eq!(stdfs::read(&header).unwrap(), before);
-    stdfs::rename(&binding.path, binding.path.with_extension("saved")).unwrap();
-    stdfs::write(&binding.path, b"not a directory").unwrap();
-    assert!(!confirms_creation(&volumes.root, &binding));
 }
 
 fn mode(path: &Path) -> u32 {
