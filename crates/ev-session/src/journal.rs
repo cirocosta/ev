@@ -718,7 +718,9 @@ impl Journal {
     pub(crate) fn record(&self, seq: u64) -> Option<Value> {
         self.line(seq).map(|line| decode(line))
     }
-    /// The lines after the last `turn.start`, or all without one.
+    /// The lines after the last `turn.start`, or all without one. Only lines
+    /// that hold the quoted type are decoded, as in `mentioning`: no writer
+    /// escapes a letter or a dot, whatever its key order and spaces.
     fn turn_lines(&self) -> &[Bytes] {
         let finder = memchr::memmem::Finder::new(b"\"turn.start\"");
         let start = self
@@ -1290,6 +1292,30 @@ mod tests {
         assert_eq!(seqs(journal.turn_mentioning("\"message\"").collect()), [5]);
         assert_eq!(journal.record(6).unwrap()["type"], "goal");
         assert!(journal.record(0).is_none() && journal.record(7).is_none());
+    }
+    #[test]
+    fn a_reopened_journal_finds_its_last_turn() {
+        let path = std::env::temp_dir().join(format!("ev-journal-turn-{}", crate::new_id()));
+        let header = r#"{"seq":1,"type":"session"}"#;
+        let quoting = r#"{"seq":2,"turn.start":{"type":"turn.start"},"type":"status"}"#;
+        // spaces and key order that ev does not write.
+        let start = r#"{ "type" : "turn.start", "seq" : 3 }"#;
+        let message = r#"{"message":{"text":"\"turn.start\""},"seq":4,"type":"message"}"#;
+        for (lines, expected) in [
+            (&[header, quoting][..], &[2, 1][..]),
+            (&[header, quoting, start], &[]),
+            (&[header, quoting, start, message], &[4]),
+            (&[header, start, quoting, start, message], &[4]),
+        ] {
+            std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+            let journal = Journal::open(&path).unwrap();
+            let seqs: Vec<_> = journal
+                .turn_records()
+                .map(|record| record["seq"].as_u64().unwrap())
+                .collect();
+            assert_eq!(seqs, expected, "{lines:?}");
+        }
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn encoded_write_and_sync_failures_retry_exact_owned_bytes() {
