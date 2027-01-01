@@ -180,72 +180,72 @@ impl Response {
         {
             return Err(invalid("jev sent incomplete answer metadata"));
         }
-        for question in &request.questions {
-            let answer = self.answers.get(&question.id).ok_or_else(|| {
-                invalid("jev sent an invalid answer; continue without this decision")
-            })?;
-            let valid = answer.r#type == question.r#type
-                && match question.r#type.as_str() {
-                    "noul" => {
-                        probability(answer.noul)
-                            && answer.choice.is_empty()
-                            && answer.score.is_none()
-                            && answer.confidence.is_none()
-                            && answer.probabilities.is_empty()
-                    }
-                    "choice" => {
-                        let labels = question
-                            .options
-                            .iter()
-                            .map(|option| option.id.clone())
-                            .collect::<Vec<_>>();
-                        answer.score.is_none()
-                            && answer.noul.is_none()
-                            && probability(answer.confidence)
-                            && distribution(&answer.probabilities, &labels)
-                            && answer
-                                .probabilities
-                                .get(&answer.choice)
-                                .is_some_and(|selected| {
-                                    answer.probabilities.values().all(|value| value <= selected)
-                                })
-                    }
-                    "score" => {
-                        let labels = (0..question.levels.len())
-                            .map(|i| i.to_string())
-                            .collect::<Vec<_>>();
-                        let expected = labels
-                            .iter()
-                            .enumerate()
-                            .map(|(index, label)| {
-                                f64::from(u32::try_from(index).expect("bounded score index"))
-                                    * answer.probabilities.get(label).copied().unwrap_or(0.0)
-                            })
-                            .sum::<f64>();
-                        answer.choice.is_empty()
-                            && answer.noul.is_none()
-                            && probability(answer.confidence)
-                            && distribution(&answer.probabilities, &labels)
-                            && answer.score.is_some_and(|score| {
-                                score.is_finite()
-                                    && score >= 0.0
-                                    && score
-                                        <= f64::from(
-                                            u32::try_from(labels.len() - 1)
-                                                .expect("bounded score level"),
-                                        )
-                                    && (score - expected).abs() <= 0.02
-                            })
-                    }
-                    _ => false,
-                };
-            if !valid {
-                return Err(invalid(
-                    "jev sent an invalid answer; continue without this decision",
-                ));
-            }
+        let valid = request.questions.iter().all(|question| {
+            self.answers
+                .get(&question.id)
+                .is_some_and(|answer| answer.answers(question))
+        });
+        if !valid {
+            return Err(invalid(
+                "jev sent an invalid answer; continue without this decision",
+            ));
         }
         Ok(())
+    }
+}
+
+impl Answer {
+    /// Whether this answers `question`: only with the fields of its type,
+    /// and with values that agree with each other.
+    fn answers(&self, question: &Question) -> bool {
+        self.r#type == question.r#type
+            && match question.r#type.as_str() {
+                "noul" => self.is_noul(),
+                "choice" => self.is_choice(question),
+                "score" => self.is_score(question),
+                _ => false,
+            }
+    }
+
+    fn is_noul(&self) -> bool {
+        probability(self.noul)
+            && self.choice.is_empty()
+            && self.score.is_none()
+            && self.confidence.is_none()
+            && self.probabilities.is_empty()
+    }
+
+    fn is_choice(&self, question: &Question) -> bool {
+        let options = question.options.iter();
+        let labels: Vec<_> = options.map(|option| option.id.clone()).collect();
+        let likeliest = |selected: &f64| self.probabilities.values().all(|p| p <= selected);
+        self.score.is_none()
+            && self.noul.is_none()
+            && probability(self.confidence)
+            && distribution(&self.probabilities, &labels)
+            && self.probabilities.get(&self.choice).is_some_and(likeliest)
+    }
+
+    fn is_score(&self, question: &Question) -> bool {
+        let labels: Vec<_> = (0..question.levels.len()).map(|i| i.to_string()).collect();
+        let value = |index: usize| f64::from(u32::try_from(index).expect("bounded score level"));
+        let expected: f64 = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                value(index) * self.probabilities.get(label).copied().unwrap_or(0.0)
+            })
+            .sum();
+        self.choice.is_empty()
+            && self.noul.is_none()
+            && probability(self.confidence)
+            && distribution(&self.probabilities, &labels)
+            && self.score.is_some_and(|score| {
+                score.is_finite()
+                    && score >= 0.0
+                    && score <= value(labels.len() - 1)
+                    && (score - expected).abs() <= 0.02
+            })
     }
 }
 
