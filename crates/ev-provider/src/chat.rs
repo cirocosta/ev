@@ -783,6 +783,8 @@ fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error 
                 429 if code == crate::DAILY_QUOTA => {
                     "a daily quota is used up; use another model until it resets"
                 }
+                // the provider's own words say what is used up.
+                429 if crate::quota_used_up(&code) => "",
                 429 => "rate limited; wait, then retry",
                 500..=599 => "the provider failed; retry later",
                 _ => "",
