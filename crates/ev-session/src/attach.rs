@@ -404,9 +404,10 @@ impl Manager {
             _watch: watch,
         }))
     }
-    /// Whether the journal of `id` ends in a message, which is the last
-    /// record only while its turn is open. A record's keys are sorted, so
-    /// its type ends the line; any other end is left to the fold.
+    /// Whether the journal of `id` ends in a message. A turn writes its
+    /// messages before its end, so such a session needs the load, which is
+    /// right for a settled one too. A record's keys are sorted, so its type
+    /// ends the line; any other end is left to the fold.
     fn ends_in_message(&self, id: &str) -> bool {
         use std::os::unix::fs::FileExt as _;
         const END: &[u8] = b",\"type\":\"message\"}\n";
