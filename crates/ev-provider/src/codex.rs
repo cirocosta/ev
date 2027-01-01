@@ -800,6 +800,8 @@ pub(crate) struct Encoded {
     pub(crate) left_out: usize,
     /// Only shown images need a reader. Never retain the reader itself.
     pub(crate) reader: Option<std::sync::Weak<dyn crate::BlobReader>>,
+    /// An image-only chat message can have a note that takes a breakpoint.
+    pub(crate) image_note: bool,
 }
 impl Encoded {
     pub(crate) fn available(&self, request: &Request) -> bool {
@@ -907,6 +909,7 @@ fn encode(
                 }
                 let entry = complete.then(|| Encoded {
                     reader: images.reader(&message, left_out, None),
+                    image_note: false,
                     message,
                     items: json[offset..].to_vec(),
                     left_out,

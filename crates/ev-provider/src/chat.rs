@@ -201,8 +201,8 @@ impl Chat {
         let mut images = Budget::new(request).for_anthropic(self.config.cache_control);
         let left_out: Vec<_> = messages.iter().map(|m| images.left_out(m)).collect();
         // only an image-only message needs a read to select breakpoints.
-        // a missing image becomes text. validate other images when writing
-        // the message so a marked rebuild reads them just once.
+        // a missing or oversized image becomes text. validate other images
+        // when writing the message so a marked rebuild reads them just once.
         let probe = |message: &Message, omitted| {
             breakpoints
                 && !message.attachments.is_empty()
@@ -231,11 +231,11 @@ impl Chat {
                 match shown.get(&index) {
                     Some((built, _)) => text_part(built).is_some(),
                     None if message.attachments.is_empty() => !content_is_null(message),
-                    None => {
-                        !message.text.is_empty()
-                            || left_out[index] > 0
-                            || self.config.vision == Some(false)
-                    }
+                    None if probe(message, left_out[index]) => sent
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|entry| entry.image_note),
+                    None => true,
                 }
             })
         } else {
@@ -265,10 +265,13 @@ impl Chat {
                 json.extend_from_slice(&known.items);
                 continue;
             }
-            let known = known.is_some();
-            let (mut value, complete) = match shown.remove(&index) {
-                Some(built) => built,
-                None => self.message(&message, left_out, breakpoints, &images)?,
+            let (mut value, complete) = match (shown.remove(&index), known) {
+                (Some(built), _) => built,
+                // the probe validated these bytes. mark a copy of the note.
+                (None, Some(entry)) if entry.image_note => {
+                    (serde_json::from_slice(&entry.items)?, true)
+                }
+                _ => self.message(&message, left_out, breakpoints, &images)?,
             };
             // the endpoint requires this exact field even if a different
             // reasoning field was replayed. keep the latter intact.
@@ -280,11 +283,12 @@ impl Chat {
             }
             let start = json.len();
             serde_json::to_writer(&mut *json, &value)?;
-            if known && message.attachments.is_empty() {
+            if known.is_some_and(|entry| entry.image_note || message.attachments.is_empty()) {
                 continue;
             }
             let entry = (complete && !marked).then(|| Encoded {
                 reader: images.reader(&message, left_out, self.config.vision),
+                image_note: probe(&message, left_out) && text_part(&value).is_some(),
                 message,
                 items: json[start..].to_vec(),
                 left_out,
