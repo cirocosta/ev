@@ -1050,7 +1050,7 @@ async fn exports_leave_out_what_git_ignores() {
     export_dir(&work, &ignored, &mut archive).unwrap();
     let back = dir.path().join("back");
     stdfs::create_dir(&back).unwrap();
-    import_dir(archive.as_slice(), &back, false).unwrap();
+    unpack(archive.as_slice(), &back, false).unwrap();
     assert!(back.join(".git/HEAD").is_file());
     assert_eq!(stdfs::read_to_string(back.join("lib.rs")).unwrap(), "code");
     assert!(!back.join("target").exists());
@@ -1187,7 +1187,7 @@ fn archives_round_trip_non_utf8_paths() {
     export_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
     let back = dir.path().join("back");
     stdfs::create_dir(&back).unwrap();
-    import_dir(archive.as_slice(), &back, false).unwrap();
+    unpack(archive.as_slice(), &back, false).unwrap();
     assert_eq!(stdfs::read_to_string(back.join(raw)).unwrap(), "raw");
 }
 
@@ -1229,7 +1229,7 @@ fn archives_round_trip_awkward_trees() {
 
     let back = dir.path().join("back");
     stdfs::create_dir(&back).unwrap();
-    import_dir(archive.as_slice(), &back, false).unwrap();
+    unpack(archive.as_slice(), &back, false).unwrap();
     for name in odd {
         assert_eq!(stdfs::read_to_string(back.join(name)).unwrap(), name);
     }
@@ -1269,7 +1269,7 @@ fn archives_round_trip_awkward_trees() {
         let target = dir.path().join(format!("cut-{cut}"));
         stdfs::create_dir(&target).unwrap();
         assert!(
-            import_dir(&small[..cut], &target, false).is_err(),
+            unpack(&small[..cut], &target, false).is_err(),
             "cut at {cut}"
         );
     }

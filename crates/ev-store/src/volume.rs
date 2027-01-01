@@ -16,6 +16,7 @@
 //! One rename from `init` to `live` publishes a volume, so a reader never sees
 //! partial data under `live`.
 
+use crate::project::{GitConfig, run_git_bytes};
 use crate::{Error, Result, fs, invalid, random_id, valid_hex};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -339,11 +340,6 @@ impl Volumes {
     /// leaves an entry that recovery removes.
     pub fn retire(&self, handle: &str) -> Result<Retired> {
         self.retire_locked(handle, None, self.try_lock(handle)?)
-    }
-
-    /// Retire by handle only if its exclusive lock is free now.
-    pub fn retire_now(&self, handle: &str) -> Result<Retired> {
-        self.retire_locked(handle, None, self.try_lock_now(handle)?)
     }
 
     /// Retire the checked volume with the ordinary lock wait policy.
@@ -756,7 +752,7 @@ impl Staged {
             return Ok(data);
         }
         let destination = beneath(&self.data(), to)?;
-        if present(&destination)? {
+        if exists(&destination)? {
             return Err(Error::Conflict(format!("{} already exists", to.display())));
         }
         Ok(destination)
@@ -891,7 +887,7 @@ pub async fn git_ignored_cancellable(
     directory: &Path,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<BTreeSet<PathBuf>> {
-    match crate::project::run_git_bytes(directory, IGNORED_ARGS, false, cancellation).await {
+    match run_git_bytes(directory, IGNORED_ARGS, GitConfig::User, cancellation).await {
         Ok(bytes) => Ok(ignored_paths(&bytes)),
         Err(Error::Invalid(_)) => Ok(BTreeSet::new()),
         Err(error) => Err(error),
@@ -913,13 +909,6 @@ fn ignored_paths(bytes: &[u8]) -> BTreeSet<PathBuf> {
 /// Follows a complete archive. A tar reader accepts a stream cut at a block
 /// boundary as finished; the marker tells a cut stream from a whole one.
 const END: &[u8] = b"ev-archive-end\n";
-
-/// Unpack a tar stream into an empty directory, with the checks of
-/// [`Volumes::import`]. With `drop_escaping`, links that leave the directory
-/// are removed instead of failing; their count is returned.
-pub fn import_dir(archive: impl Read, directory: &Path, drop_escaping: bool) -> Result<usize> {
-    unpack(archive, directory, drop_escaping)
-}
 
 /// Remove a tree even when its contents made directories read-only.
 fn remove_tree(path: &Path) -> Result<()> {
@@ -966,18 +955,10 @@ fn beneath(root: &Path, relative: &Path) -> Result<PathBuf> {
         }
         path.push(part);
     }
-    if present(&path)? && stdfs::symlink_metadata(&path)?.file_type().is_symlink() {
+    if exists(&path)? && stdfs::symlink_metadata(&path)?.file_type().is_symlink() {
         return Err(invalid("volume paths cannot traverse links"));
     }
     Ok(path)
-}
-
-fn present(path: &Path) -> Result<bool> {
-    match stdfs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
 }
 
 fn make_dir(path: &Path, mode: u32) -> Result<()> {

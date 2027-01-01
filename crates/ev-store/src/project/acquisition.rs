@@ -62,7 +62,7 @@ impl Provisioner {
                 repository,
                 "HEAD",
             ],
-            false,
+            GitConfig::User,
             cancellation,
         )
         .await?;
@@ -126,7 +126,7 @@ impl Provisioner {
                 "--get-all",
                 "remote.origin.url",
             ],
-            true,
+            GitConfig::Isolated,
             &CancellationToken::new(),
         )
         .await?;
@@ -179,7 +179,7 @@ impl Provisioner {
             &["config", "--list", "--name-only", "--null"],
         ]
         .concat();
-        let result = run_git(&self.root, &config, false, cancellation).await;
+        let result = run_git(&self.root, &config, GitConfig::User, cancellation).await;
         cancellation_check(cancellation)?;
         // onbranch includes need the initialized cache's symbolic HEAD.
         if !result.is_ok_and(|keys| {
@@ -194,7 +194,7 @@ impl Provisioner {
             &["ls-remote", "--get-url", "--", &definition.repository],
         ]
         .concat();
-        let effective_url = run_git(&self.root, &url_args, false, cancellation).await;
+        let effective_url = run_git(&self.root, &url_args, GitConfig::User, cancellation).await;
         cancellation_check(cancellation)?;
         // a relative rewrite would be resolved from a different directory by fetch.
         if !effective_url.is_ok_and(|url| {
@@ -217,7 +217,7 @@ impl Provisioner {
         ];
         let output = tokio::time::timeout(
             Duration::from_secs(3),
-            run_git(&self.root, &args, false, cancellation),
+            run_git(&self.root, &args, GitConfig::User, cancellation),
         )
         .await;
         cancellation_check(cancellation)?;
@@ -291,7 +291,7 @@ impl Provisioner {
         Ok(run_git(
             &cache,
             &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-            true,
+            GitConfig::Isolated,
             cancellation,
         )
         .await
@@ -342,7 +342,7 @@ impl Provisioner {
             cache: &cache,
             selections,
         };
-        let command = git_command(start.command()?, &cache, &args, false);
+        let command = git_command(start.command()?, &cache, &args, GitConfig::User);
         if let Err(error) = collect_git_bytes(command, cancellation).await {
             // Keep the receipt if a helper is still exiting. The next fetch
             // can retry cleanup without hiding the original failure.
@@ -362,7 +362,7 @@ impl Provisioner {
                 "--verify",
                 &format!("{}^{{commit}}", cache_ref(selections[0].1)),
             ],
-            true,
+            GitConfig::Isolated,
             cancellation,
         )
         .await?;
@@ -405,7 +405,7 @@ impl Provisioner {
             run_git(
                 &cache,
                 &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-                true,
+                GitConfig::Isolated,
                 cancellation,
             )
             .await
@@ -416,7 +416,7 @@ impl Provisioner {
             run_git(
                 &cache,
                 &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
-                true,
+                GitConfig::Isolated,
                 cancellation,
             )
             .await
@@ -430,7 +430,7 @@ impl Provisioner {
             run_git(
                 &cache,
                 &["merge-base", "--is-ancestor", commit, &base],
-                true,
+                GitConfig::Isolated,
                 cancellation,
             )
             .await
@@ -452,7 +452,7 @@ impl Provisioner {
                     path_str(&cache)?,
                     path_str(&stage)?,
                 ],
-                true,
+                GitConfig::Isolated,
                 cancellation,
             )
             .await?;
@@ -461,7 +461,6 @@ impl Provisioner {
             &stage,
             &definition.repository,
             &definition.base_branch,
-            &format!("refs/heads/{}", definition.base_branch),
             commit,
             cancellation,
         )
@@ -484,21 +483,21 @@ impl Provisioner {
                 let bare = run_git(
                     &cache,
                     &["config", "--local", "--get", "core.bare"],
-                    true,
+                    GitConfig::Isolated,
                     cancellation,
                 )
                 .await?;
                 let managed = run_git(
                     &cache,
                     &["config", "--local", "--get", "ev.managed"],
-                    true,
+                    GitConfig::Isolated,
                     cancellation,
                 )
                 .await?;
                 let origin = run_git(
                     &cache,
                     &["config", "--local", "--get", "remote.origin.url"],
-                    true,
+                    GitConfig::Isolated,
                     cancellation,
                 )
                 .await?;
@@ -521,18 +520,24 @@ impl Provisioner {
                         "--template=",
                         path_str(&stage)?,
                     ],
-                    true,
+                    GitConfig::Isolated,
                     cancellation,
                 )
                 .await?;
                 run_git(
                     &stage,
                     &["config", "remote.origin.url", endpoint],
-                    true,
+                    GitConfig::Isolated,
                     cancellation,
                 )
                 .await?;
-                run_git(&stage, &["config", "ev.managed", "1"], true, cancellation).await?;
+                run_git(
+                    &stage,
+                    &["config", "ev.managed", "1"],
+                    GitConfig::Isolated,
+                    cancellation,
+                )
+                .await?;
                 publish(&stage, &cache)
             }
             Err(error) => Err(error.into()),
@@ -600,7 +605,6 @@ async fn materialize(
     stage: &Path,
     endpoint: &str,
     branch: &str,
-    base_ref: &str,
     commit: &str,
     cancellation: &CancellationToken,
 ) -> Result<()> {
@@ -619,10 +623,7 @@ async fn materialize(
         ],
         vec![
             "update-ref".to_owned(),
-            format!(
-                "refs/remotes/origin/{}",
-                base_ref.trim_start_matches("refs/heads/")
-            ),
+            format!("refs/remotes/origin/{branch}"),
             commit.to_owned(),
         ],
         vec![
@@ -633,12 +634,12 @@ async fn materialize(
         ],
     ] {
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        run_git(stage, &args, true, cancellation).await?;
+        run_git(stage, &args, GitConfig::Isolated, cancellation).await?;
     }
     let tree = run_git_bytes(
         stage,
         &["ls-tree", "-r", "-z", "--full-tree", commit],
-        true,
+        GitConfig::Isolated,
         cancellation,
     )
     .await?;
@@ -646,7 +647,7 @@ async fn materialize(
     run_git(
         stage,
         &["read-tree", "--reset", "-u", "HEAD"],
-        true,
+        GitConfig::Isolated,
         cancellation,
     )
     .await?;
@@ -666,14 +667,14 @@ pub async fn switch_branch(
     run_git(
         path,
         &["update-ref", &reference, commit, ""],
-        true,
+        GitConfig::Isolated,
         cancellation,
     )
     .await?;
     run_git(
         path,
         &["symbolic-ref", "HEAD", &reference],
-        true,
+        GitConfig::Isolated,
         cancellation,
     )
     .await?;
@@ -877,29 +878,43 @@ impl Drop for ProcessGroup {
         }
     }
 }
+/// The Git configuration that a command reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitConfig {
+    /// Only the repository's own, so its result is the same on every machine.
+    Isolated,
+    /// The user's too, which holds the credentials and rewrites of a remote.
+    User,
+}
+
 async fn run_git(
     directory: &Path,
     args: &[&str],
-    fixed: bool,
+    config: GitConfig,
     cancellation: &CancellationToken,
 ) -> Result<String> {
-    String::from_utf8(run_git_bytes(directory, args, fixed, cancellation).await?)
+    String::from_utf8(run_git_bytes(directory, args, config, cancellation).await?)
         .map_err(|_| invalid("Git output is not UTF-8"))
 }
 
 pub(crate) async fn run_git_bytes(
     directory: &Path,
     args: &[&str],
-    fixed: bool,
+    config: GitConfig,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>> {
     cancellation_check(cancellation)?;
     let mut command = Command::new("git");
     command.stdin(Stdio::null());
-    collect_git_bytes(git_command(command, directory, args, fixed), cancellation).await
+    collect_git_bytes(git_command(command, directory, args, config), cancellation).await
 }
 
-fn git_command(mut command: Command, directory: &Path, args: &[&str], fixed: bool) -> Command {
+fn git_command(
+    mut command: Command,
+    directory: &Path,
+    args: &[&str],
+    config: GitConfig,
+) -> Command {
     command
         .current_dir(directory)
         .stdout(Stdio::piped())
@@ -923,7 +938,7 @@ fn git_command(mut command: Command, directory: &Path, args: &[&str], fixed: boo
         "-c",
         "maintenance.auto=false",
     ]);
-    if fixed {
+    if config == GitConfig::Isolated {
         command
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1318,7 +1333,7 @@ mod tests {
             "alias.held=!exec git index-pack --stdin <&2 2>/dev/null",
             "held",
         ];
-        let mut leader = git_command(start.command().unwrap(), cache, &args, true)
+        let mut leader = git_command(start.command().unwrap(), cache, &args, GitConfig::Isolated)
             .stderr(input)
             .spawn()
             .unwrap();
