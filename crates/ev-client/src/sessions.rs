@@ -84,21 +84,8 @@ impl SessionPageRequest<'_> {
 impl Client {
     /// Suggests an owner-side limit after status and parent filters. Callers still
     /// rank and filter the result, and must omit the limit for client-only filters.
-    pub fn list_with_recent_hint(
-        &self,
-        status: &str,
-        top_level: bool,
-        last: Option<usize>,
-    ) -> Result<Vec<SessionInfo>, Error> {
-        let listing = self.session_listing(status, top_level, last)?;
-        match listing.incomplete {
-            Some(error) => Err(error),
-            None => Ok(listing.sessions),
-        }
-    }
-
-    /// Like `list_with_recent_hint`, but exposes a valid prefix when a row
-    /// cannot fit in a page. All other failures remain errors.
+    /// Exposes a valid prefix when a row cannot fit in a page. All other
+    /// failures remain errors.
     pub fn session_listing(
         &self,
         status: &str,
@@ -325,13 +312,13 @@ mod tests {
             vec![(200, r#"{"sessions":[],"next_cursor":"next"}"#.into())],
         ] {
             let (client, server) = crate::tests::raw_server(replies);
-            assert!(client.list_with_recent_hint("", false, Some(4)).is_err());
+            assert!(client.session_listing("", false, Some(4)).is_err());
             server.join().unwrap();
         }
     }
 
     #[test]
-    fn a_strict_list_never_presents_an_oversized_prefix_as_complete() {
+    fn an_oversized_first_row_is_an_error_not_an_empty_list() {
         let too_large = || {
             (
                 500,
@@ -339,13 +326,7 @@ mod tests {
                     .into(),
             )
         };
-        let first = (200, format!(r#"{{"sessions":[{ROW}],"next_cursor":"a"}}"#));
-        let (client, server) = crate::tests::raw_server(vec![first, too_large(), too_large()]);
-        let error = client
-            .list_with_recent_hint("", false, Some(2))
-            .unwrap_err();
-        assert_eq!(error.reason(), Some("session_page_row_too_large"));
-        // No usable prefix on the first page. Do not present an empty list.
+        let (client, server) = crate::tests::raw_server(vec![too_large()]);
         let error = client.session_listing("", false, Some(2)).unwrap_err();
         assert_eq!(error.reason(), Some("session_page_row_too_large"));
         server.join().unwrap();

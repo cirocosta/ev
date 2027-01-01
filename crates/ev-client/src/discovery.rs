@@ -57,21 +57,13 @@ pub fn machine_client(machine: &Machine, id: impl Into<String>) -> Result<Client
 /// cannot be listed, it is the only server. The viewer never starts a
 /// server.
 pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
-    discover_with(local, false)
-}
-
-/// Discover servers without reusing the local server's discovery cache.
-/// Unlike periodic discovery, report discovery failures to the caller.
-/// A local server without a tailnet still returns only itself.
-pub fn discover_fresh(local: &Client) -> Result<Vec<Server>, Error> {
-    discover_with(local, true)
-}
-
-fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
     let info = local.info()?;
     check_api(&info)?;
-    let machines = discovery_machines(local, fresh)?;
-    Ok(servers_from(local, info, machines))
+    Ok(servers_from(
+        local,
+        info,
+        local.machines().unwrap_or_default(),
+    ))
 }
 
 /// Fails when the local server speaks another API than this client.
@@ -127,15 +119,4 @@ pub(crate) fn servers_from(local: &Client, info: Info, machines: Vec<Machine>) -
         );
     }
     servers
-}
-
-// periodic discovery keeps local sessions visible when the tailnet fails.
-fn discovery_machines(local: &Client, fresh: bool) -> Result<Vec<Machine>, Error> {
-    if !fresh {
-        return Ok(local.machines().unwrap_or_default());
-    }
-    match local.refresh_machines() {
-        Err(error) if error.code() == Some("not_found") => Ok(Vec::new()),
-        result => result,
-    }
 }

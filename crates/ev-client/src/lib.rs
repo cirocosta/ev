@@ -7,7 +7,7 @@
 
 mod children;
 mod discovery;
-pub use discovery::{Server, default_socket, discover, discover_fresh, machine_client};
+pub use discovery::{Server, default_socket, discover, machine_client};
 mod ids;
 mod inputs;
 pub use ids::{new_client_id, new_input_id};
@@ -77,7 +77,7 @@ use ev_protocol::{Answer, Change, Input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub use follow::{Signal, read_events};
+pub use follow::Signal;
 pub use http::{Conn, Endpoint, get_on};
 pub use notify::{Act, Action, Notification, NotifySignal, Target, Verdict};
 pub use voice::*;

@@ -270,7 +270,7 @@ const PART_BYTES: usize = 128 << 10;
 /// event while it waits for more: each wait follows the hand-off of
 /// everything read before it. The other threads end at the stream's end,
 /// or at its next line once this one returns.
-pub fn read_events(
+fn read_events(
     mut body: Box<dyn BufRead + Send>,
     after: &mut u64,
     mut handle: impl FnMut(Signal) -> ControlFlow<()>,

@@ -94,15 +94,6 @@ impl Client {
         )
     }
 
-    pub fn skill_files(
-        &self,
-        session: &str,
-        skill: &str,
-        path: &str,
-    ) -> Result<DirectoryListing, Error> {
-        self.get_json(&skill_route(session, "files", skill, path))
-    }
-
     pub fn skill_file_status(
         &self,
         session: &str,
@@ -430,7 +421,6 @@ mod tests {
             for expected in [
                 "GET /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md&path=SKILL.md ",
                 "PUT /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md ",
-                "GET /v1/sessions/s/skill/files?skill=%2Fs%2FSKILL.md&path= ",
                 "GET /v1/sessions/s/skill/files/status?skill=%2Fs%2FSKILL.md&path= ",
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
@@ -466,7 +456,6 @@ mod tests {
         for error in [
             client.skill_file("s", skill, "SKILL.md").unwrap_err(),
             client.save_skill_file("s", skill, &file).unwrap_err(),
-            client.skill_files("s", skill, "").unwrap_err(),
             client.skill_file_status("s", skill, "").unwrap_err(),
         ] {
             assert!(

@@ -93,7 +93,7 @@ fn an_api_mismatch_says_which_side_needs_updating() {
 fn api_twelve_is_rejected_before_requesting_sessions() {
     let (client, server) = serve_discovery(vec![("/v1/info", 200, r#"{"api":12,"build":"old"}"#)]);
     assert_eq!(
-        discovery::discover_fresh(&client).unwrap_err().to_string(),
+        discover(&client).unwrap_err().to_string(),
         "the ev server (build old) speaks API 12, and this client speaks API 13; update the ev server"
     );
     server.join().unwrap();
@@ -198,35 +198,6 @@ fn refresh_machines_requests_fresh_discovery() {
 }
 
 #[test]
-fn discover_fresh_reports_failure_and_allows_retry() {
-    let (client, server) = serve_discovery(vec![
-        ("/v1/info", 200, r#"{"api":13,"name":"fixture"}"#),
-        (
-            "/v1/machines?refresh=true",
-            503,
-            r#"{"error":"tailnet unavailable","code":"unavailable"}"#,
-        ),
-        ("/v1/info", 200, r#"{"api":13,"name":"fixture"}"#),
-        (
-            "/v1/machines?refresh=true",
-            200,
-            r#"[{"name":"xps","dns":"","os":"linux","online":true,"url":"http://127.0.0.1:7448"}]"#,
-        ),
-    ]);
-    assert!(
-        discover_fresh(&client)
-            .unwrap_err()
-            .to_string()
-            .contains("tailnet unavailable")
-    );
-    let servers = discover_fresh(&client).unwrap();
-    assert_eq!(servers.len(), 2);
-    assert!(servers[0].local);
-    assert_eq!(servers[1].machine, "xps");
-    server.join().unwrap();
-}
-
-#[test]
 fn discovery_preserves_local_without_a_tailnet() {
     let (client, server) = serve_discovery(vec![
         ("/v1/info", 200, r#"{"api":13,"name":"fixture"}"#),
@@ -235,17 +206,10 @@ fn discovery_preserves_local_without_a_tailnet() {
             503,
             r#"{"error":"unavailable","code":"unavailable"}"#,
         ),
-        ("/v1/info", 200, r#"{"api":13,"name":"fixture"}"#),
-        (
-            "/v1/machines?refresh=true",
-            404,
-            r#"{"error":"no tailnet","code":"not_found"}"#,
-        ),
     ]);
-    for servers in [discover(&client).unwrap(), discover_fresh(&client).unwrap()] {
-        assert!(servers[0].local);
-        assert_eq!(servers[0].machine, "fixture");
-    }
+    let servers = discover(&client).unwrap();
+    assert!(servers[0].local);
+    assert_eq!(servers[0].machine, "fixture");
     server.join().unwrap();
 }
 
