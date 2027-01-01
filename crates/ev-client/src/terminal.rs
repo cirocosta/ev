@@ -4,7 +4,7 @@ use crate::{
     websocket::{self, Socket, tls_connector},
 };
 use ev_protocol::terminal::{self as wire, Frame, Input};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::SplitStream};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -313,6 +313,67 @@ async fn send_input(
         })?;
     }
 }
+/// Pass the owner's frames to the viewer until the last one, which is
+/// returned: how the shell ended, or why the owner refused.
+async fn read_frames(
+    reader: &mut SplitStream<Socket>,
+    frames: &async_channel::Sender<Result<Frame, String>>,
+    seen: &Seen,
+    attachment: &AtomicU64,
+    inflate: &mut Inflate,
+    liveness: std::time::Duration,
+) -> Result<Option<Frame>, String> {
+    loop {
+        let Ok(message) = tokio::time::timeout(liveness, reader.next()).await else {
+            return Err(format!(
+                "terminal connection lost: nothing heard for {} s; pending input is uncertain and was not replayed",
+                liveness.as_secs()
+            ));
+        };
+        let Some(message) = message else {
+            break;
+        };
+        let message = message.map_err(|e| {
+            format!(
+                "terminal connection lost: {e}; pending input is uncertain and was not replayed"
+            )
+        })?;
+        match message {
+            Message::Binary(bytes) => {
+                let frame = Frame::decode(&inflate.frame(&bytes)?).map_err(|e| e.to_string())?;
+                let revision = match &frame {
+                    Frame::State(state) => {
+                        let old = attachment.load(Ordering::Acquire);
+                        if old != 0 && old != state.attachment {
+                            return Err("terminal attachment changed unexpectedly".into());
+                        }
+                        attachment.store(state.attachment, Ordering::Release);
+                        state.revision
+                    }
+                    // return final status before GUI backpressure can let a
+                    // concurrent write failure discard an already-read cause.
+                    Frame::Exit { .. } | Frame::Error(_) => return Ok(Some(frame)),
+                };
+                frames
+                    .send(Ok(frame))
+                    .await
+                    .map_err(|_| "terminal viewer detached".to_owned())?;
+                // reported once the viewer has room for it, so a viewer
+                // that falls behind slows the owner instead of queueing
+                // states.
+                seen.revision.store(revision, Ordering::Release);
+                seen.changed.notify_one();
+            }
+            Message::Ping(_) | Message::Pong(_) => {}
+            Message::Close(_) => break,
+            _ => return Err("terminal expected a binary frame".into()),
+        }
+    }
+    Err(
+        "terminal detached or controller replaced; pending input is uncertain and was not replayed"
+            .into(),
+    )
+}
 async fn exchange(
     ws: Socket,
     mut incoming: mpsc::Receiver<Pending>,
@@ -324,62 +385,14 @@ async fn exchange(
     let (mut writer, mut reader) = ws.split();
     let seen = Seen::default();
     let write = send_input(&mut writer, &mut incoming, &seen, &attachment, liveness);
-    let read = async {
-        loop {
-            let Ok(message) = tokio::time::timeout(liveness, reader.next()).await else {
-                return Err(format!(
-                    "terminal connection lost: nothing heard for {} s; pending input is uncertain and was not replayed",
-                    liveness.as_secs()
-                ));
-            };
-            let Some(message) = message else {
-                break;
-            };
-            let message = message.map_err(|e| {
-                format!(
-                    "terminal connection lost: {e}; pending input is uncertain and was not replayed"
-                )
-            })?;
-            match message {
-                Message::Binary(bytes) => {
-                    let frame =
-                        Frame::decode(&inflate.frame(&bytes)?).map_err(|e| e.to_string())?;
-                    let mut revision = None;
-                    match &frame {
-                        Frame::State(state) => {
-                            let old = attachment.load(Ordering::Acquire);
-                            if old != 0 && old != state.attachment {
-                                return Err("terminal attachment changed unexpectedly".into());
-                            }
-                            attachment.store(state.attachment, Ordering::Release);
-                            revision = Some(state.revision);
-                        }
-                        Frame::Exit { .. } | Frame::Error(_) => {}
-                    }
-                    if matches!(frame, Frame::Exit { .. } | Frame::Error(_)) {
-                        // return final status before GUI backpressure can let a
-                        // concurrent write failure discard an already-read cause.
-                        return Ok(Some(frame));
-                    }
-                    frames
-                        .send(Ok(frame))
-                        .await
-                        .map_err(|_| "terminal viewer detached".to_owned())?;
-                    // reported once the viewer has room for it, so a viewer
-                    // that falls behind slows the owner instead of queueing
-                    // states.
-                    if let Some(revision) = revision {
-                        seen.revision.store(revision, Ordering::Release);
-                        seen.changed.notify_one();
-                    }
-                }
-                Message::Ping(_) | Message::Pong(_) => {}
-                Message::Close(_) => break,
-                _ => return Err("terminal expected a binary frame".into()),
-            }
-        }
-        Err::<Option<Frame>, String>("terminal detached or controller replaced; pending input is uncertain and was not replayed".into())
-    };
+    let read = read_frames(
+        &mut reader,
+        frames,
+        &seen,
+        &attachment,
+        &mut inflate,
+        liveness,
+    );
     tokio::pin!(read);
     let final_frame = tokio::select! {
         biased;
