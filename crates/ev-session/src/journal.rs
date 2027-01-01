@@ -821,6 +821,10 @@ pub(crate) fn decode(line: &[u8]) -> Value {
 /// `event` as one JSON line, in an allocation of exactly its length: a
 /// loaded session keeps every line, and a vector grown while encoding
 /// would keep up to twice the line and reallocate along the way.
+///
+/// Every journal line comes from here. Readers search lines for a quoted type,
+/// key or id before they decode any, so printable text other than a quote or
+/// a backslash must be written as it is, never as an escape.
 pub(crate) fn encode(event: &(impl serde::Serialize + ?Sized)) -> Result<Bytes> {
     thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1292,6 +1296,13 @@ mod tests {
         assert_eq!(seqs(journal.turn_mentioning("\"message\"").collect()), [5]);
         assert_eq!(journal.record(6).unwrap()["type"], "goal");
         assert!(journal.record(0).is_none() && journal.record(7).is_none());
+    }
+    #[test]
+    fn encoding_escapes_no_text_that_readers_search_for() {
+        let printable: String = (' '..='~').filter(|c| !matches!(c, '"' | '\\')).collect();
+        let text = format!("{printable} \u{e9}\u{754c}\u{2028}\u{7f}");
+        let line = encode(&serde_json::json!({&text: &text})).unwrap();
+        assert_eq!(line, format!("{{\"{text}\":\"{text}\"}}\n"));
     }
     #[test]
     fn a_reopened_journal_finds_its_last_turn() {
