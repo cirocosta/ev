@@ -5,7 +5,7 @@
 //! given up only when the journal proves it was not.
 use crate::input::{Admission, recorded};
 use crate::{Arc, Input, Result, Session, SessionError, check_loaded, lock};
-use ev_store::interval::{AdmissionReceipt, Binding, Record, Store};
+use ev_store::interval::{AdmissionReceipt, Binding, Creation, Record, Store};
 
 /// Failure at either durable schedule storage or session admission.
 #[derive(Debug)]
@@ -44,41 +44,29 @@ impl IntervalDispatchError {
 impl Session {
     /// Create a schedule this session's runs are granted to. The caller has
     /// authorized it. The session cannot close until it is stored.
-    #[allow(clippy::too_many_arguments)]
     pub fn create_granted_interval(
         &self,
         store: &Store,
-        incarnation: &str,
-        first_due: i64,
-        interval: i64,
-        revision: u64,
-        instruction: String,
-        expires: i64,
+        creation: Creation,
         now: i64,
     ) -> ev_store::Result<()> {
         crate::schedules::check_manual_only(&lock(&self.inner).state.session)
             .map_err(|error| ev_store::Error::Conflict(error.message))?;
-        store.create_granted(
-            first_due,
-            interval,
-            revision,
-            instruction,
-            self.id(),
-            incarnation.to_owned(),
-            expires,
-            now,
-            || {
-                let owner = lock(&self.inner);
-                let refuse = |why: &str| Err(ev_store::Error::Conflict(why.into()));
-                if check_loaded(&owner).is_err() || owner.ending() || owner.state.closed {
-                    return refuse("the session is closed or closing");
-                }
-                if owner.state.view.session.incarnation.as_deref() != Some(incarnation) {
-                    return refuse("the session changed; read its incarnation again");
-                }
-                Ok(owner)
-            },
-        )
+        let refused = |why: &str| ev_store::Error::Conflict(why.into());
+        if creation.grant.session != self.id() {
+            return Err(refused("the schedule targets another session"));
+        }
+        let incarnation = creation.grant.incarnation.clone();
+        store.create_granted(creation, now, || {
+            let owner = lock(&self.inner);
+            if check_loaded(&owner).is_err() || owner.ending() || owner.state.closed {
+                return Err(refused("the session is closed or closing"));
+            }
+            if owner.state.view.session.incarnation.as_deref() != Some(incarnation.as_str()) {
+                return Err(refused("the session changed; read its incarnation again"));
+            }
+            Ok(owner)
+        })
     }
 
     /// Attempt one occurrence for an explicitly authorized target. Failures leave

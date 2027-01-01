@@ -7,7 +7,7 @@ use ev_session::{
     interval_runner::{IntervalRunner, PutOff},
     schedules::{ScheduleControl, ScheduleTerms, Schedules, store_error},
 };
-use ev_store::interval::{Record, Store};
+use ev_store::interval::{Creation, Grant, Record, Store};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -96,33 +96,24 @@ impl Runners {
             Err(error) => return Err(error),
         }
         let store = store(&self.state_dir, &request.id).map_err(store_error)?;
-        let replayed = store
-            .creation_replay(
-                request.first_due,
-                request.interval,
-                request.revision,
-                &request.instruction,
-                &request.session,
-                &request.incarnation,
-                request.expires,
-            )
-            .map_err(store_error)?;
-        if !replayed {
-            let session = manager.get(&request.session)?;
-            check_terms(request.interval, request.expires, now).map_err(store_error)?;
+        let creation = Creation {
+            first_due: request.first_due,
+            interval: request.interval,
+            grant: Grant {
+                revision: request.revision,
+                instruction: request.instruction,
+                session: request.session,
+                incarnation: request.incarnation,
+                expires: request.expires,
+            },
+        };
+        if !store.creation_replay(&creation).map_err(store_error)? {
+            let session = manager.get(&creation.grant.session)?;
+            check_terms(creation.interval, creation.grant.expires, now).map_err(store_error)?;
             let _creating = self.creating.lock().unwrap();
             self.check_room(now).map_err(store_error)?;
             session
-                .create_granted_interval(
-                    &store,
-                    &request.incarnation,
-                    request.first_due,
-                    request.interval,
-                    request.revision,
-                    request.instruction,
-                    request.expires,
-                    now,
-                )
+                .create_granted_interval(&store, creation, now)
                 .map_err(store_error)?;
         }
         self.start(&request.id, manager, store, now)

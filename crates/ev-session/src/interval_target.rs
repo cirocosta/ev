@@ -319,14 +319,18 @@ fn closed_identity(state: &AuthoritativeState, id: &str) -> Result<ClosedTarget>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::schedules::Scheduled;
+    use crate::tests::schedules::{Scheduled, creation};
     use crate::tests::wait;
 
     /// A timer in an ordinary session, due at 10 and valid until 1000.
     fn timer(on: &Scheduled) -> Store {
         let store = Store::open(on.root.join("timer.json"));
         on.session
-            .create_granted_interval(&store, &on.incarnation, 10, 0, 1, "check".into(), 1000, 0)
+            .create_granted_interval(
+                &store,
+                creation(&on.session.id(), &on.incarnation, 10, 0, "check", 1000),
+                0,
+            )
             .unwrap();
         store
     }
@@ -384,12 +388,7 @@ mod tests {
         let other = Store::open(on.root.join("other.json"));
         let refused = on.session.create_granted_interval(
             &other,
-            &on.incarnation,
-            10,
-            0,
-            1,
-            "check".into(),
-            1000,
+            creation(&on.session.id(), &on.incarnation, 10, 0, "check", 1000),
             0,
         );
         assert!(refused.unwrap_err().to_string().contains("closed"));
@@ -400,7 +399,11 @@ mod tests {
         let on = Scheduled::new();
         let store = Store::open(on.root.join("ticker.json"));
         on.session
-            .create_granted_interval(&store, &on.incarnation, 10, 60, 1, "check".into(), 1000, 0)
+            .create_granted_interval(
+                &store,
+                creation(&on.session.id(), &on.incarnation, 10, 60, "check", 1000),
+                0,
+            )
             .unwrap();
         let record = store.read().unwrap().unwrap();
         store.set_paused(&record, 1, true, 0).unwrap();

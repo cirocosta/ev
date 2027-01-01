@@ -145,22 +145,25 @@ impl Binding {
     }
 }
 
+/// Consent to run an instruction in one incarnation of a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Grant {
-    revision: u64,
-    instruction: String,
-    session: String,
-    incarnation: String,
-    expires: i64,
+pub struct Grant {
+    pub revision: u64,
+    pub instruction: String,
+    pub session: String,
+    pub incarnation: String,
+    pub expires: i64,
 }
 
+/// The request that made a schedule, kept to tell its retry from another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Creation {
-    first_due: i64,
-    interval: i64,
-    grant: Grant,
+pub struct Creation {
+    pub first_due: i64,
+    /// Seconds between runs; 0 for a timer, which runs once.
+    pub interval: i64,
+    pub grant: Grant,
 }
 
 /// An explicitly authorized replacement of the future schedule configuration.
@@ -424,31 +427,18 @@ impl DispatchGuard {
 }
 
 impl Grant {
-    fn new(
-        revision: u64,
-        instruction: String,
-        session: String,
-        incarnation: String,
-        expires: i64,
-        now: i64,
-    ) -> Result<Self> {
-        if instruction.trim().is_empty()
-            || instruction.len() > 64 * 1024
+    fn check(&self, now: i64) -> Result<()> {
+        if self.instruction.trim().is_empty()
+            || self.instruction.len() > 64 * 1024
             // The record keeps creation, current consent, edit and binding.
-            || serde_json::to_vec(&instruction)?.len() > 128 * 1024
-            || expires <= now
-            || !ev_protocol::peer::valid_session(&session)
-            || !ev_protocol::peer::valid_session(&incarnation)
+            || serde_json::to_vec(&self.instruction)?.len() > 128 * 1024
+            || self.expires <= now
+            || !ev_protocol::peer::valid_session(&self.session)
+            || !ev_protocol::peer::valid_session(&self.incarnation)
         {
             return Err(invalid("invalid schedule grant"));
         }
-        Ok(Self {
-            revision,
-            instruction,
-            session,
-            incarnation,
-            expires,
-        })
+        Ok(())
     }
 }
 
@@ -618,35 +608,14 @@ impl Store {
     }
 
     /// Check a previously published creation without consulting mutable schedule state.
-    #[allow(clippy::too_many_arguments)]
-    pub fn creation_replay(
-        &self,
-        first_due: i64,
-        interval: i64,
-        revision: u64,
-        instruction: &str,
-        session: &str,
-        incarnation: &str,
-        expires: i64,
-    ) -> Result<bool> {
+    pub fn creation_replay(&self, creation: &Creation) -> Result<bool> {
         let _lock = self.lock()?;
         let record = match self.read_stored()? {
             StoredRecord::Missing => return Ok(false),
             StoredRecord::Deleted => return Err(deleted()),
             StoredRecord::Present(record) => record,
         };
-        let creation = Creation {
-            first_due,
-            interval,
-            grant: Grant {
-                revision,
-                instruction: instruction.into(),
-                session: session.into(),
-                incarnation: incarnation.into(),
-                expires,
-            },
-        };
-        if record.creation.as_ref() == Some(&creation) {
+        if record.creation.as_ref() == Some(creation) {
             fs::sync(self.parent()?)?;
             Ok(true)
         } else {
@@ -658,30 +627,12 @@ impl Store {
     ///
     /// Validation runs under the schedule lock. Its guard remains held until
     /// publication completes, preserving the schedule-then-owner lock order.
-    #[allow(clippy::too_many_arguments)]
     pub fn create_granted<G>(
         &self,
-        first_due: i64,
-        interval: i64,
-        revision: u64,
-        instruction: String,
-        session: String,
-        incarnation: String,
-        expires: i64,
+        creation: Creation,
         now: i64,
         validate_owner: impl FnOnce() -> Result<G>,
     ) -> Result<()> {
-        let creation = Creation {
-            first_due,
-            interval,
-            grant: Grant {
-                revision,
-                instruction,
-                session,
-                incarnation,
-                expires,
-            },
-        };
         let _lock = self.lock()?;
         match self.read_stored()? {
             StoredRecord::Deleted => return Err(deleted()),
@@ -694,19 +645,13 @@ impl Store {
             }
             StoredRecord::Missing => {}
         }
-        if first_due >= expires {
+        let grant = creation.grant.clone();
+        if creation.first_due >= grant.expires {
             return Err(invalid("first due must be before expiry"));
         }
-        let interval = Interval::new(first_due, interval, revision)
+        let interval = Interval::new(creation.first_due, creation.interval, grant.revision)
             .ok_or_else(|| invalid("invalid interval"))?;
-        let grant = Grant::new(
-            revision,
-            creation.grant.instruction.clone(),
-            creation.grant.session.clone(),
-            creation.grant.incarnation.clone(),
-            expires,
-            now,
-        )?;
+        grant.check(now)?;
         let budget = RunBudget::of(&interval);
         let guard = validate_owner()?;
         let record = Record {
@@ -758,14 +703,14 @@ impl Store {
         expires: i64,
         now: i64,
     ) -> Result<()> {
-        let grant = Grant::new(
-            previous.interval.revision,
+        let grant = Grant {
+            revision: previous.interval.revision,
             instruction,
             session,
             incarnation,
             expires,
-            now,
-        )?;
+        };
+        grant.check(now)?;
         self.update(Some(previous), |current| {
             let record = current.as_mut().unwrap();
             record.grant = Some(grant);
@@ -820,14 +765,15 @@ impl Store {
             ));
         }
         interval.paused = record.interval.paused;
-        record.grant = Some(Grant::new(
+        let grant = Grant {
             revision,
-            edit.instruction.clone(),
-            previous.session.clone(),
-            previous.incarnation.clone(),
-            edit.expires,
-            now,
-        )?);
+            instruction: edit.instruction.clone(),
+            session: previous.session.clone(),
+            incarnation: previous.incarnation.clone(),
+            expires: edit.expires,
+        };
+        grant.check(now)?;
+        record.grant = Some(grant);
         record.interval = interval;
         record.last_edit = Some(edit);
         persist(&self.path, &record)?;
@@ -1037,6 +983,27 @@ mod tests {
         (root, store)
     }
 
+    /// The creation of a schedule for the fixture's session.
+    fn creation(
+        first_due: i64,
+        interval: i64,
+        revision: u64,
+        instruction: &str,
+        expires: i64,
+    ) -> Creation {
+        Creation {
+            first_due,
+            interval,
+            grant: Grant {
+                revision,
+                instruction: instruction.into(),
+                session: SESSION.into(),
+                incarnation: INCARNATION.into(),
+                expires,
+            },
+        }
+    }
+
     fn grant(store: &Store, session: &str, incarnation: &str, expires: i64) {
         store
             .grant(
@@ -1083,27 +1050,17 @@ mod tests {
         let (_root, store) = empty();
         let dropped = std::sync::atomic::AtomicBool::new(false);
         store
-            .create_granted(
-                0,
-                10,
-                1,
-                "ok".into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                10,
-                0,
-                || {
-                    let lock = fs::open_file(
-                        &store.path.with_extension("lock"),
-                        fs::OpenMode::ReadWriteCreate,
-                    )?;
-                    assert!(
-                        lock.try_lock().is_err(),
-                        "validation must hold the schedule lock"
-                    );
-                    Ok(OwnerGuard(&store, &dropped))
-                },
-            )
+            .create_granted(creation(0, 10, 1, "ok", 10), 0, || {
+                let lock = fs::open_file(
+                    &store.path.with_extension("lock"),
+                    fs::OpenMode::ReadWriteCreate,
+                )?;
+                assert!(
+                    lock.try_lock().is_err(),
+                    "validation must hold the schedule lock"
+                );
+                Ok(OwnerGuard(&store, &dropped))
+            })
             .unwrap();
         assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     }
@@ -1111,17 +1068,9 @@ mod tests {
     #[test]
     fn declined_owner_validation_leaves_no_record() {
         let (_root, store) = empty();
-        let result = store.create_granted(
-            0,
-            10,
-            1,
-            "ok".into(),
-            SESSION.into(),
-            INCARNATION.into(),
-            10,
-            0,
-            || -> Result<()> { Err(Error::Conflict("owner declined".into())) },
-        );
+        let result = store.create_granted(creation(0, 10, 1, "ok", 10), 0, || -> Result<()> {
+            Err(Error::Conflict("owner declined".into()))
+        });
         assert!(matches!(result, Err(Error::Conflict(_))));
         assert_eq!(store.read().unwrap(), None);
     }
@@ -1130,20 +1079,10 @@ mod tests {
     fn deleted_schedule_cannot_recover_revoked_consent() {
         let (_root, store) = empty();
         let create = |store: &Store, instruction: &str| {
-            store.create_granted(
-                100,
-                60,
-                1,
-                instruction.into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                1000,
-                10,
-                || Ok(()),
-            )
+            store.create_granted(creation(100, 60, 1, instruction, 1000), 10, || Ok(()))
         };
         let replay = |store: &Store, instruction: &str| {
-            store.creation_replay(100, 60, 1, instruction, SESSION, INCARNATION, 1000)
+            store.creation_replay(&creation(100, 60, 1, instruction, 1000))
         };
         create(&store, "private instruction").unwrap();
         store.revoke(&store.read().unwrap().unwrap()).unwrap();
@@ -1180,17 +1119,7 @@ mod tests {
     fn deletion_fences_creation_during_publish() {
         let (_root, store) = empty();
         store
-            .create_granted(
-                100,
-                60,
-                1,
-                "test".into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                1000,
-                10,
-                || Ok(()),
-            )
+            .create_granted(creation(100, 60, 1, "test", 1000), 10, || Ok(()))
             .unwrap();
         store.revoke(&store.read().unwrap().unwrap()).unwrap();
 
@@ -1222,7 +1151,7 @@ mod tests {
                 let blocked = matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock));
                 drop(lock);
                 attempted.send(blocked).unwrap();
-                replay_store.creation_replay(100, 60, 1, "test", SESSION, INCARNATION, 1000)
+                replay_store.creation_replay(&creation(100, 60, 1, "test", 1000))
             });
             let writer_fenced = attempt.recv_timeout(std::time::Duration::from_secs(5));
             release.send(()).unwrap();
@@ -1246,7 +1175,7 @@ mod tests {
             assert!(store.create(100, 60, 1).is_err());
             assert!(
                 store
-                    .creation_replay(100, 60, 1, "test", SESSION, INCARNATION, 1000)
+                    .creation_replay(&creation(100, 60, 1, "test", 1000))
                     .is_err()
             );
             assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
@@ -1257,17 +1186,7 @@ mod tests {
     fn create_granted_reopens_with_authorized_delivery() {
         let (_root, created) = empty();
         created
-            .create_granted(
-                5,
-                10,
-                7,
-                "authorized".into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                20,
-                0,
-                || Ok(()),
-            )
+            .create_granted(creation(5, 10, 7, "authorized", 20), 0, || Ok(()))
             .unwrap();
         let store = Store::open(&created.path);
         let record = store.read().unwrap().unwrap();
@@ -1290,17 +1209,8 @@ mod tests {
                 let start = &start;
                 scope.spawn(move || {
                     start.wait();
-                    let result = store.create_granted(
-                        5,
-                        10,
-                        1,
-                        instruction.into(),
-                        SESSION.into(),
-                        INCARNATION.into(),
-                        20,
-                        0,
-                        || Ok(()),
-                    );
+                    let result =
+                        store.create_granted(creation(5, 10, 1, instruction, 20), 0, || Ok(()));
                     (instruction, result)
                 })
             };
@@ -1343,13 +1253,17 @@ mod tests {
             assert!(
                 store
                     .create_granted(
-                        0,
-                        interval,
-                        1,
-                        instruction,
-                        session,
-                        incarnation,
-                        expires,
+                        Creation {
+                            first_due: 0,
+                            interval,
+                            grant: Grant {
+                                revision: 1,
+                                instruction,
+                                session,
+                                incarnation,
+                                expires
+                            }
+                        },
                         0,
                         || Ok(())
                     )
@@ -1358,46 +1272,18 @@ mod tests {
             assert_eq!(store.read().unwrap(), None);
         }
         store
-            .create_granted(
-                0,
-                10,
-                1,
-                "ok".into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                10,
-                0,
-                || Ok(()),
-            )
+            .create_granted(creation(0, 10, 1, "ok", 10), 0, || Ok(()))
             .unwrap();
         let original = store.read().unwrap();
         store
-            .create_granted(
-                0,
-                10,
-                1,
-                "ok".into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                10,
-                100,
-                || -> Result<()> { panic!("replay must not reauthorize") },
-            )
+            .create_granted(creation(0, 10, 1, "ok", 10), 100, || -> Result<()> {
+                panic!("replay must not reauthorize")
+            })
             .unwrap();
         assert_eq!(store.read().unwrap(), original);
         assert!(
             store
-                .create_granted(
-                    1,
-                    20,
-                    2,
-                    "other".into(),
-                    SESSION.into(),
-                    INCARNATION.into(),
-                    20,
-                    0,
-                    || Ok(())
-                )
+                .create_granted(creation(1, 20, 2, "other", 20), 0, || Ok(()))
                 .is_err()
         );
         assert_eq!(store.read().unwrap(), original);
@@ -1464,13 +1350,17 @@ mod tests {
         let incarnation: String = INCARNATION.into();
         store
             .create_granted(
-                0,
-                10,
-                1,
-                "old".into(),
-                session.clone(),
-                incarnation.clone(),
-                200,
+                Creation {
+                    first_due: 0,
+                    interval: 10,
+                    grant: Grant {
+                        revision: 1,
+                        instruction: "old".into(),
+                        session: session.clone(),
+                        incarnation: incarnation.clone(),
+                        expires: 200,
+                    },
+                },
                 -1,
                 || Ok(()),
             )
@@ -1646,17 +1536,7 @@ mod tests {
     fn a_clock_that_goes_backward_does_not_run_a_tick_twice() {
         let (_root, store) = empty();
         store
-            .create_granted(
-                10,
-                60,
-                1,
-                "ok".into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                600,
-                0,
-                || Ok(()),
-            )
+            .create_granted(creation(10, 60, 1, "ok", 600), 0, || Ok(()))
             .unwrap();
         let bind = |now| {
             let record = store.read().unwrap().unwrap();
@@ -1760,17 +1640,9 @@ mod tests {
     fn timer(due: i64, expires: i64) -> (tempfile::TempDir, Store) {
         let (root, store) = empty();
         store
-            .create_granted(
-                due,
-                0,
-                1,
-                "check the rollout".into(),
-                SESSION.into(),
-                INCARNATION.into(),
-                expires,
-                0,
-                || Ok(()),
-            )
+            .create_granted(creation(due, 0, 1, "check the rollout", expires), 0, || {
+                Ok(())
+            })
             .unwrap();
         (root, store)
     }

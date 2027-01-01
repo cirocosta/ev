@@ -4,6 +4,7 @@ mod subagents;
 
 use super::*;
 use crate::tests::Script;
+use crate::tests::schedules::creation;
 use crate::{Config, Input, Parent, RuntimeFactory, Settings, new_id};
 use ev_protocol::model::{Message, ToolCall};
 use ev_provider::{Error, Provider};
@@ -3353,7 +3354,11 @@ fn a_session_can_schedule_itself_but_a_scheduled_run_cannot() {
     let store = ev_store::interval::Store::open(directory.join("timer.json"));
     let incarnation = text(&session.info(), "incarnation").to_owned();
     session
-        .create_granted_interval(&store, &incarnation, 10, 0, 1, "check".into(), 100, 0)
+        .create_granted_interval(
+            &store,
+            creation(&session.id(), &incarnation, 10, 0, "check", 100),
+            0,
+        )
         .unwrap();
     session.tick_interval(&store, &incarnation, 1, 10).unwrap();
     idle_after_turns(&session, 2);

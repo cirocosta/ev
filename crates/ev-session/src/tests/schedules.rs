@@ -1,9 +1,31 @@
 //! What the tests of interval schedules run in.
 use super::{Script, fixture};
 use crate::{Arc, Manager, Session, lock, new_id};
-use ev_store::interval::{Binding, Store};
+use ev_store::interval::{Binding, Creation, Grant, Store};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+
+/// The first revision of a schedule for `session`.
+pub(crate) fn creation(
+    session: &str,
+    incarnation: &str,
+    first_due: i64,
+    interval: i64,
+    instruction: &str,
+    expires: i64,
+) -> Creation {
+    Creation {
+        first_due,
+        interval,
+        grant: Grant {
+            revision: 1,
+            instruction: instruction.into(),
+            session: session.into(),
+            incarnation: incarnation.into(),
+            expires,
+        },
+    }
+}
 
 /// A session in a directory private enough to hold schedules.
 pub(crate) struct Scheduled {

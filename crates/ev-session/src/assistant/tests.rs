@@ -1,6 +1,7 @@
 use super::*;
 use crate::Config;
 use crate::journal::AppendClass;
+use crate::tests::schedules::creation;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -112,7 +113,11 @@ fn current_chapter_selection_does_not_create_and_stale_selection_cannot_grant() 
     let store = ev_store::interval::Store::open(fixture.root.join("stale.json"));
     assert!(
         selected
-            .create_granted_interval(&store, &incarnation, 0, 60, 1, "hello".into(), 120, 0)
+            .create_granted_interval(
+                &store,
+                creation(&selected.id(), &incarnation, 0, 60, "hello", 120),
+                0
+            )
             .is_err()
     );
     assert!(store.read().unwrap().is_none());
@@ -136,7 +141,11 @@ fn granted_interval_requires_the_open_exact_assistant_chapter() {
         .unwrap();
     let store = ev_store::interval::Store::open(fixture.root.join("schedule.json"));
     let create = |session: &Session, incarnation: &str| {
-        session.create_granted_interval(&store, incarnation, 0, 60, 1, "hello".into(), 120, 0)
+        session.create_granted_interval(
+            &store,
+            creation(&session.id(), incarnation, 0, 60, "hello", 120),
+            0,
+        )
     };
     assert!(create(&first, &crate::new_id()).is_err());
     assert!(store.read().unwrap().is_none());
@@ -155,12 +164,7 @@ fn granted_interval_requires_the_open_exact_assistant_chapter() {
         first
             .create_granted_interval(
                 &closed_store,
-                &incarnation,
-                0,
-                60,
-                1,
-                "hello".into(),
-                120,
+                creation(&first.id(), &incarnation, 0, 60, "hello", 120),
                 0
             )
             .is_err()
@@ -181,12 +185,7 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
         let store = ev_store::interval::Store::open(schedule_dir.join("rollover.json"));
         old.create_granted_interval(
             &store,
-            &incarnation,
-            10,
-            60,
-            1,
-            "check progress".into(),
-            120,
+            creation(&old.id(), &incarnation, 10, 60, "check progress", 120),
             0,
         )
         .unwrap();
@@ -255,7 +254,14 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
             assert_eq!(after.budget.admitted, u32::from(case == "admitted"));
             assert!(
                 store
-                    .creation_replay(10, 60, 1, "check progress", &old_id, &incarnation, 120)
+                    .creation_replay(&creation(
+                        &old_id,
+                        &incarnation,
+                        10,
+                        60,
+                        "check progress",
+                        120
+                    ))
                     .unwrap()
             );
             if case == "admitted" {
@@ -296,7 +302,11 @@ fn a_binding_in_an_unloaded_open_chapter_is_settled() {
         let incarnation = text(&chapter.info(), "incarnation").to_owned();
         let store = ev_store::interval::Store::open(schedule_dir.join("stuck.json"));
         chapter
-            .create_granted_interval(&store, &incarnation, 10, 60, 1, "hello".into(), 120, 0)
+            .create_granted_interval(
+                &store,
+                creation(&chapter.id(), &incarnation, 10, 60, "hello", 120),
+                0,
+            )
             .unwrap();
         let granted = store.read().unwrap().unwrap();
         store
@@ -333,7 +343,11 @@ fn a_bound_run_survives_a_restart_and_a_cancel_counts_it_once() {
         let incarnation = text(&chapter.info(), "incarnation").to_owned();
         let store = ev_store::interval::Store::open(schedule_dir.join("kept.json"));
         chapter
-            .create_granted_interval(&store, &incarnation, 10, 60, 1, "hello".into(), 120, 0)
+            .create_granted_interval(
+                &store,
+                creation(&chapter.id(), &incarnation, 10, 60, "hello", 120),
+                0,
+            )
             .unwrap();
         let granted = store.read().unwrap().unwrap();
         let (binding, _) = store
