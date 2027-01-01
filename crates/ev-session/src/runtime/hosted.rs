@@ -76,6 +76,14 @@ impl Session {
     ) -> crate::Result<Request> {
         let snapshot = || self.request_snapshot(target, Offer::Hosted, None);
         let (request, records, _) = snapshot();
+        // once refused, input of failed turns that leaves nothing else to
+        // summarize may itself be what doesn't fit. keep only this turn's.
+        let alone = unsent <= records.start && self.inherited(&request) == 0;
+        let unsent = if threshold == 0 && alone {
+            unsent.max(lock(&self.inner).state.turn_message_start())
+        } else {
+            unsent
+        };
         // skill bodies and planning guidance can follow the user's input.
         // the text summary cannot carry the input's images to Claude.
         compaction.minimum_suffix = compaction.minimum_suffix.max(records.end - unsent);
@@ -102,7 +110,7 @@ impl Session {
             (
                 PathBuf::from(text(&owner.state.session, "cwd")),
                 owner.environment.clone(),
-                owner.state.turn_message_start(),
+                owner.state.unanswered_start(),
             )
         };
         let runtime = ev_provider::claude::Claude {

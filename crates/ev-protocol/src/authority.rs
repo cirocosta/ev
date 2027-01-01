@@ -803,6 +803,16 @@ impl AuthoritativeState {
         self.turn_messages
     }
 
+    /// The index in `message_records` after the last message of a model or a
+    /// tool before this turn. Earlier turns can have failed before a model
+    /// answered them.
+    pub fn unanswered_start(&self) -> usize {
+        self.message_records[..self.turn_messages]
+            .iter()
+            .rposition(|record| matches!(record.message().role.as_str(), "assistant" | "tool"))
+            .map_or(0, |index| index + 1)
+    }
+
     /// The model messages of the open turn, or since the last turn.
     fn turn_messages(&self) -> impl Iterator<Item = model::Message> {
         self.message_records[self.turn_messages..]
