@@ -23,6 +23,19 @@ pub(crate) const UNSUPPORTED: &str = "this session's provider does not carry ev 
 
 pub(crate) const GOAL_POLICY: &str = include_str!("../prompts/goal.md");
 
+/// Whether the input that `receipt` continues the goal with was recorded: a
+/// crash can leave only the first record of their group, and only the
+/// adjacent input proves the second.
+fn continuation_recorded(owner: &Inner, receipt: &Value, key: &str, state: &str) -> bool {
+    let seq = receipt["seq"].as_u64().expect("journal sequence");
+    owner.journal.record(seq + 1).is_some_and(|event| {
+        text(&event, "type") == "input"
+            && text(&event["input"], "id") == key
+            && text(&event["input"], "notification_state") == state
+            && text(&event["input"], "from") == ev_protocol::INPUT_FROM_GOAL
+    })
+}
+
 impl Session {
     pub(crate) fn supports_goals(&self, owner: &Inner) -> bool {
         self.config.runtime.is_some()
@@ -210,21 +223,11 @@ impl Session {
             || SessionError::conflict("the goal changed; act on its current notification");
         let receipt = owner.journal.mentioning(key).find(keyed);
         if let Some(event) = receipt {
-            let change = &event["goal"];
             if !exact(&event) || !state.starts_with(&notification_prefix(&owner.state)) {
                 return Err(conflict());
             }
-            if change["notification"]["continuation"] == true {
-                // a crash can leave only the first record of the group.
-                // only the adjacent input proves the continuation was recorded.
-                let seq = event["seq"].as_u64().expect("journal sequence");
-                let input = owner.journal.record(seq + 1);
-                if !input.is_some_and(|event| {
-                    text(&event, "type") == "input"
-                        && text(&event["input"], "id") == key
-                        && text(&event["input"], "notification_state") == state
-                        && text(&event["input"], "from") == ev_protocol::INPUT_FROM_GOAL
-                }) {
+            if event["goal"]["notification"]["continuation"] == true {
+                if !continuation_recorded(&owner, &event, key, state) {
                     return Err(conflict());
                 }
                 if owner.state.queue().iter().any(|input| input.id == key) {
