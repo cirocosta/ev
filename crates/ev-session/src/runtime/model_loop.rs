@@ -1,6 +1,9 @@
 //! The requests of one turn to ev's own providers, until the model is done.
 use super::{
-    Compaction, Offer, Snapshot, ToolTurn, compaction_due, compaction_threshold, model_call,
+    ToolTurn,
+    compaction::{Compaction, compaction_due, compaction_threshold},
+    model_call,
+    request::{Offer, Snapshot},
 };
 use crate::{
     Arc, AtomicBool, Duration, Ordering, Result, Session, Settings, Value,

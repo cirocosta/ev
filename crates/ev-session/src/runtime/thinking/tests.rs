@@ -2,6 +2,8 @@
 //! script the clock and check record boundaries, budgets, and every way
 //! out of a segment.
 use super::*;
+use crate::{Arc, AtomicBool, PathBuf, text};
+use ev_protocol::model::Usage;
 use ev_protocol::{THINKING_BYTES, THINKING_DELTA_BYTES, THINKING_EVENTS, THINKING_TURN_BYTES};
 
 #[test]
@@ -696,4 +698,464 @@ fn a_tail_at_the_size_limit_is_cut_and_the_segment_still_ends() {
     assert!(lock(&f.session.inner).broken.is_some());
     assert_eq!(f.shape(), [] as [&str; 0]);
     f.close();
+}
+
+#[test]
+fn exact_turn_capture_limits_are_visible_before_later_reasoning() {
+    for (chunk, per_segment, segments) in [
+        ("x".repeat(ev_protocol::THINKING_BYTES), 1, 4),
+        ("x".into(), ev_protocol::THINKING_EVENTS, 4),
+        ("界".repeat(ev_protocol::THINKING_BYTES / 3), 1, 5),
+    ] {
+        let root = std::env::temp_dir().join(format!("ev-thinking-exact-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager
+            .create_raw(
+                json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+                Vec::new(),
+            )
+            .unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        // a delta a window after the last is its own record, so the
+        // one-character deltas spend the event budgets as records do.
+        let mut now = Instant::now();
+        for _ in 0..segments {
+            for _ in 0..per_segment {
+                now += THINKING_WINDOW;
+                session.reasoning(&chunk, now);
+            }
+            session.progress(Progress::Text("answer".into()));
+        }
+        let events = session.events();
+        assert_eq!(events.last().unwrap()["thinking"]["truncated"], true);
+        for _ in 0..100 {
+            session.progress(Progress::Reasoning("later".into()));
+            session.progress(Progress::Text("answer".into()));
+        }
+        assert_eq!(session.events().len(), events.len());
+        assert!(lock(&session.inner).thinking.is_none());
+        session
+            .record(json!({"role":"assistant","text":"answer"}))
+            .unwrap();
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn alternating_thinking_is_bounded_without_stopping_work() {
+    let root = std::env::temp_dir().join(format!("ev-thinking-turn-{}", new_id()));
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"t"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    for _ in 0..ev_protocol::THINKING_TURN_SEGMENTS + 100 {
+        session.progress(Progress::Reasoning("evidence".into()));
+        session.progress(Progress::Text("answer".into()));
+    }
+    session
+        .record(json!({"role":"assistant","text":"answer"}))
+        .unwrap();
+    let events = session.events();
+    let ends = events
+        .iter()
+        .filter(|e| e["type"] == "thinking" && e["thinking"]["op"] == "end")
+        .collect::<Vec<_>>();
+    assert_eq!(ends.len(), ev_protocol::THINKING_TURN_SEGMENTS);
+    assert_eq!(ends.last().unwrap()["thinking"]["truncated"], true);
+    assert!(lock(&session.inner).broken.is_none());
+    session
+        .end_turn(&mut lock(&session.inner), Usage::default(), None, false)
+        .unwrap();
+    assert!(lock(&session.inner).state.turn.is_none());
+    assert_eq!(
+        lock(&session.inner).state.view.thinking_budget.segments,
+        ev_protocol::THINKING_TURN_SEGMENTS
+    );
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retry_resets_partial_text_and_interrupts_reasoning() {
+    let root = std::env::temp_dir().join(format!("ev-retry-{}", new_id()));
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"t"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let subscription = session.subscribe(0).unwrap();
+    session.progress(Progress::Text("discard".into()));
+    session.progress(Progress::Reasoning("interrupted reasoning".into()));
+    session.progress(Progress::Retry {
+        attempt: 2,
+        delay: std::time::Duration::from_secs(2),
+        error: "provider overloaded [request ID: req-123]".into(),
+        limit: Some(5),
+        reason: ev_protocol::RetryReason::Overloaded,
+    });
+    assert_eq!(lock(&session.inner).partial, "");
+    assert!(lock(&session.inner).state.view.thinking.is_none());
+    let reset = subscription
+        .receiver
+        .try_iter()
+        .find(|e| e["type"] == "live")
+        .unwrap();
+    assert_eq!(reset["live"]["text"], "");
+    let announced = &reset["live"]["status"]["provider_retry"];
+    assert!(announced["id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(announced["delay_ms"], 2000);
+    assert_eq!(announced["limit"], 5);
+    assert_eq!(
+        reset["live"]["lineage"],
+        subscription.live["live"]["lineage"]
+    );
+    assert!(
+        reset["live"]["status"]["activity"]
+            .as_str()
+            .unwrap()
+            .contains("attempt 2,")
+    );
+    let late = session.subscribe(0).unwrap();
+    let retry = &late.live["live"]["status"]["provider_retry"];
+    assert_eq!(retry["id"], announced["id"]);
+    assert_eq!(retry["attempt"], 2);
+    assert_eq!(retry["reason"], "overloaded");
+    assert!(
+        retry["delay_ms"]
+            .as_u64()
+            .is_some_and(|delay| delay > 0 && delay <= 2000)
+    );
+    let events = session.events();
+    assert!(events.iter().any(|e| e["thinking"]["interrupted"] == true));
+    session.progress(Progress::Text("replacement".into()));
+    assert_eq!(lock(&session.inner).partial, "replacement");
+    assert!(session.subscribe(0).unwrap().live["live"]["status"]["provider_retry"].is_null());
+    // a full subscriber must reconnect rather than miss the offset reset.
+    for _ in 0..1024 {
+        session.broadcast(
+            &mut lock(&session.inner),
+            frame("status", "status", json!({"activity":"busy"})),
+        );
+    }
+    session.progress(Progress::Retry {
+        attempt: 3,
+        delay: std::time::Duration::from_secs(4),
+        error: "overloaded".into(),
+        limit: Some(5),
+        reason: ev_protocol::RetryReason::Overloaded,
+    });
+    assert!(lock(&session.subscribers).senders.is_empty());
+    let reattached = session.subscribe(0).unwrap();
+    assert_eq!(reattached.live["live"]["text"], "");
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn thinking_capacity_refusal_repairs_partial_answer_and_reopens() {
+    let root = std::env::temp_dir().join(format!("ev-thinking-capacity-{}", new_id()));
+    let id = new_id();
+    let config = crate::Config::new(root.join("sessions"));
+    let manager = crate::Manager::open(config.clone()).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"t"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    session.progress(Progress::Text("prefix".into()));
+    session.progress(Progress::Reasoning("evidence".into()));
+    // exercise the same capacity gate without writing 64 MiB of filler.
+    lock(&session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
+    // a window later the text is due, and its record is refused.
+    session.reasoning("refused", Instant::now() + THINKING_WINDOW);
+    assert!(lock(&session.inner).broken.is_some());
+    session.repair_storage(&mut lock(&session.inner)).unwrap();
+    assert!(lock(&session.inner).state.turn.is_none());
+    assert!(lock(&session.inner).state.view.thinking.is_none());
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|e| e["message"]["text"] == "prefix")
+    );
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let manager = crate::Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    assert!(lock(&session.inner).state.turn.is_none());
+    assert!(lock(&session.inner).state.view.thinking.is_none());
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn thinking_end_uses_finalization_headroom_without_runtime_clock() {
+    let root = std::env::temp_dir().join(format!("ev-thinking-headroom-{}", new_id()));
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"t"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    session.progress(Progress::Reasoning("evidence".into()));
+    {
+        let mut owner = lock(&session.inner);
+        owner.journal.size = crate::journal::MAX_LOG_BYTES;
+        owner.thinking = None;
+    }
+    session.finish_thinking(false).unwrap();
+    let events = session.events();
+    let end = &events.last().unwrap()["thinking"];
+    assert_eq!(end["interrupted"], true);
+    assert!(end["duration_ms"].is_null());
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn failed_thinking_end_retains_identity_for_storage_repair() {
+    let root = std::env::temp_dir().join(format!("ev-thinking-repair-{}", new_id()));
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"t"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    session.progress(Progress::Text("prefix".into()));
+    session.progress(Progress::Reasoning("evidence".into()));
+    lock(&session.inner).journal.fail_next_sync();
+    assert!(session.finish_thinking(false).is_err());
+    assert!(lock(&session.inner).thinking.is_some());
+    session.repair_storage(&mut lock(&session.inner)).unwrap();
+    assert!(lock(&session.inner).state.turn.is_none());
+    assert!(lock(&session.inner).thinking.is_none());
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "thinking" && e["thinking"]["op"] == "end")
+            .count(),
+        1
+    );
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|e| e["message"]["text"] == "prefix")
+    );
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn thinking_lifecycle_is_durable_bounded_and_excluded_from_context() {
+    let root = std::env::temp_dir().join(format!("ev-thinking-{}", new_id()));
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    session.progress(Progress::Reasoning(" \n".into()));
+    session.progress(Progress::Reasoning("readable reasoning".into()));
+    session.progress(Progress::Text("answer".into()));
+    session
+        .record(json!({"role":"assistant","text":"answer"}))
+        .unwrap();
+    let events = session.events();
+    let thinking = events
+        .iter()
+        .filter(|e| e["type"] == "thinking")
+        .collect::<Vec<_>>();
+    assert_eq!(thinking.len(), 3);
+    assert_eq!(thinking[0]["thinking"]["delta"], " \n");
+    assert_eq!(
+        thinking[0]["thinking"]["segment"],
+        thinking[2]["thinking"]["segment"]
+    );
+    assert_eq!(thinking[2]["thinking"]["op"], "end");
+    assert!(thinking[2]["thinking"]["duration_ms"].is_u64());
+    let owner = lock(&session.inner);
+    assert_eq!(owner.state.message_records.len(), 1);
+    assert!(!format!("{:?}", owner.state.message_records).contains("readable reasoning"));
+    drop(owner);
+    session.progress(Progress::Reasoning(
+        "界".repeat(ev_protocol::THINKING_BYTES),
+    ));
+    session.finish_thinking(false).unwrap();
+    let events = session.events();
+    let end = &events.last().unwrap()["thinking"];
+    assert_eq!(end["truncated"], true);
+    assert!(lock(&session.inner).broken.is_none());
+    let decoded = events
+        .iter()
+        .map(|v| serde_json::from_value::<ev_protocol::Event>(v.clone()).unwrap())
+        .collect::<Vec<_>>();
+    let t = ev_protocol::Transcript::from_events(&decoded);
+    assert!(
+        t.entries
+            .iter()
+            .all(|e| !matches!(e, ev_protocol::Entry::Note(ev_protocol::Note::Error(_))))
+    );
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reopened_thinking_segment_is_interrupted_without_invented_duration() {
+    let root = std::env::temp_dir().join(format!("ev-thinking-reopen-{}", new_id()));
+    let id = new_id();
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    session.progress(Progress::Reasoning("unfinished readable evidence".into()));
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager.get(&id).unwrap();
+    let events = session
+        .events()
+        .iter()
+        .map(|e| serde_json::from_value::<ev_protocol::Event>(e.clone()).unwrap())
+        .collect::<Vec<_>>();
+    let transcript = ev_protocol::Transcript::from_events(&events);
+    let turn = transcript.turns().next().unwrap();
+    assert!(turn.end.is_some());
+    assert!(matches!(
+        &turn.items[0],
+        ev_protocol::Item::Thinking {
+            interrupted: true,
+            duration_ms: None,
+            ..
+        }
+    ));
+    manager.shutdown().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn thinking_append_failure_latches_and_fences_recording() {
+    let root = std::env::temp_dir().join(format!("ev-thinking-error-{}", new_id()));
+    let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+    let session = manager
+        .create_raw(
+            json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test"}}),
+            Vec::new(),
+        )
+        .unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        owner.cancel = Some(cancel.clone());
+        owner.journal.fail_next_sync();
+    }
+    session.progress(Progress::Reasoning("reasoning".into()));
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(lock(&session.inner).broken.is_some());
+    assert!(session.record(json!({"role":"assistant","tool_calls":[{"id":"unsafe","name":"shell","arguments":{}}]})).is_err());
+    lock(&session.inner).cancel = None;
+    let _ = manager.shutdown();
+    std::fs::remove_dir_all(root).unwrap();
 }

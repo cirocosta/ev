@@ -1,8 +1,11 @@
 //! Claude owns its native tool loop; ev owns admission, recorded context and turns.
 use super::{
-    Arc, AtomicBool, Compaction, Failure, Message, Offer, Ordering, PathBuf, Progress,
-    ReplayTarget, Request, Session, Settings, Snapshot, ToolCall, Usage, compaction_due,
-    compaction_threshold, json, lock, text,
+    Arc, AtomicBool, Failure, Message, Ordering, PathBuf, Progress, ReplayTarget, Request, Session,
+    Settings, ToolCall, Usage,
+    compaction::{Compaction, compaction_due, compaction_threshold},
+    json, lock,
+    request::{Offer, Snapshot},
+    text,
 };
 
 struct ClaudeHost<'a> {
@@ -224,11 +227,7 @@ mod tests {
                 json!({"role":"user","text":body,"skill":"/draft/SKILL.md"}),
             );
         }
-        let request = || {
-            session
-                .request_for(&settings, crate::runtime::Offer::Hosted, None)
-                .messages
-        };
+        let request = || session.request_for(&settings, Offer::Hosted, None).messages;
         let all = request();
         assert_eq!(all[0].text, body);
         assert!(all[1].text.contains("unchanged"));
@@ -277,8 +276,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let request =
-            session.request_for(&Settings::default(), crate::runtime::Offer::Hosted, None);
+        let request = session.request_for(&Settings::default(), Offer::Hosted, None);
         assert!(request.instructions.contains("historical harness notice"));
         assert!(request.instructions.contains("Claude Code provides"));
         assert_eq!(request.messages.len(), 1);
