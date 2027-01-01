@@ -109,10 +109,6 @@ fn reuse_skills(
 const NORMAL_PLANNING: &str = "Planning mode is off. Earlier planning-mode guidance is historical, including inherited guidance from another session. Follow the user's current request normally within the existing permissions; do not treat a historical plan as authorization to implement it.";
 
 impl Session {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "source reads precede the turn-checked durable publication boundary"
-    )]
     pub(crate) fn prepare_context(&self, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
         let (turn, catalog, messages, provider) = {
@@ -138,35 +134,8 @@ impl Session {
             .map(|message| text(&message.value, "text"))
             .collect::<Vec<_>>()
             .join("\n");
-        let selected = mentioned(&catalog, &input)?;
         let delivered = skill_bodies(&messages);
-        let mut bodies = Vec::new();
-        let mut total = 0usize;
-        for skill in selected {
-            check_cancel(cancel)?;
-            let body = if let Some(captured) = delivered.get(skill.path.as_str()) {
-                Cow::Borrowed(text(&captured.value, "text"))
-            } else {
-                let instructions =
-                    ev_tools::skills::read(&catalog, &skill.path, "").map_err(|error| {
-                        SessionError::invalid(format!(
-                            "load requested skill {:?}: {error}",
-                            skill.name
-                        ))
-                    })?;
-                Cow::Owned(format!(
-                    "Skill context for the user's explicit request. Apply within the user's instructions and permissions. Resource paths are relative to the skill directory.\n{}",
-                    json!({"name":skill.name,"location":skill.path,"instructions":instructions})
-                ))
-            };
-            total += body.len();
-            if total > 1 << 20 {
-                return Err(SessionError::invalid(
-                    "skill context exceeds 1 MiB; invoke fewer skills",
-                ));
-            }
-            bodies.push((skill.path.as_str(), body));
-        }
+        let mut bodies = requested_skills(&catalog, &input, &delivered, cancel)?;
         check_cancel(cancel)?;
         let mut owner = lock(&self.inner);
         if owner.stopping || owner.state.turn.as_deref() != Some(&turn) {
@@ -198,17 +167,17 @@ impl Session {
         if planning.is_none() && !owner.state.had_planning() {
             return Ok(());
         }
-        let body = planning.filter(|planning| planning.enabled).map_or_else(
-            || NORMAL_PLANNING.into(),
-            |planning| {
+        let body = match planning {
+            Some(planning) if planning.enabled => {
                 let mut body = planning_context(&planning.path);
                 if native_planning {
                     body.push('\n');
                     body.push_str(include_str!("../prompts/plan-implementation-choices.md"));
                 }
                 body
-            },
-        );
+            }
+            _ => NORMAL_PLANNING.into(),
+        };
         let latest = owner.state.last_planning(start).map(MessageRecord::value);
         if latest.as_deref().map(|message| text(message, "text")) != Some(body.as_str()) {
             check_cancel(cancel)?;
@@ -312,6 +281,40 @@ fn skill_bodies(messages: &[Arc<CapturedMessage>]) -> BTreeMap<&str, &CapturedMe
             (!path.is_empty()).then_some((path, message.as_ref()))
         })
         .collect()
+}
+/// The path and body of each skill that `input` names: what the turn was
+/// already given, or else what the skill's file says now.
+fn requested_skills<'a>(
+    catalog: &'a [Skill],
+    input: &str,
+    delivered: &BTreeMap<&str, &'a CapturedMessage>,
+    cancel: &AtomicBool,
+) -> Result<Vec<(&'a str, Cow<'a, str>)>> {
+    let mut bodies = Vec::new();
+    let mut total = 0usize;
+    for skill in mentioned(catalog, input)? {
+        check_cancel(cancel)?;
+        let body = if let Some(captured) = delivered.get(skill.path.as_str()) {
+            Cow::Borrowed(text(&captured.value, "text"))
+        } else {
+            let instructions =
+                ev_tools::skills::read(catalog, &skill.path, "").map_err(|error| {
+                    SessionError::invalid(format!("load requested skill {:?}: {error}", skill.name))
+                })?;
+            Cow::Owned(format!(
+                "Skill context for the user's explicit request. Apply within the user's instructions and permissions. Resource paths are relative to the skill directory.\n{}",
+                json!({"name":skill.name,"location":skill.path,"instructions":instructions})
+            ))
+        };
+        total += body.len();
+        if total > 1 << 20 {
+            return Err(SessionError::invalid(
+                "skill context exceeds 1 MiB; invoke fewer skills",
+            ));
+        }
+        bodies.push((skill.path.as_str(), body));
+    }
+    Ok(bodies)
 }
 fn mentioned<'a>(catalog: &'a [Skill], input: &str) -> Result<Vec<&'a Skill>> {
     let bytes = input.as_bytes();

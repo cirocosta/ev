@@ -144,6 +144,30 @@ fn before_volume_journal(mut error: SessionError) -> SessionError {
 /// Hears of a session once its journal exists.
 type Recorded<'a> = &'a dyn Fn(&Arc<Session>);
 
+/// Whether a session with these `links` may work in the workspace at `path`.
+fn works_in(links: &Value, path: &Path) -> bool {
+    let cwd = Path::new(text(links, "cwd"));
+    if !cwd.is_absolute() || cwd.starts_with(path) {
+        return true;
+    }
+    match cwd.canonicalize() {
+        Ok(canonical) => canonical.starts_with(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            !missing_cwd_disjoint(cwd, path) && !prepares_beside(links, path)
+        }
+        Err(_) => true,
+    }
+}
+
+/// Whether the header of a retired journal shows a session that could not
+/// work in the workspace at `path`.
+fn retired_outside(header: &Value, path: &Path) -> bool {
+    !crate::lifecycle::retired_header_may_use(header, path)
+        && !Path::new(text(header, "cwd"))
+            .canonicalize()
+            .is_ok_and(|cwd| cwd.starts_with(path))
+}
+
 // Only a normal missing suffix below a verified disjoint directory is safe.
 fn missing_cwd_disjoint(cwd: &Path, workspace: &Path) -> bool {
     use std::path::Component;
@@ -1172,73 +1196,57 @@ impl Manager {
     /// use the owned workspace. A damaged journal may only rule out a known
     /// disjoint binding, never prove an occupied workspace settled.
     pub(crate) fn check_reclaim_users(&self, id: &str, path: &Path) -> Result<()> {
-        let works_there = |links: &Value| {
-            let cwd = Path::new(text(links, "cwd"));
-            if !cwd.is_absolute() || cwd.starts_with(path) {
-                return true;
-            }
-            match cwd.canonicalize() {
-                Ok(canonical) => canonical.starts_with(path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    !missing_cwd_disjoint(cwd, path) && !prepares_beside(links, path)
-                }
-                Err(_) => true,
-            }
-        };
         for entry in fs::read_dir(&self.config.directory)? {
             let name = entry?.file_name();
             let Some(other) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
                 continue;
             };
-            if !valid_id(other) || other == id {
-                continue;
-            }
-            let uses = |closed: bool, links: &Value| !closed && works_there(links);
-            let loaded = self.loaded(other);
-            let active = if let Some(other) = loaded.as_ref() {
-                let owner = lock(&other.inner);
-                if owner.broken.is_some() || other.inner.is_poisoned() {
-                    // Retain on a failed live fold; the caller can retry.
-                    return Err(SessionError::conflict(
-                        "another session's workspace use is uncertain",
-                    ));
-                }
-                works_there(&owner.state.session)
-                    && (!owner.state.closed
-                        || (other.tools.get().is_some()
-                            && owner.resource_cleanup != crate::ResourceCleanup::Complete)
-                        || other.lifecycle.try_lock().is_err()
-                        || self
-                            .config
-                            .archive_terminal_idle
-                            .as_ref()
-                            .is_some_and(|idle| !idle(other)))
-            } else if let Some(active) = self.with_links(other, uses) {
-                active
-            } else {
-                match self.capture_lifecycle_state(other) {
-                    Ok(state) => uses(state.closed, &state.session),
-                    Err(error)
-                        if error.code == ErrorCode::Invalid
-                            && self.retired_dependency_header(other).is_some_and(|header| {
-                                !crate::lifecycle::retired_header_may_use(&header, path)
-                                    && !Path::new(text(&header, "cwd"))
-                                        .canonicalize()
-                                        .is_ok_and(|p| p.starts_with(path))
-                            }) =>
-                    {
-                        false
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
-            if active {
+            if valid_id(other) && other != id && self.may_use(other, path)? {
                 return Err(SessionError::conflict(format!(
                     "close session {other}, which may work in this volume, before retrying cleanup"
                 )));
             }
         }
         Ok(())
+    }
+
+    /// Whether the session `id` is active and may work in `path`.
+    fn may_use(&self, id: &str, path: &Path) -> Result<bool> {
+        if let Some(session) = self.loaded(id) {
+            let owner = lock(&session.inner);
+            if owner.broken.is_some() || session.inner.is_poisoned() {
+                // Retain on a failed live fold; the caller can retry.
+                return Err(SessionError::conflict(
+                    "another session's workspace use is uncertain",
+                ));
+            }
+            return Ok(works_in(&owner.state.session, path)
+                && (!owner.state.closed
+                    || (session.tools.get().is_some()
+                        && owner.resource_cleanup != crate::ResourceCleanup::Complete)
+                    || session.lifecycle.try_lock().is_err()
+                    || self
+                        .config
+                        .archive_terminal_idle
+                        .as_ref()
+                        .is_some_and(|idle| !idle(&session))));
+        }
+        let uses = |closed: bool, links: &Value| !closed && works_in(links, path);
+        if let Some(active) = self.with_links(id, uses) {
+            return Ok(active);
+        }
+        match self.capture_lifecycle_state(id) {
+            Ok(state) => Ok(uses(state.closed, &state.session)),
+            Err(error)
+                if error.code == ErrorCode::Invalid
+                    && self
+                        .retired_dependency_header(id)
+                        .is_some_and(|header| retired_outside(&header, path)) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn archive_creation_binding(

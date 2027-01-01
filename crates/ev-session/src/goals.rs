@@ -8,6 +8,16 @@ use ev_protocol::model::{ToolCall, ToolSpec, Usage};
 use ev_tools::ToolResult;
 use serde::Deserialize;
 
+/// The fields of a recorded change that only the server writes.
+const SERVER_FIELDS: [&str; 6] = [
+    "verdict",
+    "reason",
+    "origin",
+    "notification",
+    "limit",
+    "initial_input",
+];
+
 pub(crate) const UNSUPPORTED: &str = "this session's provider does not carry ev goal tools; choose a provider other than Claude Code";
 
 pub(crate) const GOAL_POLICY: &str = include_str!("../prompts/goal.md");
@@ -36,10 +46,6 @@ impl Session {
 
     /// Apply a goal change with request conditions supplied only in `guard`.
     /// Control transfers only after a fresh admission.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "admission, receipt checks and the append share one owner lock"
-    )]
     pub fn goal_guarded(
         self: &Arc<Self>,
         client: &str,
@@ -82,83 +88,66 @@ impl Session {
             return Ok(());
         }
         self.check_goal_start(&owner, &action)?;
-        if action != "set" {
-            change["id"] = json!(
-                owner
-                    .state
-                    .view
-                    .goal
-                    .as_ref()
-                    .ok_or_else(|| SessionError::conflict(
-                        "the session has no goal to change; set one first"
-                    ))?
-                    .id
-            );
-        }
-        if let Some(object) = change.as_object_mut() {
-            for field in [
-                "verdict",
-                "reason",
-                "origin",
-                "notification",
-                "limit",
-                "initial_input",
-            ] {
-                object.remove(field);
-            }
-        }
-        if action == "pause" {
-            change["reason"] = json!("You paused it");
+        if let Some(change) = change.as_object_mut() {
+            change.retain(|field, _| !SERVER_FIELDS.contains(&field.as_str()));
         }
         if action == "set" {
-            let input_id = new_id();
-            let input = json!({"id":input_id,"text":text(&change, "objective"),"mode":"queue"});
-            change["initial_input"] = json!(input_id);
-            let mut records: Vec<_> = owner
-                .state
-                .queue()
-                .iter()
-                .filter(|input| input.from == ev_protocol::INPUT_FROM_GOAL)
-                .map(|input| ("discard", "discard", goal_discard(&input.id)))
-                .collect();
-            records.extend([("goal", "goal", change), ("input", "input", input)]);
-            self.append_group_all(&mut owner, records, AppendClass::Normal)?;
-            if transfer {
-                self.claim_locked(&mut owner, client);
-            }
-            drop(owner);
-            self.start_turn();
-            return Ok(());
-        }
-        if matches!(action.as_str(), "edit" | "pause" | "clear") {
-            self.discard_goal_prompts(&mut owner)?;
-        }
-        self.append(
-            &mut owner,
-            "goal",
-            "goal",
-            change.clone(),
-            AppendClass::Normal,
-        )?;
-        let prompt = match action.as_str() {
-            "resume" if owner.state.turn.is_none() && owner.state.queue().is_empty() => Some((
-                continuation(owner.state.view.goal.as_ref().expect("goal applied")),
-                ev_protocol::INPUT_FROM_GOAL,
-            )),
-            "edit" if owner.state.ended.is_some() => {
-                self.after_turn(&mut owner)?;
-                None
-            }
-            _ => None,
-        };
-        if let Some((prompt, from)) = prompt {
-            self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id), from)?;
+            self.set_goal(&mut owner, change)?;
+        } else {
+            self.change_goal(&mut owner, &action, change, input)?;
         }
         if transfer {
             self.claim_locked(&mut owner, client);
         }
         drop(owner);
         self.start_turn();
+        Ok(())
+    }
+
+    /// Record a new goal with the input that starts it, in place of the
+    /// prompts of the last one.
+    fn set_goal(&self, owner: &mut Inner, mut change: Value) -> Result<()> {
+        let input_id = new_id();
+        let input = json!({"id":input_id,"text":text(&change, "objective"),"mode":"queue"});
+        change["initial_input"] = json!(input_id);
+        let mut records: Vec<_> = owner
+            .state
+            .queue()
+            .iter()
+            .filter(|input| input.from == ev_protocol::INPUT_FROM_GOAL)
+            .map(|input| ("discard", "discard", goal_discard(&input.id)))
+            .collect();
+        records.extend([("goal", "goal", change), ("input", "input", input)]);
+        self.append_group_all(owner, records, AppendClass::Normal)
+    }
+
+    /// Record a change of the current goal, then queue what it asks the
+    /// model for, as `input` if the change names one.
+    fn change_goal(
+        &self,
+        owner: &mut Inner,
+        action: &str,
+        mut change: Value,
+        input: Option<String>,
+    ) -> Result<()> {
+        let goal = owner.state.view.goal.as_ref().ok_or_else(|| {
+            SessionError::conflict("the session has no goal to change; set one first")
+        })?;
+        change["id"] = json!(goal.id);
+        if action == "pause" {
+            change["reason"] = json!("You paused it");
+        }
+        if matches!(action, "edit" | "pause" | "clear") {
+            self.discard_goal_prompts(owner)?;
+        }
+        self.append(owner, "goal", "goal", change, AppendClass::Normal)?;
+        if action == "resume" && owner.state.turn.is_none() && owner.state.queue().is_empty() {
+            let prompt = continuation(owner.state.view.goal.as_ref().expect("goal applied"));
+            let id = input.unwrap_or_else(new_id);
+            self.queue_goal(owner, prompt, &id, ev_protocol::INPUT_FROM_GOAL)?;
+        } else if action == "edit" && owner.state.ended.is_some() {
+            self.after_turn(owner)?;
+        }
         Ok(())
     }
 
