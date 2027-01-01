@@ -593,7 +593,14 @@ fn refuses_length(message: &str) -> bool {
     over_limit || PHRASES.iter().any(|phrase| message.contains(phrase))
 }
 fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error {
-    let fault = crate::fault_with_context(status, value, retry_after, status == 400);
+    // a size or validation refusal can also carry an explicit context
+    // code. only a 400 is eligible for the less precise prose match.
+    let fault = crate::fault_with_context(
+        status,
+        value,
+        retry_after,
+        matches!(status, 400 | 413 | 422),
+    );
     match fault {
         Error::Provider {
             status,

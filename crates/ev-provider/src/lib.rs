@@ -848,8 +848,9 @@ fn google_details<'a>(
         .filter(move |detail| {
             detail["@type"]
                 .as_str()
-                .and_then(|name| name.rsplit_once('.'))
-                .is_some_and(|(_, name)| name == kind)
+                .and_then(|name| name.rsplit('/').next())
+                .and_then(|name| name.strip_prefix("google.rpc."))
+                == Some(kind)
         })
 }
 
@@ -1022,6 +1023,28 @@ mod retry_tests {
         assert!(retry_delay(1, &fault(429, &limited, None)).is_some());
         let batch = serde_json::json!([limited, capped]);
         assert_eq!(retry_delay(1, &fault(429, &batch, None)), None);
+    }
+
+    #[test]
+    fn only_google_rpc_details_override_rate_limit_retries() {
+        let wait = |name: &str, kind: &str| {
+            let body = serde_json::json!({"error":{"details":[{
+                "@type":format!("{name}.{kind}"),
+                "violations":[{"quotaId":"RequestsPerDay"}],
+                "retryDelay":"39s"
+            }]}});
+            retry_delay(1, &fault(429, &body, None))
+        };
+        for name in ["google.rpc", "types.example.org/google.rpc"] {
+            assert_eq!(wait(name, "RetryInfo"), Some(Duration::from_secs(39)));
+            assert_eq!(wait(name, "QuotaFailure"), None);
+        }
+        for kind in ["RetryInfo", "QuotaFailure"] {
+            assert_eq!(
+                wait("types.example.org/other.rpc", kind),
+                Some(Duration::from_secs(2))
+            );
+        }
     }
 
     #[test]

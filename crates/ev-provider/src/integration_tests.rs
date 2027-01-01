@@ -1538,6 +1538,29 @@ fn prose_only_context_refusal_can_trigger_safe_compaction_before_output() {
 }
 
 #[test]
+fn an_explicit_context_code_can_recover_from_a_size_or_validation_error() {
+    for (status, code) in [
+        (422, "input_too_long"),
+        (413, "context_length_exceeded"),
+        (422, "context_window_exceeded"),
+    ] {
+        for (reason, compact) in [(code, true), ("invalid_request", false)] {
+            let body = json!({"error":{"code":reason,"message":"input is too long"}});
+            let (address, handle, _) = server(vec![(status, body.to_string())]);
+            let error = chat(address)
+                .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+                .unwrap_err();
+            assert_eq!(handle.join().unwrap().len(), 1);
+            assert_eq!(
+                matches!(error.cause(), Error::ContextLimit(_)),
+                compact,
+                "{status} {reason}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_temporary_failure_with_a_context_code_still_retries() {
     for body in [
         json!([{"error":{"code":"context_length_exceeded","message":"busy"}}]),
