@@ -378,7 +378,7 @@ fn a_stop_withdraws_a_task_still_queued_behind_another_turn() {
     hold(&busy);
     child.submit("client", input("other work")).unwrap();
     wait(|| busy.requests().len() == 1);
-    let task = crate::delegation::derive(&format!("{id}/task"));
+    let task = crate::delegation::task_id(&id);
     child
         .submit(
             "parent",
@@ -509,7 +509,7 @@ fn a_stop_does_not_confirm_interruption_of_an_uncertain_input() {
     let id = id_of(&child);
     lock(&child.inner).journal.fail_next_sync();
     let task = Input {
-        id: crate::delegation::derive(&format!("{id}/task")),
+        id: crate::delegation::task_id(&id),
         text: "task".into(),
         mode: "queue".into(),
         from: ev_protocol::INPUT_FROM_PARENT.into(),
@@ -540,7 +540,7 @@ fn an_immediate_stop_of_an_unaccepted_local_task_is_not_acknowledged_as_interrup
         result.text
     );
     assert!(recorded(&parent, |e| e["delegation"]["stop"] == true).is_some());
-    let task = crate::delegation::derive(&format!("{id}/task"));
+    let task = crate::delegation::task_id(&id);
     assert!(!lock(&child.inner).state.seen(&task));
     check_stopped_on_resume(&fixture, &parent, &child);
 }
@@ -561,7 +561,7 @@ fn check_stopped_on_resume(fixture: &Fixture, parent: &Arc<Session>, child: &Arc
     let id = id_of(child);
     parent.resume_delegations();
     wait(|| status_of(parent, &id) == "interrupted");
-    let task = crate::delegation::derive(&format!("{id}/task"));
+    let task = crate::delegation::task_id(&id);
     assert!(lock(&child.inner).state.seen(&task));
     assert_eq!(kinds(child, "turn.start"), Vec::<Value>::new());
     assert_eq!(kinds(child, "discard").len(), 1);
@@ -1512,7 +1512,7 @@ fn reply_to_remote(mut stream: TcpStream, status: &str, body: &str) {
 
 #[test]
 fn live_stop_revokes_recovered_interrupt_before_send() {
-    use crate::delegation::{RECOVERED_STOP_GATE, derive};
+    use crate::delegation::{RECOVERED_STOP_GATE, task_id};
     use crate::remote_children::tests::{awaiting_events, stream};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1542,7 +1542,7 @@ fn live_stop_revokes_recovered_interrupt_before_send() {
     let (socket, request) = next_remote_request(&listener);
     assert!(request.contains("events?after=0"), "{request}");
     let binding = json!({"session":id,"call":"worker","machine":"near"});
-    let mut events = awaiting_events(&child, &binding, &derive(&format!("{child}/task")));
+    let mut events = awaiting_events(&child, &binding, &task_id(&child));
     for event in &mut events {
         if event["input"]["text"] == "work" {
             event["input"]["text"] = json!("wait");
@@ -1605,11 +1605,7 @@ fn stop_of_sibling_does_not_revoke_held_foreground_stop() {
     *lock(&gate_slot) = Some(released);
     let serve_stop = |child: &str, call: &str| {
         let binding = json!({"session":id,"call":call,"machine":"near"});
-        let mut events = awaiting_events(
-            child,
-            &binding,
-            &crate::delegation::derive(&format!("{child}/task")),
-        );
+        let mut events = awaiting_events(child, &binding, &crate::delegation::task_id(child));
         for event in &mut events {
             if event["input"]["text"] == "work" {
                 event["input"]["text"] = json!("wait");
@@ -1659,11 +1655,7 @@ fn foreground_stop_retries_after_fresh_observer_wins_claim() {
     let parent = fixture.session("root", &id, None);
     let child = admitted_remote_fixture(&parent, false);
     let binding = json!({"session":id,"call":"worker","machine":"near"});
-    let mut events = awaiting_events(
-        &child,
-        &binding,
-        &crate::delegation::derive(&format!("{child}/task")),
-    );
+    let mut events = awaiting_events(&child, &binding, &crate::delegation::task_id(&child));
     for event in &mut events {
         if event["input"]["text"] == "work" {
             event["input"]["text"] = json!("wait");
@@ -1714,11 +1706,7 @@ fn cold_stop_rejects_wrong_durable_task_or_parent() {
             let parent = fixture.session("root", &id, None);
             let child = admitted_remote_fixture(&parent, false);
             let binding = json!({"session":id,"call":if wrong_parent { "wrong" } else { "worker" },"machine":"near"});
-            let mut events = awaiting_events(
-                &child,
-                &binding,
-                &crate::delegation::derive(&format!("{child}/task")),
-            );
+            let mut events = awaiting_events(&child, &binding, &crate::delegation::task_id(&child));
             if wrong_parent {
                 for event in &mut events {
                     if event["input"]["text"] == "work" {
@@ -1752,7 +1740,7 @@ fn cold_stop_rejects_wrong_durable_task_or_parent() {
 #[test]
 fn direct_stop_retires_unbound_replay_after_both_locks_release() {
     use crate::RemoteChildren;
-    use crate::delegation::{derive, remote_handle};
+    use crate::delegation::{remote_handle, task_id};
     use crate::remote_children::tests::{
         BEFORE_FOLD, awaiting_events, probe_unbound_replay, stream,
     };
@@ -1770,7 +1758,7 @@ fn direct_stop_retires_unbound_replay_after_both_locks_release() {
         let child = admitted_remote_fixture(&parent, false);
         let handle = remote_handle("far", &child);
         let binding = json!({"session":id,"call":"worker","machine":"near"});
-        let mut events = awaiting_events(&child, &binding, &derive(&format!("{child}/task")));
+        let mut events = awaiting_events(&child, &binding, &task_id(&child));
         for event in &mut events {
             if event["input"]["text"] == "work" {
                 event["input"]["text"] = json!("wait");
@@ -1891,7 +1879,7 @@ fn admitted_stop_progresses_during_same_child_cold_read_and_fold() {
         let child = admitted_remote_fixture(&parent, false);
         let binding = json!({"session":id,"call":"worker","machine":"near"});
         let input = ev_protocol::Input {
-            id: crate::delegation::derive(&format!("{child}/task")),
+            id: crate::delegation::task_id(&child),
             text: "wait".into(),
             mode: "queue".into(),
             ..Default::default()

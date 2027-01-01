@@ -299,7 +299,7 @@ impl<'a> Coordinator<'a> {
         if evidence.identity.address.session != child.session
             || evidence.identity.companion
             || !evidence.identity.address.machine.is_empty()
-            || evidence.input != crate::delegation::derive(&format!("{}/task", child.session))
+            || evidence.input != crate::delegation::task_id(&child.session)
         {
             return Err(SessionError::conflict(
                 "task evidence belongs to another child",
@@ -957,7 +957,7 @@ fn accepted_delegated_task(
             "task evidence needs a delegated child",
         ));
     }
-    let input = crate::delegation::derive(&format!("{}/task", identity.address.session));
+    let input = crate::delegation::task_id(&identity.address.session);
     // the input's record names its id: the others are not decoded.
     let names_input = memchr::memmem::Finder::new(input.as_bytes());
     let accepted = lines

@@ -22,7 +22,14 @@ use crate::{
 use ev_protocol::model::ToolCall;
 use ev_protocol::{DelegationState, Facts, RemoteLaunch, SubagentFacts, TURN_INTERRUPTED};
 use sha2::{Digest as _, Sha256};
-use std::{borrow::Cow, collections::HashSet, fmt::Write as _, sync::Weak, thread, time::Instant};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+    sync::Weak,
+    thread,
+    time::Instant,
+};
 
 /// The longest pause between retries of a local child launch that failed
 /// for lack of a resource; the retries span under 4 s.
@@ -244,6 +251,7 @@ impl Session {
         if owner.ending() || owner.unloaded || owner.broken.is_some() {
             return false;
         }
+        let mut claims = HashMap::new();
         for child in owner.state.view.delegations() {
             if child.machine.is_empty() || child.terminal() {
                 continue;
@@ -262,13 +270,18 @@ impl Session {
                 }
                 Err(_) => continue,
             };
-            let Some(intent) = start_intent(&owner, &child.child) else {
+            claims.insert(child.child.as_str(), claim);
+        }
+        for intent in start_intents(&owner, claims.keys().copied().collect()) {
+            let child = text(&intent, "child");
+            let Some(claim) = claims.remove(child) else {
                 continue;
             };
+            let stopped = lock(&self.recovered_remote_stops).contains(child);
             jobs.push(launch::Job {
                 session: Arc::downgrade(self),
                 intent,
-                stopped: lock(&self.recovered_remote_stops).contains(&child.child),
+                stopped,
                 claim,
             });
         }
@@ -600,7 +613,7 @@ impl Session {
             .ok_or_else(|| SessionError::unavailable("remote child has no durable start intent"))?;
         let binding = json!({"session":owner.state.session["id"],"call":intent["call"],"machine":intent["source_machine"]});
         let input = Input {
-            id: derive(&format!("{child}/task")),
+            id: task_id(child),
             text: text(&intent, "task").into(),
             mode: "queue".into(),
             ..Default::default()
@@ -765,7 +778,7 @@ impl Session {
         // before we inspect the journal. Later launches see the durable stop.
         drop(lock(&session.local_launch));
         let mut task = child_task(&session, child);
-        let input = derive(&format!("{child}/task"));
+        let input = task_id(child);
         if task.turn.is_none() && task.outcome.is_none() {
             let owner = lock(&session.inner);
             // Repair can accept an input. Check its absence and the health
@@ -897,7 +910,7 @@ impl Session {
         self.remote_refill.store(true, Ordering::Release);
         self.wake_remote_launches();
     }
-    pub(crate) fn wake_remote_launches(&self) {
+    fn wake_remote_launches(&self) {
         if let Ok(manager) = self.manager() {
             manager.launches.dirty();
         }
@@ -1123,11 +1136,15 @@ fn multi_child_wait_keeps_discovery_busy_on_its_child() {
 /// a stop binds to the task's turn, which the parent may not have seen
 /// end.
 fn child_task(child: &Session, id: &str) -> task::Task {
-    let mut task = task::Task::new(derive(&format!("{id}/task")));
+    let mut task = task::Task::new(task_id(id));
     // read the lines under the child's lock and decode them after it.
     let lines = lock(&child.inner).journal.lines().to_vec();
     task.follow(lines.len(), &lines);
     task
+}
+/// The id of the input that gives `child` its task, the same on a retry.
+pub(crate) fn task_id(child: &str) -> String {
+    derive(&format!("{child}/task"))
 }
 pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
@@ -1173,7 +1190,7 @@ impl Manager {
         // copies that share the journal's bytes, decoded after the child's
         // lock is released.
         let lines = self.passive(child, |_, lines| lines.to_vec())?;
-        let mut task = task::Task::new(derive(&format!("{child}/task")));
+        let mut task = task::Task::new(task_id(child));
         task.follow(lines.len(), &lines);
         Ok(task.outcome.map(|outcome| outcome.text))
     }

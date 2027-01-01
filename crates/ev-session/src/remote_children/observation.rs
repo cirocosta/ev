@@ -1,6 +1,7 @@
 //! What one remote child's events say about the task it was given, and the
 //! evidence that a caller may act on while it is current.
-use super::{CALL_TIMEOUT, ObservationFence, RemoteHandle, remote_error, task_id};
+use super::{CALL_TIMEOUT, ObservationFence, RemoteHandle, remote_error};
+use crate::delegation::task_id;
 use crate::{Result, SessionError, lock};
 use ev_client::{Client, Endpoint};
 use ev_protocol::{Event, Input, State};
@@ -74,16 +75,16 @@ pub(super) struct Observation {
     pub(super) revision: u64,
     pub(super) endpoint: Option<Endpoint>,
     pub(super) state: State,
-    pub(super) ended: Value,
+    ended: Value,
     pub(super) text: String,
-    pub(super) updated: Value,
+    updated: Value,
     pub(super) task: String,
     pub(super) expected_text: Option<String>,
-    pub(super) task_turn: Option<String>,
+    task_turn: Option<String>,
     pub(super) controller: String,
     pub(super) parent: Value,
-    pub(super) activities: Vec<Value>,
-    pub(super) tools: HashMap<String, Value>,
+    activities: Vec<Value>,
+    tools: HashMap<String, Value>,
     #[cfg(test)]
     pub(super) retire_probe: RetireProbe,
 }
@@ -163,7 +164,7 @@ impl Observation {
         *self = candidate;
         Ok(())
     }
-    pub(super) fn apply_event(&mut self, handle: &RemoteHandle, raw: &Value) -> Result<()> {
+    fn apply_event(&mut self, handle: &RemoteHandle, raw: &Value) -> Result<()> {
         if raw["type"] == "live" {
             self.controller = raw["live"]["controller"]
                 .as_str()
@@ -226,7 +227,7 @@ impl Observation {
         Ok(())
     }
     /// Refuse a journal that is not the child's, or whose parent changed.
-    pub(super) fn check_identity(&self, handle: &RemoteHandle) -> Result<()> {
+    fn check_identity(&self, handle: &RemoteHandle) -> Result<()> {
         if self.state.session.id != handle.session {
             return Err(SessionError::invalid(
                 "remote child journal identity changed",
@@ -244,7 +245,7 @@ impl Observation {
         }
         Ok(())
     }
-    pub(super) fn message(&mut self, handle: &RemoteHandle, message: &Value) {
+    fn message(&mut self, handle: &RemoteHandle, message: &Value) {
         // folding a message leaves the active turn unchanged.
         if message["input"] == self.task {
             self.task_turn.clone_from(&self.state.turn);
@@ -259,7 +260,7 @@ impl Observation {
             }
         }
     }
-    pub(super) fn activity(&mut self, handle: &RemoteHandle, message: &Value) {
+    fn activity(&mut self, handle: &RemoteHandle, message: &Value) {
         if let Some(calls) = message["tool_calls"].as_array() {
             for call in calls {
                 let hint = call["arguments"]["command"]

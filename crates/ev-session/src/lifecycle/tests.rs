@@ -2134,7 +2134,15 @@ fn deletion_requires_root_release_ack_and_removes_journal_last() {
         .unwrap();
     {
         let mut owner = lock(&child.inner);
-        child.append(&mut owner,"input","input",json!({"id":crate::delegation::derive(&format!("{child_id}/task")),"text":"task","mode":"queue"}),AppendClass::Normal).unwrap();
+        child
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!({"id":crate::delegation::task_id(&child_id),"text":"task","mode":"queue"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
     }
     child.close("owner").unwrap();
     // closed accepted input is terminal proof, not mere parent closure.

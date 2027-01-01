@@ -246,10 +246,6 @@ fn check(cancel: &AtomicBool) -> Result<()> {
         Ok(())
     }
 }
-fn task_id(session: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(format!("{session}/task")))[..32].into()
-}
 
 fn remote_error(error: &ev_client::Error) -> SessionError {
     let code = match error.code() {

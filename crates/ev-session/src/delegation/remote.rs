@@ -1,5 +1,5 @@
 //! Launches a task on another machine and follows it to its end.
-use super::{CLOSED_TREE, REPORT_CAP, derive, launch};
+use super::{CLOSED_TREE, REPORT_CAP, launch, task_id};
 use crate::{
     Arc, Duration, ErrorCode, Inner, Input, RemoteChildren, RemoteHandle, Result, Session,
     SessionError, Signal, Value,
@@ -26,7 +26,7 @@ pub(crate) static OBSERVER_PARKED: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<()>>>,
 > = std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
-pub(crate) type RecoveredStopGate = (
+type RecoveredStopGate = (
     std::sync::mpsc::Sender<()>,
     std::sync::mpsc::Receiver<()>,
     std::sync::mpsc::Sender<bool>,
@@ -145,7 +145,7 @@ impl Worker {
             "parent":{"session":parent_id,"call":intent["call"],"machine":source}
         });
         let input = Input {
-            id: derive(&format!("{child}/task")),
+            id: task_id(&child),
             text: text(intent, "task").into(),
             mode: "queue".into(),
             ..Default::default()

@@ -3,7 +3,7 @@
 //! session to record something; a thread for each would keep a stack
 //! per child for that wait, a thousand for fifty parents of twenty.
 //!
-//! Remote children keep a thread each (`follow_remote`): they poll another
+//! Remote children keep a thread each (`remote::Worker`): they poll another
 //! server. Every followed child is observed once a second together, a
 //! small herd this leaves as it is.
 use super::task::Task;
@@ -538,7 +538,7 @@ fn start(mut launch: Launch) -> Started {
                 parent: launch.parent,
                 parent_id,
                 child,
-                task: Task::new(super::derive(&format!("{id}/task"))),
+                task: Task::new(super::task_id(&id)),
                 id,
                 running: false,
             })
@@ -660,7 +660,7 @@ fn submit_local_task(
     released: bool,
 ) -> Result<()> {
     let id = text(intent, "child");
-    let task = super::derive(&format!("{id}/task"));
+    let task = super::task_id(id);
     let _launch = lock(&child.local_launch);
     {
         let owner = lock(&child.inner);
