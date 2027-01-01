@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use rustc_hash::FxHashMap;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{ToolCall, ToolResult};
 
@@ -79,6 +80,18 @@ struct Observation {
     running: Option<bool>,
     exit_code: Option<i64>,
     truncated: bool,
+}
+
+impl ToolCall {
+    /// The workspace accepts a JSON string for the array too. The journal
+    /// keeps the original arguments, so readers must handle both forms.
+    pub fn shell_wait_ids(&self) -> Option<Cow<'_, [Value]>> {
+        match &self.arguments["ids"] {
+            Value::Array(ids) => Some(Cow::Borrowed(ids)),
+            Value::String(text) => serde_json::from_str(text).ok().map(Cow::Owned),
+            _ => None,
+        }
+    }
 }
 
 impl Shells {
@@ -232,7 +245,7 @@ impl Shells {
         if result.failed || result.skipped || result.interrupted {
             return;
         }
-        let Some(ids) = call.arguments["ids"].as_array() else {
+        let Some(ids) = call.shell_wait_ids() else {
             return;
         };
         let Ok(reply) = serde_json::from_str::<WaitRows<'_>>(&result.text) else {
