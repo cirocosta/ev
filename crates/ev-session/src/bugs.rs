@@ -68,6 +68,36 @@ struct Job {
     report: String,
     cancel: Arc<AtomicBool>,
 }
+/// A report that a session recorded and nothing has finished.
+struct Unfinished {
+    id: String,
+    attempts: u64,
+    last_attempt: Option<ev_protocol::Time>,
+}
+impl Unfinished {
+    fn of(report: &Value) -> Self {
+        Self {
+            id: text(report, "id").to_owned(),
+            attempts: report["attempts"].as_u64().unwrap_or_default(),
+            last_attempt: text(report, "last_attempt").parse().ok(),
+        }
+    }
+
+    /// Its attempts are spent: a run only records that.
+    fn exhausted(&self) -> bool {
+        self.attempts >= ev_protocol::authority::MAX_BUG_REPORT_ATTEMPTS
+    }
+
+    /// Whether the last attempt is too recent for another.
+    fn waits(&self, retry: Duration) -> bool {
+        let backoff = retry.saturating_mul(if self.attempts >= 2 { 2 } else { 1 });
+        !self.exhausted()
+            && self.last_attempt.is_some_and(|last| {
+                let since = chrono::Utc::now().signed_duration_since(last);
+                since.to_std().unwrap_or_default() < backoff
+            })
+    }
+}
 struct Queue {
     jobs: VecDeque<Job>,
     scheduled: BTreeSet<(String, String)>,
@@ -78,6 +108,40 @@ struct Queue {
     starts: VecDeque<Instant>,
     running: Option<(String, Arc<AtomicBool>)>,
     stopped: bool,
+}
+impl Queue {
+    /// Queue a run for `report` of session `source`, if it is not queued,
+    /// was not tried a moment ago and the limits leave room for it.
+    fn schedule(
+        &mut self,
+        session: &Arc<Session>,
+        source: &str,
+        report: Unfinished,
+        options: &BugOptions,
+        now: Instant,
+    ) {
+        let exhausted = report.exhausted();
+        let key = (source.to_owned(), report.id);
+        let recent = |last: &Instant| now.duration_since(*last) < options.retry;
+        if self.scheduled.contains(&key)
+            || self.attempts.get(&key).is_some_and(recent)
+            || self.scheduled.len() >= options.capacity
+            || (!exhausted && self.starts.len() >= options.hourly_budget)
+        {
+            return;
+        }
+        if !exhausted {
+            self.starts.push_back(now);
+        }
+        self.jobs.push_back(Job {
+            session: Arc::downgrade(session),
+            source: key.0.clone(),
+            report: key.1.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        self.scheduled.insert(key.clone());
+        self.attempts.insert(key, now);
+    }
 }
 struct Shared {
     queue: Mutex<Queue>,
@@ -142,13 +206,7 @@ impl BugService {
                     .bug_reports
                     .iter()
                     .filter(|report| !finished(report))
-                    .map(|report| {
-                        let attempts = report["attempts"].as_u64().unwrap_or_default();
-                        let last = text(report, "last_attempt")
-                            .parse::<ev_protocol::Time>()
-                            .ok();
-                        (text(report, "id").to_owned(), attempts, last)
-                    })
+                    .map(Unfinished::of)
                     .collect::<Vec<_>>(),
             )
         };
@@ -160,7 +218,7 @@ impl BugService {
             ));
         }
         queue.attempts.retain(|(owner, report), _| {
-            owner != &source || pending.iter().any(|(id, _, _)| id == report)
+            owner != &source || pending.iter().any(|pending| &pending.id == report)
         });
         if pending.is_empty() {
             queue.known.remove(&source);
@@ -174,49 +232,11 @@ impl BugService {
         {
             queue.starts.pop_front();
         }
-        let wall = chrono::Utc::now();
-        for (report, attempts, last) in pending {
-            let exhausted = attempts >= ev_protocol::authority::MAX_BUG_REPORT_ATTEMPTS;
-            let backoff =
-                self.shared
-                    .options
-                    .retry
-                    .saturating_mul(if attempts >= 2 { 2 } else { 1 });
-            if !exhausted
-                && last.is_some_and(|last| {
-                    wall.signed_duration_since(last)
-                        .to_std()
-                        .unwrap_or_default()
-                        < backoff
-                })
-            {
-                continue;
+        let options = &self.shared.options;
+        for report in pending {
+            if !report.waits(options.retry) {
+                queue.schedule(session, &source, report, options, now);
             }
-            let key = (source.clone(), report.clone());
-            if queue.scheduled.contains(&key)
-                || queue
-                    .attempts
-                    .get(&key)
-                    .is_some_and(|last| now.duration_since(*last) < self.shared.options.retry)
-            {
-                continue;
-            }
-            if queue.scheduled.len() >= self.shared.options.capacity
-                || (!exhausted && queue.starts.len() >= self.shared.options.hourly_budget)
-            {
-                continue;
-            }
-            queue.scheduled.insert(key.clone());
-            queue.attempts.insert(key, now);
-            if !exhausted {
-                queue.starts.push_back(now);
-            }
-            queue.jobs.push_back(Job {
-                session: Arc::downgrade(session),
-                source: source.clone(),
-                report,
-                cancel: Arc::new(AtomicBool::new(false)),
-            });
         }
         let has_work = !queue.jobs.is_empty();
         drop(queue);
