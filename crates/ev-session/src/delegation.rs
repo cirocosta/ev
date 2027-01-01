@@ -92,81 +92,21 @@ fn run_remote_refill(manager: &Weak<crate::ManagerState>, launches: &Arc<launch:
             offset = offset.wrapping_add(1);
         }
         drop(manager);
-        let mut retry = None::<Instant>;
-        let mut deferred = |session: &Session, delay: bool| {
-            let mut deadline = lock(&session.remote_retry);
-            let now = Instant::now();
-            if delay {
-                *deadline = Some(now + Duration::from_millis(100));
-            }
-            if let Some(at) = *deadline
-                && at > now
-            {
-                retry = Some(retry.map_or(at, |old| old.min(at)));
-                true
-            } else {
-                *deadline = None;
-                false
-            }
-        };
+        let mut refill = Refill::default();
         let mut jobs = std::mem::take(&mut *lock(&launches.ready));
         for session in sessions {
-            if !deferred(&session, false) && session.refill_remote_launches(launches, &mut jobs) {
-                deferred(&session, true);
+            if !refill.deferred(&session) && session.refill_remote_launches(launches, &mut jobs) {
+                refill.defer(&session);
             }
         }
-        let mut waiting = Vec::new();
         for job in jobs {
-            let Some(session) = job.session.upgrade() else {
-                continue;
-            };
-            if deferred(&session, false) {
-                if job.claim.waiting() {
-                    waiting.push(job);
-                } else {
-                    session.remote_refill.store(true, Ordering::Release);
-                }
-                continue;
-            }
-            let valid = match session.inner.try_lock() {
-                Ok(owner) => Some(
-                    !owner.ending()
-                        && !owner.unloaded
-                        && owner
-                            .state
-                            .view
-                            .delegation(text(&job.intent, "child"))
-                            .is_some_and(|d| !d.terminal()),
-                ),
-                Err(_) => None,
-            };
-            // a contended owner can refill from its journal; do not
-            // park a run claim behind its lock.
-            if valid != Some(true) {
-                if valid.is_none() {
-                    if job.claim.waiting() {
-                        waiting.push(job);
-                    } else {
-                        session.remote_refill.store(true, Ordering::Release);
-                    }
-                    deferred(&session, true);
-                }
-                continue;
-            }
-            if !job.claim.try_run() {
-                waiting.push(job);
-            } else if remote::spawn(
+            refill.launch(
                 #[cfg(test)]
                 launches,
-                &session,
                 job,
-            )
-            .is_err()
-            {
-                session.remote_refill.store(true, Ordering::Release);
-                deferred(&session, true);
-            }
+            );
         }
+        let Refill { retry, mut waiting } = refill;
         {
             let mut ready = lock(&launches.ready);
             if launches.generation().is_some() {
@@ -178,6 +118,89 @@ fn run_remote_refill(manager: &Weak<crate::ManagerState>, launches: &Arc<launch:
             generation,
             retry.map(|at| at.saturating_duration_since(Instant::now())),
         );
+    }
+}
+
+/// One pass over the remote launches that are ready.
+#[derive(Default)]
+struct Refill {
+    /// When the first of the deferred sessions may be tried again.
+    retry: Option<Instant>,
+    /// The jobs to try again in a later pass.
+    waiting: Vec<launch::Job>,
+}
+impl Refill {
+    /// How long a session that could not launch is left alone.
+    const DELAY: Duration = Duration::from_millis(100);
+
+    /// Whether `session` is still left alone after an earlier failure.
+    fn deferred(&mut self, session: &Session) -> bool {
+        let mut deadline = lock(&session.remote_retry);
+        *deadline = deadline.filter(|at| *at > Instant::now());
+        if let Some(at) = *deadline {
+            self.retry_at(at);
+        }
+        deadline.is_some()
+    }
+
+    fn defer(&mut self, session: &Session) {
+        let at = Instant::now() + Self::DELAY;
+        *lock(&session.remote_retry) = Some(at);
+        self.retry_at(at);
+    }
+
+    fn retry_at(&mut self, at: Instant) {
+        self.retry = Some(self.retry.map_or(at, |first| first.min(at)));
+    }
+
+    /// Keep `job` for a later pass, or have its session's journal offer it
+    /// again if its claim is no longer waiting.
+    fn hold(&mut self, session: &Session, job: launch::Job) {
+        if job.claim.waiting() {
+            self.waiting.push(job);
+        } else {
+            session.remote_refill.store(true, Ordering::Release);
+        }
+    }
+
+    fn launch(&mut self, #[cfg(test)] launches: &Arc<launch::Launches>, job: launch::Job) {
+        let Some(session) = job.session.upgrade() else {
+            return;
+        };
+        if self.deferred(&session) {
+            return self.hold(&session, job);
+        }
+        let wanted = session.inner.try_lock().ok().map(|owner| {
+            !owner.ending()
+                && !owner.unloaded
+                && owner
+                    .state
+                    .view
+                    .delegation(text(&job.intent, "child"))
+                    .is_some_and(|d| !d.terminal())
+        });
+        let Some(wanted) = wanted else {
+            // a contended owner can refill from its journal; do not
+            // park a run claim behind its lock.
+            self.hold(&session, job);
+            return self.defer(&session);
+        };
+        if !wanted {
+            return;
+        }
+        if !job.claim.try_run() {
+            self.waiting.push(job);
+        } else if remote::spawn(
+            #[cfg(test)]
+            launches,
+            &session,
+            job,
+        )
+        .is_err()
+        {
+            session.remote_refill.store(true, Ordering::Release);
+            self.defer(&session);
+        }
     }
 }
 
