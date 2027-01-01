@@ -1786,6 +1786,11 @@ fn each_endpoint_s_words_for_a_long_conversation_can_trigger_compaction() {
         "The input token count (135538) exceeds the maximum number of tokens allowed (131072).",
         "Your request exceeded model token limit: 262144 (requested: 270000)",
         "Input is too long for requested model.",
+        "Input token length too long",
+        "tokens in request more than max tokens allowed",
+        "Prompt exceeds max length",
+        "<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]",
+        "Total message token length exceed model limit (10000000 tokens).",
     ] {
         let error = refuse(json!({"error":{"code":400,"message":message}}));
         assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
@@ -1807,6 +1812,38 @@ fn each_endpoint_s_words_for_a_long_conversation_can_trigger_compaction() {
     ] {
         let error = refuse(json!({"error":{"code":400,"message":message}}));
         assert!(!matches!(error.cause(), Error::ContextLimit(_)), "{error}");
+    }
+}
+
+#[test]
+fn an_answer_that_ends_as_z_ai_ends_it_is_compacted_or_tried_again() {
+    let ended = |text: &str, reason: &str| {
+        let delta = json!({"role":"assistant","content":text});
+        let chunk = json!({"choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
+        (200, event(chunk) + "data: [DONE]\n\n")
+    };
+    let window = "model_context_window_exceeded";
+    for (answers, outcome) in [
+        (vec![ended("", window)], "no longer fits"),
+        // what the user has already read must not come again.
+        (vec![ended("partial", window)], "failed after output"),
+        (vec![ended("", "sensitive")], "content filter"),
+        (vec![ended("half", "network_error"), (200, finish())], ""),
+    ] {
+        let sent = answers.len();
+        let (address, handle, _) = server(answers);
+        let answer =
+            chat(address).complete(&Request::default(), &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(handle.join().unwrap().len(), sent);
+        match answer {
+            Ok(answer) => assert_eq!((answer.message.text.as_str(), outcome), ("answer", "")),
+            Err(error) => {
+                assert!(!outcome.is_empty(), "{error}");
+                assert!(error.to_string().contains(outcome), "{error}");
+                let fits = !matches!(error.cause(), Error::ContextLimit(_));
+                assert_eq!(fits, outcome != "no longer fits", "{error}");
+            }
+        }
     }
 }
 
