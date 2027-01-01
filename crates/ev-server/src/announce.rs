@@ -306,7 +306,8 @@ mod tests {
             r#"{"tailscale_announce":false}"#,
         )
         .unwrap();
-        assert_eq!(crate::network_settings(&config), network(true, false));
+        let disabled = crate::network_settings(&config);
+        assert_eq!(disabled, network(true, false));
         config.tailscale_announce = Some(true);
         assert_eq!(crate::network_settings(&config), network(true, true));
         config.tailscale = Some(false);
@@ -321,7 +322,7 @@ mod tests {
                 );
                 Ok(())
             },
-            crate::network_settings(&config).announce.then_some(stopped),
+            disabled.announce.then_some(stopped),
             Arc::new(tailnet.admission),
             &tailnet.name,
             local,

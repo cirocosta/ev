@@ -610,33 +610,38 @@ async fn a_client_that_knows_no_reason_follows_past_it() {
         .unwrap();
         stream.write_all(&received).unwrap();
     });
-    // the async follow, which refuses a frame without a sequence of a type
-    // it does not know, is the strictest client there is.
+    // the typed follow decodes every frame, so it is the strictest client
+    // there is.
     let client = ev_client::Client::new(ev_client::Endpoint::Tcp(address.to_string()), "older");
-    let mut events = Vec::new();
-    client
-        .follow_raw(
-            &session_id(),
-            after,
-            tokio_util::sync::CancellationToken::new(),
-            |event| {
-                let done = event["seq"].as_u64() > Some(0);
-                events.push(event);
-                async move {
-                    Ok(if done {
-                        std::ops::ControlFlow::Break(())
-                    } else {
-                        std::ops::ControlFlow::Continue(())
-                    })
+    let signals = tokio::task::spawn_blocking(move || {
+        let mut signals = Vec::new();
+        client
+            .follow(&session_id(), after, |signal| {
+                let done = matches!(&signal, ev_client::Signal::Event(event) if event.seq > 0);
+                signals.push(signal);
+                if done {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
                 }
-            },
-        )
-        .await
-        .unwrap();
+            })
+            .unwrap();
+        signals
+    })
+    .await
+    .unwrap();
     server.join().unwrap();
-    assert_eq!(events.len(), 1 + 1024 + 1 + 1);
-    assert_eq!(events[1025]["type"], "ping");
-    assert_eq!(events[1026]["seq"], after + 1);
+    let [
+        ev_client::Signal::Connected,
+        ev_client::Signal::Lineage(_),
+        frames @ ..,
+    ] = &signals[..]
+    else {
+        panic!("the follow did not connect: {:?}", signals.first());
+    };
+    assert_eq!(frames.len(), 1 + 1024 + 1 + 1);
+    assert!(matches!(frames[1025], ev_client::Signal::KeepAlive));
+    assert!(matches!(&frames[1026], ev_client::Signal::Event(event) if event.seq == after + 1));
     drop(session);
     app.sessions.shutdown().unwrap();
 }
