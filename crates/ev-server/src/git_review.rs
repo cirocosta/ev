@@ -309,7 +309,12 @@ mod tests {
         assert_eq!(root_line, format!("{}\n", root.display()).into_bytes());
         assert_eq!(branch, b"refs/heads/main\n");
         let missing = vec!["rev-parse", "--verify", "-q", "missing"];
-        assert!(git.together(&[head.to_vec(), missing]).is_err());
+        assert!(git.together(&[head.to_vec(), missing.clone()]).is_err());
+        // the first in order is the error, though it fails last.
+        let late = "alias.late=!sleep 0.2; head -c 17000000 /dev/zero";
+        let late = vec!["-c", late, "late"];
+        let error = git.together(&[late, missing]).unwrap_err();
+        assert_eq!(error.message, "git file listing exceeds 16 MiB");
     }
 
     #[test]
