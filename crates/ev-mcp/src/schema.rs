@@ -30,8 +30,8 @@ struct Sources {
 /// `object` or that combines schemas at the top level, and `OpenAI` over one
 /// without `properties`. MCP allows all three. The properties of each part
 /// are offered together, and the description says how they combine.
-pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
-    let mut tool = tool.clone();
+pub(crate) fn offered(input: &ToolDefinition) -> ToolDefinition {
+    let mut tool = input.clone();
     let mut sources = Sources::default();
     let Some((mut root, mut wrapped)) = follow(&tool.parameters, "", &mut sources) else {
         return tool;
@@ -96,12 +96,11 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         while tool.parameters["$defs"].get(&name).is_some() {
             name.push('_');
         }
-        let base = base_uri(&tool.parameters);
-        let referenced = redirect(&mut tool.parameters, &name, &wrapped, base.as_ref());
+        let referenced = redirect(&mut tool.parameters, &name, &wrapped, &input.parameters);
         rule.retain(|key, _| !sources.inherited.contains_key(key));
         if !rule.is_empty() && (referenced || sources.keep_rule) {
             let mut rule = Value::Object(rule);
-            redirect(&mut rule, &name, &wrapped, base.as_ref());
+            redirect(&mut rule, &name, &wrapped, &input.parameters);
             if !tool.parameters["$defs"].is_object() {
                 tool.parameters["$defs"] = json!({});
             }
@@ -131,14 +130,29 @@ fn pointer(reference: &str) -> Option<Cow<'_, str>> {
         .decode_utf8()
         .ok()
 }
+/// Without a retrieval URL, a plain relative path still identifies its
+/// own filename. Do not guess the directory of any other resource.
+fn same_file<'a>(reference: &'a str, document: &Value) -> Option<&'a str> {
+    let id = document["$id"].as_str()?;
+    if id.starts_with("//") || id.contains([':', '?', '#']) {
+        return None;
+    }
+    let file = id.rsplit('/').next()?;
+    let (path, _) = reference.split_once('#')?;
+    (!matches!(file, "" | "." | "..") && path.strip_prefix("./").unwrap_or(path) == file)
+        .then_some(&reference[path.len()..])
+}
 /// Redirects local references and reports whether the removed rule is needed.
-fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>, base: Option<&Url>) -> bool {
+fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>, document: &Value) -> bool {
     let Some(fields) = value.as_object_mut() else {
         return false;
     };
     let mut keep_rule = false;
-    references(fields, base, &mut |reference, from| {
-        let Some(fragment) = local(reference, from, base) else {
+    let base = base_uri(document);
+    references(fields, base.as_ref(), &mut |reference, from| {
+        let fragment =
+            local(reference, from, base.as_ref()).or_else(|| same_file(reference, document));
+        let Some(fragment) = fragment else {
             return;
         };
         let Some(mut path) = pointer(fragment) else {
@@ -639,6 +653,35 @@ mod tests {
             schema["properties"]["other"]["$ref"],
             "other#/properties/x/anyOf/0"
         );
+    }
+    #[test]
+    fn a_relative_root_can_refer_to_itself_by_name() {
+        for (id, file, local) in [
+            ("dir/form.json", "form.json", true),
+            ("form.json", "./form.json", true),
+            ("dir/form.json", "other/form.json", false),
+            ("dir/form.json", "other.json", false),
+            ("dir/form.json?next=/other.json", "other.json", false),
+        ] {
+            let link = format!("{file}#/properties/x/properties/id");
+            let schema = offer_of(json!({
+                "$id":id,
+                "properties":{
+                    "x":{"properties":{"id":{"type":"string"}}},
+                    "copy":{"$ref":link}
+                },
+                "allOf":[{"properties":{"x":{"type":"boolean"}}}]
+            }))
+            .parameters;
+            let reference = schema["properties"]["copy"]["$ref"].as_str().unwrap();
+            if local {
+                let (source, path) = reference.split_once('#').unwrap();
+                assert_eq!(source, file);
+                assert_eq!(schema.pointer(path), Some(&json!({"type":"string"})));
+            } else {
+                assert_eq!(reference, link);
+            }
+        }
     }
     #[test]
     fn an_inherited_rule_can_follow_a_branch_local_definition() {
