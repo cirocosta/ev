@@ -530,18 +530,7 @@ impl Background {
         }
         let companion = self.companion(id)?;
         let mut companion = self.acquire(&companion, cancel)?;
-        if companion.broken {
-            let recovered = companion.journal.retry()?;
-            if recovered.len() == 0 {
-                return Err(SessionError::unavailable(
-                    "companion storage failed; restart before retrying",
-                ));
-            }
-            for (event, line) in recovered {
-                companion.state.apply_line(&event, &line)?;
-            }
-            companion.broken = false;
-        }
+        companion.repair()?;
         if let Some(exchange) = companion
             .state
             .companion_exchanges
@@ -563,21 +552,7 @@ impl Background {
         self.spend()?;
         let input = serde_json::to_string(&batch)?;
         let label = { lock(&root.inner).state.view.label.clone() };
-        let request = companion_request(&companion.state, "");
-        let size = request.instructions.len()
-            + request.messages.iter().map(|m| m.text.len()).sum::<usize>();
-        if size > CONTEXT_BYTES
-            || companion.state.companion_exchanges.is_empty()
-                && label.is_some()
-                && companion.state.companion_grounding.is_empty()
-        {
-            let grounding = grounding(label.as_ref());
-            companion.append(
-                "companion.boundary",
-                "companion_boundary",
-                json!({"grounding":grounding}),
-            )?;
-        }
+        companion.ground(label.as_ref())?;
         let request = companion_request(&companion.state, &input);
         let mut response = self.complete_bounded(provider.as_ref(), &request, cancel)?;
         if response.message.role != "assistant"
@@ -706,6 +681,41 @@ impl Background {
     }
 }
 impl Companion {
+    /// Write again what a failed append left, and take it into the state.
+    fn repair(&mut self) -> Result<()> {
+        if !self.broken {
+            return Ok(());
+        }
+        let recovered = self.journal.retry()?;
+        if recovered.len() == 0 {
+            return Err(SessionError::unavailable(
+                "companion storage failed; restart before retrying",
+            ));
+        }
+        for (event, line) in recovered {
+            self.state.apply_line(&event, &line)?;
+        }
+        self.broken = false;
+        Ok(())
+    }
+    /// Start the conversation again from `label` once it outgrew its
+    /// context, or when it has neither an exchange nor the label's history.
+    fn ground(&mut self, label: Option<&ev_protocol::Label>) -> Result<()> {
+        let request = companion_request(&self.state, "");
+        let size = request.instructions.len()
+            + request.messages.iter().map(|m| m.text.len()).sum::<usize>();
+        let unaware = self.state.companion_exchanges.is_empty()
+            && label.is_some()
+            && self.state.companion_grounding.is_empty();
+        if size <= CONTEXT_BYTES && !unaware {
+            return Ok(());
+        }
+        self.append(
+            "companion.boundary",
+            "companion_boundary",
+            json!({"grounding":grounding(label)}),
+        )
+    }
     fn append(&mut self, kind: &str, key: &str, value: Value) -> Result<()> {
         if self.broken {
             return Err(SessionError::unavailable(
