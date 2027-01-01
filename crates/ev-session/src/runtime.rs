@@ -362,73 +362,74 @@ impl Session {
     pub(crate) fn pending_steer(&self) -> bool {
         steering(&lock(&self.inner))
     }
-    /// Records the native lifecycle of the session's shells. Exit and lost
-    /// tracking cannot be observed again, so failing to record them fences
-    /// the session as an uncertain write does.
+    /// Records the native lifecycle of the session's shells.
     fn shell_lifecycle_sink(self: &Arc<Self>) -> ev_tools::shell::LifecycleSink {
         let weak = Arc::downgrade(self);
         Arc::new(move |event| {
             let session = weak
                 .upgrade()
                 .ok_or_else(|| ev_tools::ToolError("session closed".into()))?;
-            let terminal = matches!(
-                event.phase,
-                ev_protocol::ShellPhase::Exited { .. }
-                    | ev_protocol::ShellPhase::TrackingLost { .. }
-            );
-            let mut owner = lock(&session.inner);
-            // a later chapter can stop a retained shell even after the
-            // original journal has exhausted its normal write allowance.
-            let class = if terminal {
-                AppendClass::ArchiveReplayableFinalization
-            } else if session.shell_chapter.get().is_some()
-                && matches!(event.phase, ev_protocol::ShellPhase::StopRequested { .. })
-                && owner
-                    .state
-                    .view
-                    .shell_processes
-                    .get(&event.id)
-                    .is_some_and(|shell| shell.end.is_none() && shell.stop_requests.is_empty())
-            {
-                AppendClass::Finalization
-            } else {
-                AppendClass::Normal
-            };
-            let pending = owner.journal.pending();
-            let result = session.append(
-                &mut owner,
-                ev_protocol::TYPE_SHELL_LIFECYCLE,
-                "shell_lifecycle",
-                json!(event),
-                class,
-            );
-            if let Err(error) = &result {
-                // an uncertain write of this event is the repair's to finish.
-                let uncertain = !pending && owner.journal.pending();
-                if terminal {
-                    // terminal evidence cannot be retried by polling. capacity and
-                    // admission rejection must fence just as uncertain writes do.
-                    owner.broken.get_or_insert_with(|| error.clone());
-                    session.cancel_work(&owner);
-                    if !uncertain {
-                        owner.shell_ends.push(event);
-                    }
-                } else if uncertain
-                    && matches!(event.phase, ev_protocol::ShellPhase::Started { .. })
-                {
-                    // the shell is stopped, and says nothing of its exit.
-                    owner.shell_ends.push(ev_protocol::ShellLifecycle {
-                        id: event.id,
-                        time: chrono::Utc::now().into(),
-                        phase: ev_protocol::ShellPhase::TrackingLost {
-                            reason: "the shell was stopped because recording its start failed"
-                                .into(),
-                        },
-                    });
-                }
-            }
-            result.map_err(|error| ev_tools::ToolError(error.to_string()))
+            session
+                .record_shell(event)
+                .map_err(|error| ev_tools::ToolError(error.to_string()))
         })
+    }
+    /// Exit and lost tracking cannot be observed again, so failing to record
+    /// them fences the session as an uncertain write does.
+    fn record_shell(&self, event: ev_protocol::ShellLifecycle) -> Result<()> {
+        let terminal = matches!(
+            event.phase,
+            ev_protocol::ShellPhase::Exited { .. } | ev_protocol::ShellPhase::TrackingLost { .. }
+        );
+        let mut owner = lock(&self.inner);
+        // a later chapter can stop a retained shell even after the
+        // original journal has exhausted its normal write allowance.
+        let class = if terminal {
+            AppendClass::ArchiveReplayableFinalization
+        } else if self.shell_chapter.get().is_some()
+            && matches!(event.phase, ev_protocol::ShellPhase::StopRequested { .. })
+            && owner
+                .state
+                .view
+                .shell_processes
+                .get(&event.id)
+                .is_some_and(|shell| shell.end.is_none() && shell.stop_requests.is_empty())
+        {
+            AppendClass::Finalization
+        } else {
+            AppendClass::Normal
+        };
+        let pending = owner.journal.pending();
+        let result = self.append(
+            &mut owner,
+            ev_protocol::TYPE_SHELL_LIFECYCLE,
+            "shell_lifecycle",
+            json!(event),
+            class,
+        );
+        if let Err(error) = &result {
+            // an uncertain write of this event is the repair's to finish.
+            let uncertain = !pending && owner.journal.pending();
+            if terminal {
+                // terminal evidence cannot be retried by polling. capacity and
+                // admission rejection must fence just as uncertain writes do.
+                owner.broken.get_or_insert_with(|| error.clone());
+                self.cancel_work(&owner);
+                if !uncertain {
+                    owner.shell_ends.push(event);
+                }
+            } else if uncertain && matches!(event.phase, ev_protocol::ShellPhase::Started { .. }) {
+                // the shell is stopped, and says nothing of its exit.
+                owner.shell_ends.push(ev_protocol::ShellLifecycle {
+                    id: event.id,
+                    time: chrono::Utc::now().into(),
+                    phase: ev_protocol::ShellPhase::TrackingLost {
+                        reason: "the shell was stopped because recording its start failed".into(),
+                    },
+                });
+            }
+        }
+        result
     }
     pub(crate) fn toolset(self: &Arc<Self>) -> Arc<ev_tools::ToolSet> {
         self.tools
