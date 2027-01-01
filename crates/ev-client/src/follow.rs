@@ -139,7 +139,7 @@ impl Client {
     /// thread: the stop ends the connection or the wait to reconnect, so
     /// the follow returns without waiting for the server's next frame. A
     /// stream it cannot decode ends it with the error, as
-    /// [`Client::follow_events_with_status`] does.
+    /// [`Client::follow_raw`] does.
     pub fn follow_until(
         &self,
         session: &str,

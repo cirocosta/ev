@@ -54,7 +54,6 @@ pub use bodies::{
 pub use ev_protocol::command::SubmitOptions;
 pub use inputs::SubmitError;
 pub use limits::raise_open_files;
-pub use raw_follow::ConnectionStatus;
 pub use sessions::{SessionListing, SessionPage, SessionPageRequest};
 pub use shared::Transport;
 pub mod remotes;

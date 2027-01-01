@@ -1,7 +1,7 @@
 //! Lossless, cancellable journal following for backend consumers.
 use crate::follow::{Backoff, FIRST_DELAY, Lineage, MAX_DELAY, refused, response_lineage};
-use crate::{Client, Endpoint, Error, Signal};
-use ev_protocol::{Event, Jitter, TYPE_CLOSE, TYPE_PING};
+use crate::{Client, Endpoint, Error};
+use ev_protocol::{Jitter, TYPE_CLOSE};
 use serde_json::Value;
 use std::{future::Future, io, ops::ControlFlow, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -10,12 +10,6 @@ const MAX_LINE: usize = crate::MAX_EVENT_LINE;
 const MAX_REUSED_LINE: usize = 64 << 10;
 pub(crate) const HEAD_WAIT: Duration = Duration::from_secs(30);
 pub(crate) const IDLE_WAIT: Duration = Duration::from_secs(45);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionStatus {
-    Connected,
-    Lost(String),
-}
 
 enum Outcome {
     Finished,
@@ -62,33 +56,6 @@ fn raw_frame(line: &[u8]) -> Result<(Value, Head), Error> {
     );
     Ok((event, head))
 }
-/// Decodes an event straight from the line; only a line that is not an
-/// event is parsed again, to tell a durable event this client cannot
-/// read from a malformed frame.
-fn signal_frame(line: &[u8]) -> Result<(Signal, Head), Error> {
-    match serde_json::from_slice::<Box<Event>>(line) {
-        Ok(event) => {
-            let head = Head::new(event.seq, &event.kind);
-            let signal = if event.kind == TYPE_PING {
-                Signal::KeepAlive
-            } else {
-                Signal::Event(event)
-            };
-            Ok((signal, head))
-        }
-        Err(error) => {
-            let (event, head) = raw_frame(line)?;
-            let signal = if event["type"] == TYPE_PING {
-                Signal::KeepAlive
-            } else if head.seq > 0 {
-                Signal::Unreadable(head.seq, error.to_string())
-            } else {
-                return Err(Error::Decode(error.to_string()));
-            };
-            Ok((signal, head))
-        }
-    }
-}
 impl Client {
     /// Follow complete raw events, reconnecting from the last accepted sequence.
     /// A rejected cursor or changed lineage is fatal: authoritative consumers
@@ -106,50 +73,23 @@ impl Client {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<ControlFlow<()>, Error>>,
     {
-        self.follow_frames(session, after, cancel, raw_frame, handle, |_| {}, pace())
+        self.follow_raw_paced(session, after, cancel, handle, pace())
             .await
     }
 
-    /// Follows as [`Client::follow_raw`] does, decoding each frame once as
-    /// [`Signal::Event`]. Keep-alives arrive as [`Signal::KeepAlive`] and a
-    /// durable event this client cannot read as [`Signal::Unreadable`];
-    /// connection changes go to `status` without inventing journal frames.
-    /// The synchronous `status` must not block.
-    pub async fn follow_events_with_status<F, Fut, S>(
+    /// Follows as [`Client::follow_raw`] does, waiting before each reconnect
+    /// what `backoff` gives through `sleep`, which a test scripts.
+    async fn follow_raw_paced<F, Fut, W, Wait>(
         &self,
         session: &str,
         after: u64,
         cancel: CancellationToken,
-        handle: F,
-        status: S,
-    ) -> Result<(), Error>
-    where
-        F: FnMut(Signal) -> Fut,
-        Fut: Future<Output = Result<ControlFlow<()>, Error>>,
-        S: FnMut(ConnectionStatus),
-    {
-        self.follow_frames(session, after, cancel, signal_frame, handle, status, pace())
-            .await
-    }
-
-    /// Follows as its callers say, waiting before each reconnect what
-    /// `backoff` gives through `sleep`, which a test scripts.
-    #[allow(clippy::too_many_arguments)] // the pace is one more thing a test replaces.
-    async fn follow_frames<T, D, F, Fut, S, W, Wait>(
-        &self,
-        session: &str,
-        mut after: u64,
-        cancel: CancellationToken,
-        mut decode: D,
         mut handle: F,
-        mut status: S,
         (mut backoff, mut sleep): (Backoff, W),
     ) -> Result<(), Error>
     where
-        D: FnMut(&[u8]) -> Result<(T, Head), Error>,
-        F: FnMut(T) -> Fut,
+        F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<ControlFlow<()>, Error>>,
-        S: FnMut(ConnectionStatus),
         W: FnMut(Duration) -> Wait,
         Wait: Future<Output = ()>,
     {
@@ -157,40 +97,28 @@ impl Client {
             return Err(Error::Invalid("invalid session ID".into()));
         }
         let (http, origin, token) = transport(self.endpoint())?;
-        let mut reconnecting = after > 0;
-        let mut lineage = Lineage::default();
+        let mut follow = Follow {
+            http,
+            events: format!("{origin}/v1/sessions/{session}/events"),
+            token,
+            client: self.id(),
+            after,
+            lineage: Lineage::default(),
+            reconnecting: after > 0,
+        };
         loop {
-            let connection = follow_once(
-                &http,
-                &origin,
-                &token,
-                self.id(),
-                session,
-                &mut after,
-                &mut lineage,
-                reconnecting,
-                &cancel,
-                &mut decode,
-                &mut handle,
-                &mut status,
-            );
-            let result =
-                tokio::select! {()=cancel.cancelled()=>return Ok(()),result=connection=>result};
+            let result = tokio::select! {
+                () = cancel.cancelled() => return Ok(()),
+                result = follow.connect(&cancel, &mut handle) => result,
+            };
             match result {
                 Ok(Outcome::Finished) => return Ok(()),
-                Ok(Outcome::Reconnect) => {
-                    backoff.reset();
-                    status(ConnectionStatus::Lost(
-                        "event stream ended; reconnecting".into(),
-                    ));
-                }
-                Err(error @ (Error::Io(_) | Error::Refused { .. })) if !refused(&error) => {
-                    status(ConnectionStatus::Lost(error.to_string()));
-                }
+                Ok(Outcome::Reconnect) => backoff.reset(),
+                Err(error @ (Error::Io(_) | Error::Refused { .. })) if !refused(&error) => {}
                 Ok(Outcome::ConsumerFailed(error)) | Err(error) => return Err(error),
             }
             tokio::select! {()=cancel.cancelled()=>return Ok(()),()=sleep(backoff.wait())=>{}}
-            reconnecting = true;
+            follow.reconnecting = true;
         }
     }
 }
@@ -224,90 +152,94 @@ fn transport(endpoint: &Endpoint) -> Result<(reqwest::Client, String, String), E
     };
     Ok((builder.build().map_err(network_error)?, origin, token))
 }
-#[allow(clippy::too_many_arguments)] // transport identity and cursor belong to the same connection attempt.
-async fn follow_once<T, D, F, Fut, S>(
-    http: &reqwest::Client,
-    origin: &str,
-    token: &str,
-    identity: &str,
-    session: &str,
-    after: &mut u64,
-    lineage: &mut Lineage,
+/// A follow of one session over all of its connections.
+struct Follow<'a> {
+    http: reqwest::Client,
+    /// The URL of the session's events.
+    events: String,
+    token: String,
+    client: &'a str,
+    /// The last sequence delivered.
+    after: u64,
+    lineage: Lineage,
     reconnecting: bool,
-    cancel: &CancellationToken,
-    decode: &mut D,
-    handle: &mut F,
-    status: &mut S,
-) -> Result<Outcome, Error>
-where
-    D: FnMut(&[u8]) -> Result<(T, Head), Error>,
-    F: FnMut(T) -> Fut,
-    Fut: Future<Output = Result<ControlFlow<()>, Error>>,
-    S: FnMut(ConnectionStatus),
-{
-    let mut request = http
-        .get(format!(
-            "{origin}/v1/sessions/{session}/events?after={after}"
-        ))
-        .header("X-Ev-Client", identity)
-        .header("Accept", "application/x-ndjson");
-    if !token.is_empty() {
-        request = request.bearer_auth(token);
-    }
-    let mut response = tokio::time::timeout(HEAD_WAIT, request.send())
-        .await
-        .map_err(|_| timeout_error())?
-        .map_err(network_error)?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err(refusal(response).await?);
-    }
-    if !lineage.accept(*after, response_lineage(response.headers())?) {
-        return Err(Error::Invalid("event stream lineage changed".into()));
-    }
-    status(ConnectionStatus::Connected);
-    let mut line = Vec::new();
-    let mut replay_boundary = reconnecting;
-    loop {
-        let chunk = tokio::time::timeout(IDLE_WAIT, response.chunk())
+}
+impl Follow<'_> {
+    /// Deliver the frames of one connection until it ends.
+    async fn connect<F, Fut>(
+        &mut self,
+        cancel: &CancellationToken,
+        handle: &mut F,
+    ) -> Result<Outcome, Error>
+    where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = Result<ControlFlow<()>, Error>>,
+    {
+        let mut request = self
+            .http
+            .get(format!("{}?after={}", self.events, self.after))
+            .header("X-Ev-Client", self.client)
+            .header("Accept", "application/x-ndjson");
+        if !self.token.is_empty() {
+            request = request.bearer_auth(&self.token);
+        }
+        let mut response = tokio::time::timeout(HEAD_WAIT, request.send())
             .await
             .map_err(|_| timeout_error())?
             .map_err(network_error)?;
-        let Some(chunk) = chunk else {
-            return Ok(Outcome::Reconnect);
-        };
-        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
-            if line.len() + part.len() > MAX_LINE {
-                return Err(Error::Decode(
-                    "remote event exceeds the maximum frame size".into(),
-                ));
-            }
-            let complete = part.last() == Some(&b'\n');
-            // a whole line inside the chunk is decoded where it lies.
-            let frame = if line.is_empty() && complete {
-                part
-            } else {
-                line.extend_from_slice(part);
-                if !complete {
-                    continue;
-                }
-                &line
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(refusal(response).await?);
+        }
+        if !self
+            .lineage
+            .accept(self.after, response_lineage(response.headers())?)
+        {
+            return Err(Error::Invalid("event stream lineage changed".into()));
+        }
+        let mut line = Vec::new();
+        let mut replay_boundary = self.reconnecting;
+        loop {
+            let chunk = tokio::time::timeout(IDLE_WAIT, response.chunk())
+                .await
+                .map_err(|_| timeout_error())?
+                .map_err(network_error)?;
+            let Some(chunk) = chunk else {
+                return Ok(Outcome::Reconnect);
             };
-            if !frame.trim_ascii().is_empty() {
-                let (item, head) = decode(frame)?;
-                if admit(&head, *after, &mut replay_boundary)? {
-                    let result = tokio::select! {()=cancel.cancelled()=>return Ok(Outcome::Finished),result=handle(item)=>match result{Ok(flow)=>flow,Err(error)=>return Ok(Outcome::ConsumerFailed(error))}};
-                    if head.seq > 0 {
-                        *after = head.seq;
+            for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+                if line.len() + part.len() > MAX_LINE {
+                    return Err(Error::Decode(
+                        "remote event exceeds the maximum frame size".into(),
+                    ));
+                }
+                let complete = part.last() == Some(&b'\n');
+                // a whole line inside the chunk is decoded where it lies.
+                let frame = if line.is_empty() && complete {
+                    part
+                } else {
+                    line.extend_from_slice(part);
+                    if !complete {
+                        continue;
                     }
-                    if result.is_break() || (head.seq > 0 && head.close) {
-                        return Ok(Outcome::Finished);
+                    &line
+                };
+                if !frame.trim_ascii().is_empty() {
+                    let (event, head) = raw_frame(frame)?;
+                    if admit(&head, self.after, &mut replay_boundary)? {
+                        let result = tokio::select! {()=cancel.cancelled()=>return Ok(Outcome::Finished),result=handle(event)=>match result{Ok(flow)=>flow,Err(error)=>return Ok(Outcome::ConsumerFailed(error))}};
+                        if head.seq > 0 {
+                            self.after = head.seq;
+                        }
+                        if result.is_break() || (head.seq > 0 && head.close) {
+                            return Ok(Outcome::Finished);
+                        }
                     }
                 }
-            }
-            if line.capacity() > MAX_REUSED_LINE {
-                line = Vec::new();
-            } else {
-                line.clear();
+                if line.capacity() > MAX_REUSED_LINE {
+                    line = Vec::new();
+                } else {
+                    line.clear();
+                }
             }
         }
     }
@@ -447,28 +379,15 @@ mod tests {
         ])
         .await;
         let mut events = Vec::new();
-        let mut statuses = Vec::new();
         let error = client
-            .follow_frames(
-                "s",
-                0,
-                CancellationToken::new(),
-                raw_frame,
-                |event| {
-                    events.push(event);
-                    std::future::ready(Ok(ControlFlow::Continue(())))
-                },
-                |status| statuses.push(status),
-                pace(),
-            )
+            .follow_raw("s", 0, CancellationToken::new(), |event| {
+                events.push(event);
+                std::future::ready(Ok(ControlFlow::Continue(())))
+            })
             .await
             .unwrap_err();
         assert!(error.to_string().contains("lineage changed"));
         assert_eq!(events.len(), 1);
-        assert!(matches!(
-            statuses.as_slice(),
-            [ConnectionStatus::Connected, ConnectionStatus::Lost(_)]
-        ));
         assert!(requests.recv().await.unwrap().contains("after=0"));
         assert!(requests.recv().await.unwrap().contains("after=1"));
         server.await.unwrap();
@@ -483,15 +402,9 @@ mod tests {
         );
         let (client, _requests, server) = scripted(vec![reply.into_bytes()]).await;
         let error = client
-            .follow_frames(
-                "s",
-                0,
-                CancellationToken::new(),
-                raw_frame,
-                |_| std::future::ready(Ok(ControlFlow::Continue(()))),
-                |_| {},
-                pace(),
-            )
+            .follow_raw("s", 0, CancellationToken::new(), |_| {
+                std::future::ready(Ok(ControlFlow::Continue(())))
+            })
             .await
             .unwrap_err();
         assert_eq!(error.reason(), Some("steer_turn_mismatch"));
@@ -506,33 +419,16 @@ mod tests {
         let (client, mut requests, server) =
             scripted(vec![response(first), response(second)]).await;
         let mut sequences = Vec::new();
-        let mut statuses = Vec::new();
         client
-            .follow_frames(
-                "s",
-                0,
-                CancellationToken::new(),
-                raw_frame,
-                |event| {
-                    if let Some(sequence) = event["seq"].as_u64() {
-                        sequences.push(sequence);
-                    }
-                    std::future::ready(Ok(ControlFlow::Continue(())))
-                },
-                |status| statuses.push(status),
-                pace(),
-            )
+            .follow_raw("s", 0, CancellationToken::new(), |event| {
+                if let Some(sequence) = event["seq"].as_u64() {
+                    sequences.push(sequence);
+                }
+                std::future::ready(Ok(ControlFlow::Continue(())))
+            })
             .await
             .unwrap();
         assert_eq!(sequences, [1, 2, 3, 4]);
-        assert!(matches!(
-            statuses.as_slice(),
-            [
-                ConnectionStatus::Connected,
-                ConnectionStatus::Lost(_),
-                ConnectionStatus::Connected
-            ]
-        ));
         let initial = requests.recv().await.unwrap();
         let reconnect = requests.recv().await.unwrap();
         assert!(initial.starts_with("GET /v1/sessions/s/events?after=0 "));
@@ -561,13 +457,11 @@ mod tests {
         .await;
         let mut waits = Vec::new();
         client
-            .follow_frames(
+            .follow_raw_paced(
                 "s",
                 0,
                 CancellationToken::new(),
-                raw_frame,
                 |_| std::future::ready(Ok(ControlFlow::Continue(()))),
-                |_| {},
                 (
                     Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(3)),
                     |wait| {
@@ -734,25 +628,6 @@ mod frame_tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
-    #[test]
-    fn events_decode_once_and_unreadable_ones_keep_their_sequence() {
-        let (signal, head) =
-            signal_frame(br#"{"seq":3,"type":"close","time":"2026-01-01T00:00:00Z"}"#).unwrap();
-        assert!(matches!(signal, Signal::Event(event) if event.seq == 3));
-        assert!(head.close && !head.live);
-        let (signal, head) = signal_frame(br#"{"type":"ping"}"#).unwrap();
-        assert_eq!(signal, Signal::KeepAlive);
-        assert!(head.live && head.seq == 0);
-        let (signal, _) = signal_frame(br#"{"seq":4,"type":"message","time":1}"#).unwrap();
-        assert!(matches!(signal, Signal::Unreadable(4, _)));
-        for frame in [
-            &br#"{"type":"text","time":1}"#[..],
-            br#"{"seq":4,"time":1}"#,
-            b"not json",
-        ] {
-            assert!(matches!(signal_frame(frame), Err(Error::Decode(_))));
-        }
-    }
     #[tokio::test]
     async fn lines_split_across_chunks_are_joined_at_any_size() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -807,6 +682,3 @@ mod frame_tests {
         server.await.unwrap();
     }
 }
-
-#[cfg(test)]
-mod workload_perf;
