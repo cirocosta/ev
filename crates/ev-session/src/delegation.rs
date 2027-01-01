@@ -499,17 +499,7 @@ impl Session {
                 } else {
                     "cancelled before remote admission"
                 };
-                self.append(
-                    &mut owner,
-                    "delegation",
-                    "delegation",
-                    json!({"action":"update","child":child,"status":TURN_INTERRUPTED,"text":message}),
-                    AppendClass::Finalization,
-                )?;
-                drop(owner);
-                self.wake_remote_launches();
-                self.start_turn();
-                return Ok(delegation_result(child, TURN_INTERRUPTED, message));
+                return self.cancel_remote_launch(owner, child, message);
             }
             let machine = delegation.machine.clone();
             if !machine.is_empty() {
@@ -543,10 +533,8 @@ impl Session {
                 return error.map_or(Ok(stopped), Err);
             }
             if !machine.is_empty() {
-                let generation = owner
-                    .remote_stop_generations
-                    .entry(child.to_owned())
-                    .or_default();
+                let generations = &mut owner.remote_stop_generations;
+                let generation = generations.entry(child.to_owned()).or_default();
                 *generation = generation
                     .checked_add(1)
                     .expect("remote Stop generation exhausted");
@@ -578,6 +566,26 @@ impl Session {
                 now,
             },
         )
+    }
+
+    /// End a remote child whose launch was not sent yet, as `message` says.
+    fn cancel_remote_launch(
+        self: &Arc<Self>,
+        mut owner: std::sync::MutexGuard<'_, Inner>,
+        child: &str,
+        message: &str,
+    ) -> Result<ev_tools::ToolResult> {
+        self.append(
+            &mut owner,
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":child,"status":TURN_INTERRUPTED,"text":message}),
+            AppendClass::Finalization,
+        )?;
+        drop(owner);
+        self.wake_remote_launches();
+        self.start_turn();
+        Ok(delegation_result(child, TURN_INTERRUPTED, message))
     }
 
     fn bind_remote_stop(
