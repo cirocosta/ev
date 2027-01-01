@@ -37,7 +37,7 @@ fn fixture_with(
             policy: Some(Arc::new(move |role| {
                 Ok(RolePolicy {
                     enabled: role != "decisions",
-                    budget: budget,
+                    budget,
                 })
             })),
             wait: Duration::ZERO,
