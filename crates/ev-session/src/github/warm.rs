@@ -321,41 +321,51 @@ impl Service {
                 .pull_page(&settings, &rate_key, &repo, 1, etag)
                 .await
                 .and_then(|answer| prepare(&settings.api_url, &repo, &answer, previous.as_ref()));
-            let current = service.confirm_scope(&repo, &scope).await;
+            let in_scope = service.confirm_scope(&repo, &scope).await.is_ok();
             drop(permit);
-            let mut warm = crate::lock(&service.warm);
-            if warm.scope.as_ref() == Some(&scope)
-                && let Some(slot) = warm.slots.get_mut(&repo)
-                && slot
-                    .flight
-                    .as_ref()
-                    .is_some_and(|f| f.same_channel(&started))
-            {
-                slot.flight = None;
-                if current.is_err() {
-                    warm.slots.remove(&repo);
-                } else if slot.denial == denial {
-                    let mut update = update;
-                    match &mut update {
-                        Ok(Checked::Update(page, etag)) => publish(slot, page, etag.take()),
-                        Ok(Checked::UnusableLink) => {
-                            // let the usual retry fetch a full page within budget.
-                            if let Some(snapshot) = &mut slot.snapshot {
-                                snapshot.etag = None;
-                            }
-                            slot.fail(SessionError::unavailable(
-                                "GitHub returned unreadable pull request pagination",
-                            ));
-                        }
-                        Err(error) => slot.fail(error.clone()),
-                    }
-                    drop(warm);
-                    drop(update);
-                }
-            }
+            service.settle_page(&repo, &scope, &started, denial, in_scope, update);
             drop(done);
         });
         Ok(Some(flight))
+    }
+
+    /// Publish what the read `flight` of page 1 found, unless the slot has
+    /// another read by now or access was denied since `denial`.
+    fn settle_page(
+        &self,
+        repo: &str,
+        scope: &Scope,
+        flight: &watch::Receiver<()>,
+        denial: u64,
+        in_scope: bool,
+        mut update: Result<Checked>,
+    ) {
+        let mut warm = crate::lock(&self.warm);
+        if warm.scope.as_ref() == Some(scope)
+            && let Some(slot) = warm.slots.get_mut(repo)
+            && slot.flight.as_ref().is_some_and(|f| f.same_channel(flight))
+        {
+            slot.flight = None;
+            if !in_scope {
+                warm.slots.remove(repo);
+            } else if slot.denial == denial {
+                match &mut update {
+                    Ok(Checked::Update(page, etag)) => publish(slot, page, etag.take()),
+                    Ok(Checked::UnusableLink) => {
+                        // let the usual retry fetch a full page within budget.
+                        if let Some(snapshot) = &mut slot.snapshot {
+                            snapshot.etag = None;
+                        }
+                        slot.fail(SessionError::unavailable(
+                            "GitHub returned unreadable pull request pagination",
+                        ));
+                    }
+                    Err(error) => slot.fail(error.clone()),
+                }
+                drop(warm);
+                drop(update);
+            }
+        }
     }
 
     async fn warm_tail(
@@ -665,6 +675,21 @@ fn prepare(
     ))
 }
 
+/// The page that a `next` link of the list of open pull requests asks for.
+fn continuation(url: &reqwest::Url) -> std::result::Result<u32, ()> {
+    let expected = list_query("open", 1);
+    let mut page = None;
+    for (key, value) in url.query_pairs() {
+        if key == "page" && page.is_none() {
+            page = Some(value.parse::<u32>().map_err(|_| ())?);
+        } else if key == "page" || !expected.iter().any(|(k, v)| *k == key && *v == value) {
+            // the tail request can reproduce only the same list query.
+            return Err(());
+        }
+    }
+    page.filter(|page| *page > 1).ok_or(())
+}
+
 fn conditional_next(headers: &HeaderMap, endpoint: &str) -> std::result::Result<Option<u32>, ()> {
     // only accept the documented GitHub pagination form here. unlike a full
     // reply, an ambiguous conditional Link cannot establish a continuation.
@@ -698,19 +723,7 @@ fn conditional_next(headers: &HeaderMap, endpoint: &str) -> std::result::Result<
             match relation.trim() {
                 "; rel=\"first\"" | "; rel=\"prev\"" | "; rel=\"last\"" => {}
                 "; rel=\"next\"" => {
-                    let expected = list_query("open", 1);
-                    let mut page = None;
-                    for (key, value) in url.query_pairs() {
-                        if key == "page" && page.is_none() {
-                            page = Some(value.parse::<u32>().map_err(|_| ())?);
-                        } else if key == "page"
-                            || !expected.iter().any(|(k, v)| *k == key && *v == value)
-                        {
-                            // the tail request can reproduce only the same list query.
-                            return Err(());
-                        }
-                    }
-                    let page = page.filter(|page| *page > 1).ok_or(())?;
+                    let page = continuation(&url)?;
                     if next.replace(page).is_some() {
                         return Err(());
                     }
