@@ -1,6 +1,6 @@
 //! Turn-owned scheduling for deferred reads. Workers never journal.
 
-use crate::read_budget::{Permit, ReadBudget};
+use crate::read_budget::{Permit, ReadBudget, Reservation};
 use ev_protocol::model::ToolCall;
 use ev_protocol::{DeferredExecution, DeferredRead, Run, Time};
 use ev_tools::ToolResult;
@@ -19,6 +19,12 @@ pub(super) struct Request {
     pub recipe: u32,
     pub call: ToolCall,
     pub work: Work,
+}
+
+impl Request {
+    fn kind(&self) -> usize {
+        budget_kind(&self.call.name)
+    }
 }
 
 pub(super) struct Admission {
@@ -265,10 +271,6 @@ pub(super) fn run(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one owner scope keeps admission, drain and unwind cleanup ordered"
-)]
 fn run_with<'a>(
     owner: &mut impl Owner,
     budgets: [&Arc<ReadBudget>; 2],
@@ -277,245 +279,313 @@ fn run_with<'a>(
     per_program: usize,
     mut spawn: impl FnMut(Task) -> std::io::Result<JoinHandle<Observation>>,
 ) -> Result<Vec<ResolvedReply>, String> {
-    let Demand {
-        stage,
-        max_reply_bytes,
-        from_calls,
-        clock: demanded,
-        at: demanded_at,
-    } = demand;
-    let Schedule { ready, mut graph } = schedule.into();
-    let mut pending: Vec<_> = ready
-        .into_iter()
-        .map(|request| (request, demanded))
-        .collect();
-    let mut counts = [0; 2];
-    for (request, _) in &pending {
-        counts[budget_kind(&request.call.name)] += 1;
+    let Some(mut batch) = Batch::new(owner, budgets, schedule.into(), demand, per_program)? else {
+        return Ok(Vec::new());
+    };
+    batch.run(&mut spawn);
+    match batch.failure.map(|(_, error)| error).or(batch.stop) {
+        Some(error) => Err(error),
+        None => Ok(batch.replies),
     }
-    if let Some(graph) = &graph {
-        for node in &graph.blocked {
+}
+
+/// The reads one program demanded together, run until all have ended.
+struct Batch<'a, 'graph, O> {
+    // first, so that dropping a batch joins its workers before anything else.
+    jobs: Jobs,
+    owner: &'a mut O,
+    /// The budgets of local and remote reads, by `budget_kind`.
+    budgets: [&'a Arc<ReadBudget>; 2],
+    reservations: [Option<Reservation>; 2],
+    /// The budget to wait on while no read is pending.
+    primary: usize,
+    /// Whether it needs both budgets, so that either can unblock it.
+    mixed: bool,
+    demand: Demand,
+    per_program: usize,
+    graph: Option<Graph<'graph>>,
+    /// Reads that may start, and since when.
+    pending: Vec<(Request, Instant)>,
+    /// Every read that started, with its budget kind.
+    admissions: Vec<(Admission, usize)>,
+    send: mpsc::Sender<usize>,
+    receive: mpsc::Receiver<usize>,
+    active: usize,
+    /// A bit for each graph recipe whose reply was accepted.
+    completed: u32,
+    replies: Vec<ResolvedReply>,
+    captured: usize,
+    /// Why the batch itself can't go on.
+    stop: Option<String>,
+    /// The failed read that comes first in the program.
+    failure: Option<(u32, String)>,
+}
+
+impl<'a, 'graph, O: Owner> Batch<'a, 'graph, O> {
+    /// `None` when there is nothing to read.
+    fn new(
+        owner: &'a mut O,
+        budgets: [&'a Arc<ReadBudget>; 2],
+        Schedule { ready, graph }: Schedule<'graph>,
+        mut demand: Demand,
+        per_program: usize,
+    ) -> Result<Option<Self>, String> {
+        let mut counts = [0; 2];
+        for request in &ready {
+            counts[request.kind()] += 1;
+        }
+        for node in graph.iter().flat_map(|graph| &graph.blocked) {
             counts[budget_kind(&node.name)] += 1;
         }
-    }
-    // A blocked GitHub read still makes this a mixed or remote batch.
-    let per_program = if counts[1] == 0 {
-        per_program
-    } else {
-        per_program.min(4)
-    };
-    let total = counts.iter().sum();
-    if total > 32 || stage >= 32 || per_program == 0 {
-        return Err("invalid deferred read batch bounds".into());
-    }
-    if total == 0 {
-        return Ok(Vec::new());
-    }
-    let mut reservations = [None, None];
-    for (kind, count) in counts.into_iter().enumerate() {
-        if !from_calls && count != 0 {
-            reservations[kind] = Some(budgets[kind].reserve(count)?);
+        // A blocked GitHub read still makes this a mixed or remote batch.
+        let per_program = if counts[1] == 0 {
+            per_program
+        } else {
+            per_program.min(4)
+        };
+        let total = counts.iter().sum();
+        if total > 32 || demand.stage >= 32 || per_program == 0 {
+            return Err("invalid deferred read batch bounds".into());
         }
-    }
-    let mixed = counts[0] != 0 && counts[1] != 0;
-    let primary = usize::from(counts[0] == 0);
-    let (send, receive) = mpsc::channel();
-    let mut jobs = Jobs {
-        cancel: Arc::new(AtomicBool::new(false)),
-        jobs: Vec::with_capacity(total),
-    };
-    let mut admissions = Vec::with_capacity(total);
-    let mut completed = 0u32;
-    let mut active = 0;
-    let mut stop: Option<String> = None;
-    let mut failure: Option<(u32, String)> = None;
-    let mut replies = Vec::with_capacity(pending.len());
-    let mut captured = 0;
-    let max_reply_bytes = if from_calls {
-        max_reply_bytes
-    } else {
-        max_reply_bytes.min(ev_tools::codemode::MAX_RESOLVED_BYTES)
-    };
-    loop {
-        // Wait on pending capacity, or on a completion if all reads are admitted.
-        let budget = budgets[pending
-            .first()
-            .map_or(primary, |(request, _)| budget_kind(&request.call.name))];
-        let generation = budget.generation();
-        while let Ok(index) = receive.try_recv() {
-            let mut observation = jobs.join(index);
-            active -= 1;
-            let (admission, kind): &(Admission, usize) = &admissions[index];
-            if let Some(reservation) = &mut reservations[*kind] {
-                reservation.complete();
-            }
-            if observation.result.failed && !observation.result.cancelled {
-                let message = format!(
-                    "{} failed: {}",
-                    admission.call.name,
-                    ev_tools::cap_at(&observation.result.text, 2048)
-                );
-                if failure
-                    .as_ref()
-                    .is_none_or(|(recipe, _)| admission.recipe < *recipe)
-                {
-                    failure = Some((admission.recipe, message));
-                }
-                jobs.cancel();
-            }
-            if let Err(error) = owner.complete(admission, &mut observation) {
-                stop.get_or_insert(error);
-                jobs.cancel();
-            }
-            if stop.is_none() && failure.is_none() {
-                let reply = Reply {
-                    text: observation.result.text,
-                    data: observation.data,
-                };
-                let room = max_reply_bytes.saturating_sub(captured);
-                let bytes = if from_calls {
-                    reply.call_payload_bytes(room)
-                } else {
-                    reply.retained_bytes(room)
-                };
-                match bytes {
-                    Ok(bytes) => {
-                        captured += bytes;
-                        let result = ResolvedReply {
-                            recipe: admission.recipe,
-                            reply,
-                        };
-                        if let Some(graph) = &mut graph {
-                            let accepted = if observation.result.cancelled {
-                                Err("deferred graph read cancelled".into())
-                            } else {
-                                graph.driver.accept(result)
-                            };
-                            match accepted {
-                                Ok(()) => completed |= 1 << admission.recipe,
-                                Err(error) => {
-                                    stop = Some(error);
-                                    jobs.cancel();
-                                }
-                            }
-                        } else {
-                            replies.push(result);
-                        }
-                    }
-                    Err(error) => {
-                        stop = Some(error);
-                        jobs.cancel();
-                    }
-                }
-            }
+        if total == 0 {
+            return Ok(None);
         }
-        if stop.is_none()
-            && failure.is_none()
-            && let Err(error) = owner.check()
-        {
-            stop = Some(error);
-            jobs.cancel();
-        }
-        if stop.is_none()
-            && failure.is_none()
-            && let Some(graph) = &mut graph
-            && let Err(error) = graph.promote(completed, &mut pending)
-        {
-            stop = Some(error);
-            jobs.cancel();
-        }
-        if stop.is_some() || failure.is_some() {
-            replies.clear();
-            if active == 0 {
-                break;
-            }
-        } else if active < per_program
-            && let Some((position, kind, permit)) =
-                pending.iter().enumerate().find_map(|(i, (request, _))| {
-                    let kind = budget_kind(&request.call.name);
-                    budgets[kind].try_start().map(|permit| (i, kind, permit))
-                })
-        {
-            let (Request { recipe, call, work }, ready_at) = pending.remove(position);
-            let admission = Admission {
-                recipe,
-                call,
-                deferred: DeferredRead {
-                    recipe,
-                    stage,
-                    demanded_at,
-                },
-            };
-            if let Err(error) = owner.admit(&admission) {
-                stop = Some(error);
-                jobs.cancel();
-                drop(permit);
-                continue;
-            }
-            let index = admissions.len();
-            admissions.push((admission, kind));
-            let cancel = jobs.cancel.clone();
-            let wake = budgets[kind].clone();
-            let also_wake = mixed.then(|| budgets[1 - kind].clone());
-            let notify = send.clone();
-            let task: Task = Box::new(move || {
-                // notify even if unexpected observation code panics.
-                let _completion = Completion {
-                    index,
-                    notify,
-                    wake,
-                    also_wake,
-                };
-                execute(work, &cancel, ready_at)
-            });
-            match spawn(task) {
-                Ok(handle) => {
-                    jobs.jobs.push(Some(Job { handle, permit }));
-                    active += 1;
-                }
-                Err(error) => {
-                    jobs.jobs.push(None);
-                    drop(permit);
-                    if let Some(reservation) = &mut reservations[kind] {
-                        reservation.complete();
-                    }
-                    let mut observation =
-                        Observation::not_started(format!("could not start read worker: {error}"));
-                    let admission = &admissions[index].0;
-                    let message = format!(
-                        "{} failed: {}",
-                        admission.call.name,
-                        ev_tools::cap_at(&observation.result.text, 2048)
-                    );
-                    failure = Some((admission.recipe, message));
-                    jobs.cancel();
-                    if let Err(error) = owner.complete(admission, &mut observation) {
-                        stop.get_or_insert(error);
-                    }
-                }
-            }
-            // Recheck completions before replenishing another slot.
-            continue;
-        }
-        if pending.is_empty() && active == 0 {
-            if graph
-                .as_ref()
-                .is_some_and(|graph| !graph.blocked.is_empty())
+        let mut reservations = [None, None];
+        if !demand.from_calls {
+            for (kind, count) in counts
+                .into_iter()
+                .enumerate()
+                .filter(|(_, count)| *count != 0)
             {
-                stop = Some("deferred graph has unresolved dependencies".into());
+                reservations[kind] = Some(budgets[kind].reserve(count)?);
             }
-            break;
+            demand.max_reply_bytes = demand
+                .max_reply_bytes
+                .min(ev_tools::codemode::MAX_RESOLVED_BYTES);
         }
-        // The existing timed wait also rechecks the other pool for mixed demands.
-        budget.wait(generation);
+        let (send, receive) = mpsc::channel();
+        Ok(Some(Self {
+            jobs: Jobs {
+                cancel: Arc::new(AtomicBool::new(false)),
+                jobs: Vec::with_capacity(total),
+            },
+            owner,
+            budgets,
+            reservations,
+            primary: usize::from(counts[0] == 0),
+            mixed: counts[0] != 0 && counts[1] != 0,
+            demand,
+            per_program,
+            graph,
+            replies: Vec::with_capacity(ready.len()),
+            pending: ready
+                .into_iter()
+                .map(|request| (request, demand.clock))
+                .collect(),
+            admissions: Vec::with_capacity(total),
+            send,
+            receive,
+            active: 0,
+            completed: 0,
+            captured: 0,
+            stop: None,
+            failure: None,
+        }))
     }
-    if let Some((_, error)) = failure {
-        return Err(error);
+
+    fn run(&mut self, spawn: &mut impl FnMut(Task) -> std::io::Result<JoinHandle<Observation>>) {
+        loop {
+            // Wait on pending capacity, or on a completion if all reads are admitted.
+            let first = self.pending.first();
+            let budget = self.budgets[first.map_or(self.primary, |(request, _)| request.kind())];
+            let generation = budget.generation();
+            while let Ok(index) = self.receive.try_recv() {
+                self.settle(index);
+            }
+            if !self.ending()
+                && let Err(error) = self.owner.check()
+            {
+                self.stop(error);
+            }
+            if !self.ending()
+                && let Some(graph) = &mut self.graph
+                && let Err(error) = graph.promote(self.completed, &mut self.pending)
+            {
+                self.stop(error);
+            }
+            if self.ending() {
+                self.replies.clear();
+                if self.active == 0 {
+                    return;
+                }
+            } else if self.start_next(spawn) {
+                // Recheck completions before replenishing another slot.
+                continue;
+            } else if self.pending.is_empty() && self.active == 0 {
+                if self
+                    .graph
+                    .as_ref()
+                    .is_some_and(|graph| !graph.blocked.is_empty())
+                {
+                    self.stop = Some("deferred graph has unresolved dependencies".into());
+                }
+                return;
+            }
+            // The existing timed wait also rechecks the other pool for mixed demands.
+            budget.wait(generation);
+        }
     }
-    if let Some(error) = stop {
-        return Err(error);
+
+    fn ending(&self) -> bool {
+        self.stop.is_some() || self.failure.is_some()
     }
-    Ok(replies)
+
+    fn stop(&mut self, error: String) {
+        self.stop.get_or_insert(error);
+        self.jobs.cancel();
+    }
+
+    fn fail(&mut self, index: usize, observation: &Observation) {
+        let admission = &self.admissions[index].0;
+        if self
+            .failure
+            .as_ref()
+            .is_none_or(|(recipe, _)| admission.recipe < *recipe)
+        {
+            let message = format!(
+                "{} failed: {}",
+                admission.call.name,
+                ev_tools::cap_at(&observation.result.text, 2048)
+            );
+            self.failure = Some((admission.recipe, message));
+        }
+        self.jobs.cancel();
+    }
+
+    fn release(&mut self, kind: usize) {
+        if let Some(reservation) = &mut self.reservations[kind] {
+            reservation.complete();
+        }
+    }
+
+    /// Record the end of a read whose worker reported it.
+    fn settle(&mut self, index: usize) {
+        let mut observation = self.jobs.join(index);
+        self.active -= 1;
+        self.release(self.admissions[index].1);
+        if observation.result.failed && !observation.result.cancelled {
+            self.fail(index, &observation);
+        }
+        self.complete(index, &mut observation);
+        if !self.ending()
+            && let Err(error) = self.accept(index, observation)
+        {
+            self.stop(error);
+        }
+    }
+
+    fn complete(&mut self, index: usize, observation: &mut Observation) {
+        if let Err(error) = self.owner.complete(&self.admissions[index].0, observation) {
+            self.stop(error);
+        }
+    }
+
+    /// Hand a read's reply to the program, within its byte limit.
+    fn accept(&mut self, index: usize, observation: Observation) -> Result<(), String> {
+        let recipe = self.admissions[index].0.recipe;
+        let reply = Reply {
+            text: observation.result.text,
+            data: observation.data,
+        };
+        let room = self.demand.max_reply_bytes.saturating_sub(self.captured);
+        self.captured += if self.demand.from_calls {
+            reply.call_payload_bytes(room)?
+        } else {
+            reply.retained_bytes(room)?
+        };
+        let reply = ResolvedReply { recipe, reply };
+        let Some(graph) = &mut self.graph else {
+            self.replies.push(reply);
+            return Ok(());
+        };
+        if observation.result.cancelled {
+            return Err("deferred graph read cancelled".into());
+        }
+        graph.driver.accept(reply)?;
+        self.completed |= 1 << recipe;
+        Ok(())
+    }
+
+    /// Start the first pending read that has capacity; whether one left the
+    /// queue, started or not.
+    fn start_next(
+        &mut self,
+        spawn: &mut impl FnMut(Task) -> std::io::Result<JoinHandle<Observation>>,
+    ) -> bool {
+        if self.active >= self.per_program {
+            return false;
+        }
+        let Some((position, kind, permit)) =
+            self.pending
+                .iter()
+                .enumerate()
+                .find_map(|(i, (request, _))| {
+                    let kind = request.kind();
+                    self.budgets[kind]
+                        .try_start()
+                        .map(|permit| (i, kind, permit))
+                })
+        else {
+            return false;
+        };
+        let (Request { recipe, call, work }, ready_at) = self.pending.remove(position);
+        let admission = Admission {
+            recipe,
+            call,
+            deferred: DeferredRead {
+                recipe,
+                stage: self.demand.stage,
+                demanded_at: self.demand.at,
+            },
+        };
+        if let Err(error) = self.owner.admit(&admission) {
+            self.stop(error);
+            return true;
+        }
+        let index = self.admissions.len();
+        self.admissions.push((admission, kind));
+        let cancel = self.jobs.cancel.clone();
+        let notify = self.send.clone();
+        let wake = self.budgets[kind].clone();
+        let also_wake = self.mixed.then(|| self.budgets[1 - kind].clone());
+        let task: Task = Box::new(move || {
+            // notify even if unexpected observation code panics, but not for
+            // a task that never ran.
+            let _completion = Completion {
+                index,
+                notify,
+                wake,
+                also_wake,
+            };
+            execute(work, &cancel, ready_at)
+        });
+        match spawn(task) {
+            Ok(handle) => {
+                self.jobs.jobs.push(Some(Job { handle, permit }));
+                self.active += 1;
+            }
+            Err(error) => {
+                self.jobs.jobs.push(None);
+                drop(permit);
+                self.release(kind);
+                let mut observation =
+                    Observation::not_started(format!("could not start read worker: {error}"));
+                self.fail(index, &observation);
+                self.complete(index, &mut observation);
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
