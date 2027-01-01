@@ -261,29 +261,13 @@ fn warm_304_keeps_rows_but_hides_unusable_pagination() {
         "link-invalid-target",
         "link-unsupported",
         "link-conflicting-next",
+        "link-other-collection",
+        "link-fragment",
+        "link-duplicate-page",
+        "link-mixed-cursor",
     ] {
         assert_unusable_link(phase);
     }
-}
-
-#[test]
-fn warm_304_rejects_next_for_another_collection() {
-    assert_unusable_link("link-other-collection");
-}
-
-#[test]
-fn warm_304_fragment_does_not_supply_a_page() {
-    assert_unusable_link("link-fragment");
-}
-
-#[test]
-fn warm_304_rejects_duplicate_decoded_page() {
-    assert_unusable_link("link-duplicate-page");
-}
-
-#[test]
-fn warm_304_rejects_page_with_cursor() {
-    assert_unusable_link("link-mixed-cursor");
 }
 
 fn assert_unusable_link(phase: &str) {

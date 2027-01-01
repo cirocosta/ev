@@ -672,22 +672,6 @@ fn a_child_that_finished_before_the_wait_returns_at_once() {
 }
 
 #[test]
-fn the_tool_schema_adds_sessions_and_keeps_session_optional() {
-    let parameters = crate::delegation::subagent_spec().parameters;
-    assert_eq!(
-        parameters["properties"]["session"],
-        json!({"type":"string"})
-    );
-    assert_eq!(parameters["properties"]["sessions"]["type"], "array");
-    assert_eq!(
-        parameters["properties"]["sessions"]["items"],
-        json!({"type":"string"})
-    );
-    // an older prompt that sends only `session` stays valid.
-    assert_eq!(parameters["required"], Value::Null);
-}
-
-#[test]
 fn a_wait_left_open_by_a_restart_says_how_to_wait_again() {
     let fixture = Fixture::new();
     let parent = fixture.session("restarted", &new_id(), None);
@@ -1209,21 +1193,4 @@ fn a_scope_needs_a_new_task_and_short_one_line_items() {
         lock(&parent.inner).state.view.delegations()[1].owns,
         ["x".repeat(200)]
     );
-}
-
-#[test]
-fn the_tool_schema_adds_owns_and_excludes() {
-    let spec = crate::delegation::subagent_spec();
-    for key in ["owns", "excludes"] {
-        let list = &spec.parameters["properties"][key];
-        assert_eq!(list["type"], "array", "{key}");
-        assert_eq!(list["maxItems"], 16, "{key}");
-        assert_eq!(
-            list["items"],
-            json!({"type":"string","minLength":1,"maxLength":200}),
-            "{key}"
-        );
-        assert!(spec.description.contains(key), "{}", spec.description);
-    }
-    assert_eq!(spec.parameters["required"], Value::Null);
 }

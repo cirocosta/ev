@@ -336,33 +336,21 @@ fn stale_takeovers_do_not_repair_unrelated_writes() {
 }
 
 #[test]
-fn a_repeated_goal_set_starts_one_goal() {
-    let (root, manager, session) = goal_fixture();
-    let id = new_id();
-    let set = json!({"action":"set","id":id,"objective":"Run the check"});
-    session.goal("client", set.clone()).unwrap();
-    session.goal("client", set).unwrap();
-    let events = session.events();
-    assert_eq!(kinds(&events, "goal"), 1);
-    assert_eq!(session.info()["goal"]["id"], json!(id));
-    let other = json!({"action":"set","id":id,"objective":"Something else"});
-    let error = session.goal("client", other).unwrap_err();
-    assert_eq!(error.code, ErrorCode::Conflict);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn a_goal_retry_compares_the_original_objective_and_budget() {
     let (root, manager, session) = goal_fixture();
     let set = json!({"action":"set","id":new_id(),"objective":"Run the check","token_budget":20});
     session.goal("client", set.clone()).unwrap();
-    let mut other = set.clone();
-    other["token_budget"] = json!(30);
-    assert_eq!(
-        session.goal("client", other).unwrap_err().code,
-        ErrorCode::Conflict
-    );
+    for (field, value) in [
+        ("token_budget", json!(30)),
+        ("objective", json!("Something else")),
+    ] {
+        let mut other = set.clone();
+        other[field] = value;
+        assert_eq!(
+            session.goal("client", other).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+    }
     session
         .goal(
             "client",

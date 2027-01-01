@@ -392,35 +392,6 @@ fn companion_is_tool_free_durable_and_does_not_regenerate_unchanged_sources() {
     cleanup(root, manager, background);
 }
 #[test]
-fn durable_pending_reply_publishes_after_restart_without_provider_or_budget() {
-    let script = Script::default();
-    let (root, manager, background) = fixture(script.clone(), 0);
-    let session = source_session(&manager, &root);
-    let id = text(&session.info(), "id").to_owned();
-    let companion = background.companion(&id).unwrap();
-    let observation = json!({"companion":ev_protocol::companion_id(&id),"exchange":"pending","base":0,"through":2,"label":{"title":"Ready","state":"working"},"milestones":[]});
-    lock(&companion).append("companion.exchange","companion_exchange",json!({"input":"source batch","reply":{"role":"assistant","text":"recorded"},"usage":{},"observation":observation})).unwrap();
-    drop(companion);
-    background.shutdown().unwrap();
-    let replacement = Background::with_config(
-        manager.clone(),
-        background.results.clone(),
-        BackgroundConfig {
-            policy: Some(Arc::new(|_| {
-                Ok(RolePolicy {
-                    enabled: true,
-                    budget: 0,
-                })
-            })),
-            ..Default::default()
-        },
-    );
-    let label = replacement.observe(&id, &AtomicBool::new(false)).unwrap();
-    assert_eq!(label["title"], "Ready");
-    assert_eq!(lock(&script.requests).len(), 0);
-    cleanup(root, manager, replacement);
-}
-#[test]
 fn disabled_policy_skips_later_targets_without_storing_retry_errors() {
     let enabled = Arc::new(AtomicBool::new(true));
     let script = Script {
@@ -1883,7 +1854,8 @@ fn a_reply_published_after_a_restart_keeps_its_call() {
             ..Default::default()
         },
     );
-    replacement.observe(&id, &AtomicBool::new(false)).unwrap();
+    let label = replacement.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert_eq!(label["title"], "Ready");
     assert_eq!(lock(&script.requests).len(), 0);
     let usage = json!({"input_tokens":7,"output_tokens":3});
     assert_eq!(

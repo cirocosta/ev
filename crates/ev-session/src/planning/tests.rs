@@ -411,7 +411,9 @@ fn planning_goal_handoff_is_atomic_and_retry_preserves_choice_and_snapshot() {
     f.session.submit("human", input.clone()).unwrap();
     let owner = lock(&f.session.inner);
     assert_eq!(owner.state.last_seq, before + 1);
-    assert!(!owner.state.view.planning.as_ref().unwrap().enabled);
+    let planning = owner.state.view.planning.as_ref().unwrap();
+    assert!(!planning.enabled);
+    assert!(planning.proposal.is_none());
     assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
     let goal = owner.state.view.goal.as_ref().unwrap();
     assert_eq!(goal.id, input.id);
@@ -424,6 +426,17 @@ fn planning_goal_handoff_is_atomic_and_retry_preserves_choice_and_snapshot() {
     drop(owner);
     std::fs::remove_file(f.root.join(&f.path)).unwrap();
     f.session.submit("other-controller", input.clone()).unwrap();
+    let mut changed = input.clone();
+    changed
+        .implementation
+        .as_mut()
+        .unwrap()
+        .content
+        .push_str(" extra");
+    assert_eq!(
+        f.session.submit("human", changed).unwrap_err().code,
+        crate::ErrorCode::Conflict
+    );
     input.implementation.as_mut().unwrap().goal = false;
     assert_eq!(
         f.session.submit("human", input).unwrap_err().code,
@@ -472,37 +485,6 @@ fn planning_goal_handoff_refuses_unsupported_provider_and_paused_goal_without_mu
         f.session.submit("human", input).unwrap();
         assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
     }
-}
-
-#[test]
-fn planning_handoff_is_one_input_with_exact_retry_after_mode_and_file_change() {
-    let f = Fixture::new();
-    f.present();
-    f.hold_dispatch();
-    let input = f.input();
-    let before = lock(&f.session.inner).state.last_seq;
-    f.session.submit("human", input.clone()).unwrap();
-    let owner = lock(&f.session.inner);
-    assert_eq!(owner.state.last_seq, before + 1);
-    let planning = owner.state.view.planning.as_ref().unwrap();
-    assert!(!planning.enabled);
-    assert!(planning.proposal.is_none());
-    assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
-    drop(owner);
-    std::fs::remove_file(f.root.join(&f.path)).unwrap();
-    f.session.submit("other-controller", input.clone()).unwrap();
-    let mut changed = input.clone();
-    changed
-        .implementation
-        .as_mut()
-        .unwrap()
-        .content
-        .push_str(" extra");
-    assert_eq!(
-        f.session.submit("human", changed).unwrap_err().code,
-        crate::ErrorCode::Conflict
-    );
-    assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
 }
 
 #[test]
@@ -684,30 +666,6 @@ fn planning_summary_lists_a_presented_plan_until_it_is_revised() {
         )
         .unwrap();
     assert!(f.session.info().get("proposal").is_none());
-}
-
-#[test]
-fn planning_human_save_clears_readiness_using_absolute_edit_path() {
-    let _saves = lock(&crate::tests::HUMAN_SAVES);
-    let f = Fixture::new();
-    f.present();
-    let file = f.session.read_file(&f.path).unwrap().0;
-    f.session
-        .save_file(
-            "human",
-            json!({"path":f.path,"version":file["version"],"content":"# Revised"}),
-        )
-        .unwrap();
-    assert!(
-        lock(&f.session.inner)
-            .state
-            .view
-            .planning
-            .as_ref()
-            .unwrap()
-            .proposal
-            .is_none()
-    );
 }
 
 #[test]

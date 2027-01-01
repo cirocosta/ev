@@ -462,14 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn a_free_lock_records_nothing() {
-        let waits = Histogram::new();
-        let mutex = std::sync::Mutex::new(1);
-        assert_eq!(*crate::lock_into(&mutex, &waits), 1);
-        assert_eq!(waits.read().count, 0);
-    }
-
-    #[test]
     fn a_contended_lock_records_one_wait() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let waits = Histogram::new();

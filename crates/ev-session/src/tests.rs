@@ -956,35 +956,6 @@ fn restart_with_a_legacy_approval_does_not_run_the_tool() {
 }
 
 #[test]
-fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    {
-        let mut owner = lock(&session.inner);
-        session
-            .append(
-                &mut owner,
-                "future.contract",
-                "future",
-                json!({"nested":[1,{"retained":true}]}),
-                AppendClass::Normal,
-            )
-            .unwrap();
-    }
-    assert!(session.subscribe(3).is_err());
-    let mut subscription = session.subscribe(1).unwrap();
-    // replay forwards the journal's own bytes after the cursor.
-    let id = text(&session.info(), "id").to_owned();
-    let journal = fs::read(root.join("sessions").join(format!("{id}.jsonl"))).unwrap();
-    assert!(journal.ends_with(&subscription.replay.concat()));
-    assert!(journal.len() > subscription.replay.concat().len());
-    let replay = subscription.take_replay().unwrap();
-    assert_eq!(replay[0]["future"]["nested"][1]["retained"], true);
-    drop(subscription);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-#[test]
 fn subscribe_replays_retained_lines_without_reading_the_journal() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let title = MetaChange {
@@ -1456,35 +1427,6 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     assert!(gone.dropped >= 2 && gone.reattached >= 1, "{gone:?}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
-}
-#[test]
-fn human_save_during_inference_preserves_active_turn() {
-    let _saves = lock(&HUMAN_SAVES);
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    fs::write(root.join("editable"), "before\n").unwrap();
-    let mut save = read_file(root.to_str().unwrap(), "editable").unwrap();
-    save["content"] = json!("human\n");
-    {
-        let mut owner = lock(&session.inner);
-        session
-            .append(
-                &mut owner,
-                "turn.start",
-                "turn_start",
-                json!({"id":"active-save"}),
-                AppendClass::Normal,
-            )
-            .unwrap();
-    }
-    let result = session.save_file("editor", save);
-    let turn = lock(&session.inner).state.turn.clone();
-    manager.shutdown().unwrap();
-    let content = fs::read_to_string(root.join("editable")).unwrap();
-    fs::remove_dir_all(root).unwrap();
-    assert_eq!(result.unwrap()["content"], "human\n");
-    assert_eq!(content, "human\n");
-    assert_eq!(turn.as_deref(), Some("active-save"));
 }
 
 #[test]

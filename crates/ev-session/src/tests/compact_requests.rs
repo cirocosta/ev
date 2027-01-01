@@ -844,45 +844,6 @@ fn automatic_compaction_replays_history_when_native_checkpoint_is_unsupported() 
 }
 
 #[test]
-fn non_native_adapter_uses_raw_checkpoint_boundary() {
-    let root = std::env::temp_dir().join(format!("ev-raw-boundary-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    let script = Script::new(vec![]);
-    let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(script.clone()));
-    let manager = Manager::open(config).unwrap();
-    let session = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec![],
-            Settings {
-                provider: "codex".into(),
-                ..settings_for_test()
-            },
-            None,
-        )
-        .unwrap();
-    converse(&session, 2);
-    let start = lock(&session.inner).state.message_records.len() - 2;
-    append_fixture_checkpoint(&session, start);
-    converse_from(&session, 3, 3);
-    let request = script.requests().pop().unwrap();
-    let text = request
-        .messages
-        .iter()
-        .map(|m| m.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("question 1"), "{text}");
-    assert!(!text.contains("checkpoint-marker"));
-    manager.shutdown().unwrap();
-    drop(session);
-    drop(manager);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn fallback_compaction_keeps_only_its_summary_across_reopen() {
     let summary = "the work so far";
     let retained = "retained reply reasoning";

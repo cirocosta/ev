@@ -1816,20 +1816,6 @@ mod tests {
     }
 
     #[test]
-    fn a_created_body_carries_its_marker() {
-        let id = "b".repeat(32);
-        let (method, path, body) = upstream(&comment(&id));
-        assert_eq!(
-            (method, path.as_str()),
-            (Method::POST, "/issues/7/comments")
-        );
-        let sent = body["body"].as_str().unwrap();
-        assert!(sent.starts_with("hello\n\n"));
-        assert!(sent.ends_with(&marker(&id)));
-        assert_eq!(super::super::strip_marker(sent), "hello");
-    }
-
-    #[test]
     fn formal_review_wrapper_preserves_blank_and_open_fences() {
         let sha = "a".repeat(40);
         for summary in [

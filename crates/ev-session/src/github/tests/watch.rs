@@ -469,12 +469,8 @@ fn comment_opens_new_page(total: u64) {
 }
 
 #[test]
-fn twenty_comments_can_open_a_second_page() {
+fn a_new_comment_can_open_another_page() {
     comment_opens_new_page(20);
-}
-
-#[test]
-fn a_full_last_page_can_open_another_page() {
     comment_opens_new_page(39);
     comment_opens_new_page(40);
 }

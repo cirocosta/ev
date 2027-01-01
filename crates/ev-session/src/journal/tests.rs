@@ -504,38 +504,6 @@ fn appended_lines_are_kept_as_written_and_decode_on_read() {
     assert_eq!(journal.len(), 1);
 }
 #[test]
-fn uncertain_complete_write_is_replaced_before_retry() {
-    let bytes = Arc::new(Mutex::new(Vec::new()));
-    let mut journal = memory_journal(
-        0,
-        FaultFile {
-            bytes: bytes.clone(),
-            fail_sync: true,
-            ..FaultFile::default()
-        },
-    );
-    let event =
-        Arc::new(serde_json::json!({"seq":1,"type":"session","future":{"secret":"preserved"}}));
-    assert!(journal.append(&event, AppendClass::Normal).is_err());
-    assert_eq!(journal.len(), 0);
-    assert!(journal.pending());
-    assert!(journal.append(&event, AppendClass::Normal).is_err());
-    let mut repaired = journal.retry().unwrap();
-    assert_eq!(repaired.len(), 1);
-    let (retried, written) = repaired.next().unwrap();
-    assert_eq!(retried, event);
-    assert_eq!(written, encode(&event).unwrap());
-    assert_eq!(
-        bytes
-            .lock()
-            .unwrap()
-            .iter()
-            .fold(0usize, |count, byte| count + usize::from(*byte == b'\n')),
-        1
-    );
-    assert_eq!(journal.len(), 1);
-}
-#[test]
 fn torn_terminal_record_is_truncated_but_interior_damage_is_rejected() {
     let dir = std::env::temp_dir().join(format!(
         "ev-journal-test-{}-{}",

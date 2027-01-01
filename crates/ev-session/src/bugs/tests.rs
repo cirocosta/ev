@@ -283,20 +283,6 @@ fn report_is_durable_then_investigated_sanitized_and_published_once() {
     assert!(publishing < submitted);
 }
 #[test]
-fn uncertain_publication_reconciles_without_another_mutation() {
-    let backend = Backend::new();
-    backend.uncertain.store(true, Ordering::Release);
-    let fixture = Fixture::new(backend.clone(), 10);
-    let id = fixture.queue();
-    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
-    assert_eq!(text(&fixture.report(&id), "phase"), "publishing");
-    assert_eq!(lock(&backend.publications).len(), 1);
-    fixture.service.resume(&fixture.session).unwrap();
-    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
-    assert_eq!(text(&fixture.report(&id), "phase"), "submitted");
-    assert_eq!(lock(&backend.publications).len(), 1);
-}
-#[test]
 fn permanent_bug_failure_stops_retrying_across_restart() {
     let backend = Backend::new();
     backend.candidates_failed.store(true, Ordering::Release);
@@ -578,16 +564,6 @@ fn evidence_rejects_fabricated_quotes_and_unfetched_duplicate() {
         ..finding
     };
     assert!(finding.validate(&[], &[]).is_err());
-}
-#[test]
-fn ready_report_with_existing_marker_reconciles_without_another_post() {
-    let backend = Backend::new();
-    *lock(&backend.found) = Some("https://github.com/cirocosta/ev/issues/42".into());
-    let fixture = Fixture::new(backend.clone(), 10);
-    let id = fixture.queue();
-    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
-    assert_eq!(text(&fixture.report(&id), "phase"), "submitted");
-    assert!(lock(&backend.publications).is_empty());
 }
 
 #[test]

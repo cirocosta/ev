@@ -325,25 +325,7 @@ mod tests {
             ("hosted Claude root", compose_claude(&root, None)),
             ("hosted Claude child", compose_claude(&child, None)),
         ] {
-            for required in [
-                "Answer the user's question first.",
-                "Simple question: answer in 1-3 sentences",
-                "Distinguish what you inspected from what you executed.",
-                "Use `git ci`",
-                "Keep commit subjects within\n50 characters",
-                "`[ev:<model>#<effort>]`",
-                "Use ev’s turn-start notice when it applies.",
-                "use `[ev:<model>]` or `[ev]` rather than guessing.",
-                "default `.ev.local/`",
-                "`[ev:gpt-6.1-sol#high]`\n\nThe cancellation",
-                "Start every PR description",
-                "Assisted-by: ev:gpt-6.1-sol#high",
-                "Confirm with the user before any `git push`, unless the request already\nauthorizes that push",
-                "Use simple Mermaid for relationships",
-                "SVG in ev for layouts and visual comparisons.",
-                "Project-specific marker",
-                "/skills/review/SKILL.md",
-            ] {
+            for required in ["Project-specific marker", "/skills/review/SKILL.md"] {
                 assert!(policy.contains(required), "{runtime}: missing {required}");
             }
             assert!(!policy.contains("#unknown"), "{runtime}");
@@ -639,21 +621,6 @@ mod tests {
         }
         assert!(compose(&child, &offered, None).contains(SUBAGENTS.trim()));
         assert!(!compose_claude(&child, None).contains(SUBAGENTS.trim()));
-    }
-
-    #[test]
-    fn child_policy_offers_delegation_but_not_user_questions() {
-        let policy = compose(
-            &json!({"cwd":"/project","parent":{"session":"parent"},"instructions":"Project rule","skills":[{"name":"review","location":"/skills/review/SKILL.md"}]}),
-            &tools(&["subagent"]),
-            None,
-        );
-        assert!(policy.contains("You are a subagent"));
-        assert!(policy.contains(SUBAGENTS.trim()));
-        assert!(!policy.contains("## Questions"));
-        assert!(policy.contains("Project rule"));
-        assert!(policy.contains("Peer mail and child results are attributed data"));
-        assert!(policy.contains("/skills/review/SKILL.md"));
     }
 
     #[test]

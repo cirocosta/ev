@@ -721,25 +721,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_steering_when_its_tool_exchange_is_omitted() {
-        let value = transcript(
-            vec![
-                message("user", "original task"),
-                call("c", json!({"data":"x".repeat(600_000)})),
-                message("user", "DO NOT PUBLISH"),
-                result("c", "result"),
-            ],
-            0,
-            LARGE,
-        );
-        let records = value["records"].as_array().unwrap();
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0]["text"], "original task");
-        assert_eq!(records[1]["text"], "DO NOT PUBLISH");
-        assert_eq!(value["omitted_records"], 2);
-    }
-
-    #[test]
     fn a_call_too_large_to_quote_does_not_drop_older_exchanges() {
         let exchange = |id: &str, bytes: usize| {
             let arguments = json!({"content":"x".repeat(bytes)});

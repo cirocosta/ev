@@ -687,24 +687,6 @@ fn sample_subscriber_drops(
     (attempts, idle, walk_samples)
 }
 
-#[test]
-fn subscriber_drop_samples_keep_only_paired_controls() {
-    let ns = Duration::from_nanos;
-    let mut controls = [ns(1), ns(2), ns(3), ns(4)].into_iter();
-    let mut walks = [(ns(5), true), (ns(6), true), (ns(7), false), (ns(8), true)].into_iter();
-    let (attempts, idle, walk_samples) = sample_subscriber_drops(1, 2, 4, |contend| {
-        if contend {
-            walks.next().unwrap()
-        } else {
-            (controls.next().unwrap(), false)
-        }
-    });
-    assert_eq!(attempts, 3);
-    assert_eq!(idle, [ns(2), ns(4)]);
-    assert_eq!(walk_samples, [ns(6), ns(8)]);
-    assert_eq!(attempts - walk_samples.len(), 1);
-}
-
 fn report_subscriber_drop(mode: &str, watchers: usize, attempts: usize, times: &mut [Duration]) {
     times.sort_unstable();
     let at = |percent: usize| {

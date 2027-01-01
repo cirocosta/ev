@@ -733,54 +733,34 @@ mod tests {
     }
 
     #[test]
-    fn local_resolve_width_eval() {
-        for (label, width) in [("baseline", 4), ("candidate", 8)] {
-            let (send, events) = mpsc::channel();
-            let mut owner = owner(&send);
-            let budget = Arc::new(ReadBudget::new(16, 64));
-            let (requests, gates): (Vec<_>, Vec<_>) = (0..8)
-                .map(|recipe| request(recipe, &send, false, 1))
-                .unzip();
-            let worker = thread::spawn(move || {
-                let demand = Demand::new(0, 1024);
-                if label == "candidate" {
-                    run(&mut owner, [&budget, &budget], requests.into(), demand)
-                } else {
-                    run_with(
-                        &mut owner,
-                        [&budget, &budget],
-                        requests,
-                        demand,
-                        4,
-                        |task| thread::Builder::new().spawn(task),
-                    )
-                }
-            });
-            let mut waves = 0;
-            for batch in gates.chunks(width) {
-                let mut started = 0;
-                while started < batch.len() {
-                    match events.recv_timeout(WATCHDOG).unwrap() {
-                        Event::Entered(_) => started += 1,
-                        Event::Admitted(_) | Event::Completed(_, false) => (),
-                        event => panic!("unexpected {event:?}"),
-                    }
-                }
-                for release in batch.iter().rev() {
-                    release.send(()).unwrap();
-                }
-                waves += 1;
+    fn eight_local_reads_run_at_once() {
+        let (send, events) = mpsc::channel();
+        let mut owner = owner(&send);
+        let budget = Arc::new(ReadBudget::new(16, 64));
+        let (requests, gates): (Vec<_>, Vec<_>) = (0..8)
+            .map(|recipe| request(recipe, &send, false, 1))
+            .unzip();
+        let worker = thread::spawn(move || {
+            let demand = Demand::new(0, 1024);
+            run(&mut owner, [&budget, &budget], requests.into(), demand)
+        });
+        // every read enters before one is let go.
+        let mut started = 0;
+        while started < gates.len() {
+            match events.recv_timeout(WATCHDOG).unwrap() {
+                Event::Entered(_) => started += 1,
+                Event::Admitted(_) => (),
+                event => panic!("unexpected {event:?}"),
             }
-            let replies = worker.join().unwrap().unwrap();
-            // the coordinator returns completion order; Lisp resolves by recipe.
-            let mut recipes: Vec<_> = replies.iter().map(|r| r.recipe).collect();
-            recipes.sort_unstable();
-            assert_eq!(recipes, (0..8).collect::<Vec<_>>());
-            println!(
-                "local resolve {label}: reads={} configured_width={width} gated_waves={waves}",
-                replies.len()
-            );
         }
+        for release in gates.iter().rev() {
+            release.send(()).unwrap();
+        }
+        let replies = worker.join().unwrap().unwrap();
+        // the coordinator returns completion order; Lisp resolves by recipe.
+        let mut recipes: Vec<_> = replies.iter().map(|r| r.recipe).collect();
+        recipes.sort_unstable();
+        assert_eq!(recipes, (0..8).collect::<Vec<_>>());
     }
 
     #[test]
