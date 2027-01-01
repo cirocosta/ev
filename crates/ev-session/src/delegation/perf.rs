@@ -19,7 +19,6 @@ fn bench_server_delegation_resume() {
     records.push(json!({"type":"turn.start","turn_start":{"id":turn}}));
     records
         .push(json!({"type":"message","message":{"role":"user","input":perf::id(8),"text":"go"}}));
-    // finished first, as a parent that delegated for a while holds them.
     let children: Vec<_> = (0..150)
         .map(|n| ev_protocol::child_id(&id, &format!("call-{n}")))
         .collect();
@@ -32,7 +31,8 @@ fn bench_server_delegation_resume() {
             json!({"type":"delegation","delegation":{"action":"update","child":child,
                 "status":"running"}}),
         ]);
-        if n < 100 {
+        // all but the first finish before the last fifty start.
+        if (1..100).contains(&n) {
             records.push(json!({"type":"delegation","delegation":{"action":"update",
                 "child":child,"status":"done","text":report}}));
         }
@@ -47,19 +47,30 @@ fn bench_server_delegation_resume() {
     let manager = Manager::open(crate::Config::new(directory)).unwrap();
     let session = manager.get(&id).unwrap();
     let owner = lock(&session.inner);
-    for running in [0, 1, 10, 50] {
-        let unfinished = &children[children.len() - running..];
+    let last = |running: usize| (150 - running..150).collect::<Vec<_>>();
+    for (name, running) in [
+        ("none of 150 running", vec![]),
+        ("the last of 150 running", last(1)),
+        ("the last 10 running", last(10)),
+        ("the last 50 running", last(50)),
+        ("only the first running", vec![0]),
+        ("the first and last 10", [vec![0], last(10)].concat()),
+    ] {
+        let unfinished: Vec<_> = running.iter().map(|n| children[*n].as_str()).collect();
+        let expected: Vec<_> = unfinished
+            .iter()
+            .map(|child| start_intent(&owner, child).unwrap())
+            .collect();
         let samples = perf::repeat(2, 20, Duration::from_secs(1), || {
-            let wanted = unfinished.iter().map(String::as_str).collect();
             let timer = Timer::start();
-            let intents = black_box(start_intents(&owner, wanted));
+            let intents = black_box(start_intents(&owner, unfinished.iter().copied().collect()));
             let sample = timer.stop();
-            assert_eq!(intents.len(), running);
+            assert_eq!(intents, expected);
             sample
         });
         perf::report(
             "delegation.resume",
-            &format!("{running} of 150 running"),
+            name,
             records.len() as u64,
             bytes.len() as u64,
             &samples,
