@@ -7,6 +7,7 @@ use ev_protocol::command::{ExpectGoal, GoalGuard};
 use ev_protocol::model::{ToolCall, ToolSpec, Usage};
 use ev_tools::ToolResult;
 use serde::Deserialize;
+use std::collections::HashSet;
 
 /// The fields of a recorded change that only the server writes.
 const SERVER_FIELDS: [&str; 6] = [
@@ -593,64 +594,89 @@ pub(crate) fn goal_specs() -> [ToolSpec; 2] {
     }]
 }
 
+/// Why a turn that made no progress stalled, if it did.
 fn turn_stall(owner: &Inner) -> Option<&'static str> {
-    let mut has_output = false;
-    let mut continuation = false;
-    let mut command_failed = false;
-    let mut successes = std::collections::HashSet::new();
-    let mut failures = std::collections::HashSet::new();
+    let mut turn = TurnEvidence::default();
     for event in owner.journal.turn_records() {
-        match text(&event, "type") {
+        if turn.shows_progress(&event) {
+            return None;
+        }
+    }
+    if turn.command_failed {
+        Some("command_failure")
+    } else {
+        (turn.continuation && !turn.has_output).then_some("empty")
+    }
+}
+
+/// What the records of a turn say about its progress, read from the last
+/// to the first: a call's result comes before the call.
+#[derive(Default)]
+struct TurnEvidence {
+    has_output: bool,
+    continuation: bool,
+    command_failed: bool,
+    /// The calls whose results succeeded and failed.
+    successes: HashSet<String>,
+    failures: HashSet<String>,
+}
+impl TurnEvidence {
+    /// Add one record; true when it shows that a tool did its work.
+    fn shows_progress(&mut self, event: &Value) -> bool {
+        match text(event, "type") {
             "codemode.result" => {
                 let result = &event["codemode_result"];
-                command_failed |= failed_command(result);
-                if successful_tool(result) {
-                    return None;
-                }
+                self.command_failed |= failed_command(result);
                 if result["failed"] == true {
-                    failures.insert(text(result, "call").to_owned());
+                    self.failures.insert(text(result, "call").to_owned());
+                }
+                successful_tool(result)
+            }
+            "codemode.call" => {
+                self.note_call(&event["codemode_call"]["call"]);
+                false
+            }
+            "message" => self.message(&event["message"]),
+            _ => false,
+        }
+    }
+
+    fn message(&mut self, message: &Value) -> bool {
+        match text(message, "role") {
+            "user" => {
+                self.continuation |= text(message, "from") == ev_protocol::INPUT_FROM_GOAL;
+            }
+            "tool" => {
+                self.command_failed |= failed_command(message);
+                let id = text(message, "tool_call_id");
+                if successful_tool(message) {
+                    self.successes.insert(id.to_owned());
+                } else if message["failed"] == true && message["skipped"] != true {
+                    self.failures.insert(id.to_owned());
                 }
             }
-            "codemode.call" if text(&event["codemode_call"]["call"], "name") == "shell" => {
-                command_failed |= failures.contains(text(&event["codemode_call"]["call"], "id"));
-            }
-            "message" => {
-                let message = &event["message"];
-                match text(message, "role") {
-                    "user" => continuation |= text(message, "from") == ev_protocol::INPUT_FROM_GOAL,
-                    "tool" => {
-                        command_failed |= failed_command(message);
-                        if successful_tool(message) {
-                            successes.insert(text(message, "tool_call_id").to_owned());
-                        } else if message["failed"] == true && message["skipped"] != true {
-                            failures.insert(text(message, "tool_call_id").to_owned());
-                        }
+            "assistant" => {
+                let calls = message["tool_calls"].as_array();
+                let calls = calls.map(Vec::as_slice).unwrap_or_default();
+                self.has_output |= !text(message, "text").trim().is_empty() || !calls.is_empty();
+                for call in calls {
+                    // A script can handle a failed nested call and still return normally.
+                    if text(call, "name") != ev_protocol::CODEMODE_TOOL
+                        && self.successes.contains(text(call, "id"))
+                    {
+                        return true;
                     }
-                    "assistant" => {
-                        has_output |= !text(message, "text").trim().is_empty()
-                            || message["tool_calls"]
-                                .as_array()
-                                .is_some_and(|calls| !calls.is_empty());
-                        for call in message["tool_calls"].as_array().into_iter().flatten() {
-                            let id = text(call, "id");
-                            let name = text(call, "name");
-                            // A script can handle a failed nested call and still return normally.
-                            if name != ev_protocol::CODEMODE_TOOL && successes.contains(id) {
-                                return None;
-                            }
-                            command_failed |= name == "shell" && failures.contains(id);
-                        }
-                    }
-                    _ => {}
+                    self.note_call(call);
                 }
             }
             _ => {}
         }
+        false
     }
-    if command_failed {
-        Some("command_failure")
-    } else {
-        (continuation && !has_output).then_some("empty")
+
+    fn note_call(&mut self, call: &Value) {
+        self.command_failed |=
+            text(call, "name") == "shell" && self.failures.contains(text(call, "id"));
     }
 }
 
