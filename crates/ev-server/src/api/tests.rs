@@ -3510,7 +3510,6 @@ async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
         }
     }
 
-    let target = "question";
     let (root, mut app) = fixture(true);
     let name = "ask";
     let arguments = json!({"questions":[{"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]}]});
@@ -3590,7 +3589,7 @@ async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
             .status(),
         StatusCode::OK
     );
-    let first = wait_for(target).await[target]["id"].clone();
+    let first = wait_for("question").await["question"]["id"].clone();
     assert_eq!(
         command("desk", decision(&first, false, false))
             .await
@@ -3606,7 +3605,7 @@ async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
             .status(),
         StatusCode::OK
     );
-    let second = wait_for(target).await[target]["id"].clone();
+    let second = wait_for("question").await["question"]["id"].clone();
     assert_ne!(first, second);
     let sub = session.subscribe(0).unwrap();
     let control_frames = || {
@@ -3620,7 +3619,7 @@ async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
         .unwrap();
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     assert_eq!(value(stale).await["code"], "conflict");
-    assert_eq!(session.info()[target]["id"], second);
+    assert_eq!(session.info()["question"]["id"], second);
     assert_eq!(session.info()["controller"], "desk");
     assert_eq!(control_frames(), 0);
 
@@ -3636,16 +3635,14 @@ async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
         .unwrap();
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert_eq!(value(refused).await["code"], "not_controller");
-    if target == "question" {
-        let mut invalid = accepted.clone();
-        invalid["answers"] = json!([{"options":[99]}]);
-        assert_eq!(
-            command("phone", invalid).await.unwrap().status(),
-            StatusCode::BAD_REQUEST
-        );
-    }
+    let mut invalid = accepted.clone();
+    invalid["answers"] = json!([{"options":[99]}]);
+    assert_eq!(
+        command("phone", invalid).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(session.info()["controller"], "desk");
-    assert_eq!(session.info()[target]["id"], second);
+    assert_eq!(session.info()["question"]["id"], second);
     assert_eq!(control_frames(), 0);
     assert_eq!(
         command("phone", accepted.clone()).await.unwrap().status(),
@@ -3667,16 +3664,11 @@ async fn question_take_control_is_target_bound_and_receipts_do_not_claim() {
     );
     assert_eq!(session.info()["controller"], "desk");
     assert_eq!(control_frames(), 0);
-    let record = if target == "question" {
-        "answer"
-    } else {
-        "decision"
-    };
     assert_eq!(
         session
             .events()
             .iter()
-            .filter(|e| e["type"] == record)
+            .filter(|e| e["type"] == "answer")
             .count(),
         2
     );

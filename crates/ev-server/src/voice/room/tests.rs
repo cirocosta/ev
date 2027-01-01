@@ -601,13 +601,6 @@ async fn selected_server_bridges_duplex_and_ends_with_a_stalled_writer() {
     })
     .await
     .expect("delegation not committed while the writer was stalled");
-    // Switching the fixture's UI context cuts local capture before accepting
-    // any already-dispatched packet. A held packet is still tagged with B.
-    let mut capture_target = Some(selected.address);
-    assert_eq!(capture_target.take(), Some(selected.address));
-    let displayed = default.address;
-    assert_ne!((selected.address, packet.epoch), (displayed, packet.epoch));
-    assert!(capture_target.is_none());
     let (status, _) = call(
         &selected.app,
         "DELETE",

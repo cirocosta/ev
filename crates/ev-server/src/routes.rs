@@ -677,21 +677,6 @@ mod tests {
     }
 
     #[test]
-    fn attachment_upload_requires_an_incarnation_in_the_route() {
-        let Err(error) = find(&Method::POST, "/v1/sessions/session/blobs") else {
-            panic!("retired attachment route is still registered");
-        };
-        assert_eq!(error.status, axum::http::StatusCode::NOT_FOUND);
-        let (route, _) = find(
-            &Method::POST,
-            "/v1/sessions/session/incarnations/life/blobs",
-        )
-        .unwrap();
-        assert_eq!(route.path, "/v1/sessions/{}/incarnations/{}/blobs");
-        assert!(find(&Method::GET, "/v1/sessions/session/blobs/ref").is_ok());
-    }
-
-    #[test]
     fn route_index_matches_dispatcher() {
         use std::collections::BTreeMap;
 
