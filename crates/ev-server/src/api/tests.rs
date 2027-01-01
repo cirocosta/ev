@@ -1223,10 +1223,6 @@ async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(workspace.join("image.png"), bytes).unwrap();
     std::fs::write(outside.join("image.png"), bytes).unwrap();
-    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
-    std::fs::write(workspace.join("chart.SVG"), svg).unwrap();
-    std::fs::write(workspace.join("large.svg"), vec![0; 256 * 1024 + 1]).unwrap();
-    std::os::unix::fs::symlink(workspace.join("chart.SVG"), workspace.join("linked.svg")).unwrap();
     std::os::unix::fs::symlink(&workspace, &alias).unwrap();
     std::os::unix::fs::symlink(&outside, workspace.join("docs/linked")).unwrap();
     let id = "a".repeat(32);
@@ -1270,6 +1266,41 @@ async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads
         bytes
     );
 
+    let changed = request(
+        app.clone(),
+        "GET",
+        &format!("{route}&expected_root=/wrong-workspace"),
+        "",
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::CONFLICT);
+    assert_eq!(value(changed).await["error"], "The image workspace changed");
+
+    let linked = request(
+        app.clone(),
+        "GET",
+        &format!("/v1/sessions/{id}/document/image?expected_root={cwd}&path=docs/linked/image.png"),
+        "",
+    )
+    .await;
+    assert!(!linked.status().is_success());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_document_svg_is_bounded_opaque_bytes_from_its_own_workspace() {
+    let (root, app) = fixture(true);
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    std::fs::write(workspace.join("chart.SVG"), svg).unwrap();
+    std::fs::write(workspace.join("large.svg"), vec![0; 256 * 1024 + 1]).unwrap();
+    std::os::unix::fs::symlink(workspace.join("chart.SVG"), workspace.join("linked.svg")).unwrap();
+    let id = "a".repeat(32);
+    let created = json!({"id":id,"cwd":workspace}).to_string();
+    let created = request(app.clone(), "POST", "/v1/sessions", &created).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let cwd = app.sessions.get(&id).unwrap().cwd();
     let svg_route = format!("/v1/sessions/{id}/document/image?path=chart.SVG");
     let chart = request(
         app.clone(),
@@ -1300,25 +1331,6 @@ async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads
             "{path}"
         );
     }
-
-    let changed = request(
-        app.clone(),
-        "GET",
-        &format!("{route}&expected_root=/wrong-workspace"),
-        "",
-    )
-    .await;
-    assert_eq!(changed.status(), StatusCode::CONFLICT);
-    assert_eq!(value(changed).await["error"], "The image workspace changed");
-
-    let linked = request(
-        app.clone(),
-        "GET",
-        &format!("/v1/sessions/{id}/document/image?expected_root={cwd}&path=docs/linked/image.png"),
-        "",
-    )
-    .await;
-    assert!(!linked.status().is_success());
     app.sessions.shutdown().unwrap();
 }
 
