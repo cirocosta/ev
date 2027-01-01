@@ -5,6 +5,15 @@ use std::collections::BTreeMap;
 /// The realtime model for Codex subscription calls.
 pub const CODEX_REALTIME_MODEL: &str = "gpt-live-1.1-codex";
 
+/// The id of the connection that settings naming `provider` select.
+pub fn connection_id(provider: &str) -> &str {
+    if provider.is_empty() {
+        "codex"
+    } else {
+        provider
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Connection {

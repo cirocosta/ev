@@ -226,15 +226,13 @@ impl Session {
     }
     /// Whether `provider` names a connection that runs the Claude CLI.
     pub(crate) fn uses_claude(&self, provider: &str) -> bool {
-        self.config
-            .provider
-            .store()
-            .connection(if provider.is_empty() {
-                "codex"
-            } else {
-                provider
-            })
-            .is_ok_and(|connection| connection.adapter == "claude")
+        self.connection_adapter(provider).as_deref() == Some("claude")
+    }
+    /// The adapter of the connection `provider` selects, if it is known.
+    pub(crate) fn connection_adapter(&self, provider: &str) -> Option<String> {
+        let id = ev_protocol::providers::connection_id(provider);
+        let connection = self.config.provider.store().connection(id);
+        connection.ok().map(|connection| connection.adapter)
     }
     /// Start the worker of turn `id`, whose opening records are durable,
     /// under the owner's lock. The worker takes the lock once the caller
@@ -622,7 +620,7 @@ impl Session {
             specs.push(question_spec());
             specs.push(crate::async_questions::spec());
         }
-        if self.native_planning(session) {
+        if self.native_planning(text(&session["settings"], "provider")) {
             specs.push(crate::planning::spec());
         }
         specs.push(crate::delegation::subagent_spec());

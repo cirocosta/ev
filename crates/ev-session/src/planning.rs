@@ -79,20 +79,11 @@ impl Session {
         Ok((owner.state.last_seq, owner.journal.lineage.clone()))
     }
 
-    pub(crate) fn native_planning(&self, session: &serde_json::Value) -> bool {
-        if self.config.runtime.is_some() {
-            return true;
-        }
-        let provider = text(&session["settings"], "provider");
-        self.config
-            .provider
-            .store()
-            .connection(if provider.is_empty() {
-                "codex"
-            } else {
-                provider
-            })
-            .is_ok_and(|connection| connection.adapter != "claude")
+    pub(crate) fn native_planning(&self, provider: &str) -> bool {
+        self.config.runtime.is_some()
+            || self
+                .connection_adapter(provider)
+                .is_some_and(|adapter| adapter != "claude")
     }
 
     fn presentation_ready(owner: &Inner, turn: &str, cancel: &AtomicBool) -> Result<()> {
@@ -126,8 +117,9 @@ impl Session {
             }
             let _: Present = serde_json::from_value(call.arguments.clone())?;
             self.verify_workspace()?;
-            let session = lock(&self.inner).state.session.clone();
-            if !self.native_planning(&session) {
+            let provider =
+                text(&lock(&self.inner).state.session["settings"], "provider").to_owned();
+            if !self.native_planning(&provider) {
                 return Err(SessionError::conflict(
                     "present_plan is available only in supported native tool loops",
                 ));

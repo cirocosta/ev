@@ -839,12 +839,8 @@ impl AuthoritativeState {
     }
 
     fn checkpoint_matches(replay: &Value, provider: &str, model: &str) -> bool {
-        let provider = if provider.is_empty() {
-            "codex"
-        } else {
-            provider
-        };
-        text(replay, "provider") == provider && text(replay, "model") == model
+        text(replay, "provider") == crate::providers::connection_id(provider)
+            && text(replay, "model") == model
     }
 
     fn compaction(&self, target: ReplayTarget<'_>) -> (usize, Option<&Value>) {
@@ -2503,6 +2499,10 @@ impl AuthoritativeState {
         );
         self.message_records[self.diagram_index].make_mut()["text"] = json!(text);
     }
+    /// The bug report queued as `id`.
+    pub fn bug_report(&self, id: &str) -> Option<&Value> {
+        self.bug_reports.iter().find(|r| text(r, "id") == id)
+    }
     fn check_bug(&self, c: &Value) -> Result<()> {
         if !hex(text(c, "id"), 32) {
             return Err("bug report change needs a valid ID".into());
@@ -2510,11 +2510,7 @@ impl AuthoritativeState {
         if text(c, "action") == "queue" {
             return self.check_bug_queue(c);
         }
-        let r = self
-            .bug_reports
-            .iter()
-            .find(|r| text(r, "id") == text(c, "id"))
-            .ok_or("unknown bug report")?;
+        let r = self.bug_report(text(c, "id")).ok_or("unknown bug report")?;
         match text(c, "action") {
             "ready" | "dismissed" => {
                 if text(r, "phase") != "queued" || !present(c, "finding") {
@@ -2594,11 +2590,7 @@ impl AuthoritativeState {
         if text(request, "summary").len() > 200 || text(request, "details").len() > 4096 {
             return Err("summary must fit 200 UTF-8 bytes and details 4096 UTF-8 bytes".into());
         }
-        if self
-            .bug_reports
-            .iter()
-            .any(|r| text(r, "id") == text(c, "id"))
-        {
+        if self.bug_report(text(c, "id")).is_some() {
             return Err("bug report is already queued".into());
         }
         if self.bug_reports.len() >= 32 {

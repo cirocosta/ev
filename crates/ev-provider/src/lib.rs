@@ -372,7 +372,7 @@ impl Factory {
     ) -> Option<(String, String, bool)> {
         let captured = self
             .store()
-            .connection(session_connection_name(name))
+            .connection(ev_protocol::providers::connection_id(name))
             .ok()?;
         let model = selected_session_model(&captured, model)?.to_owned();
         let native_replay = captured.adapter == "codex";
@@ -387,7 +387,7 @@ impl Factory {
     ) -> Result<Box<dyn Provider>, Error> {
         check_cancel(cancel)?;
         let store = self.store();
-        let captured = store.connection(session_connection_name(name))?;
+        let captured = store.connection(ev_protocol::providers::connection_id(name))?;
         store.session_enabled(&captured)?;
         if captured.adapter == "claude" {
             return Err(Error::Protocol(
@@ -468,10 +468,6 @@ impl Factory {
         }
         Ok(Box::new(chat::Chat::new(cfg)?))
     }
-}
-
-fn session_connection_name(name: &str) -> &str {
-    if name.is_empty() { "codex" } else { name }
 }
 
 fn selected_session_model<'a>(

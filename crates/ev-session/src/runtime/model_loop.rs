@@ -87,11 +87,7 @@ impl Session {
         let compact = lock(&self.inner).compact_turn;
         self.verify_workspace()?;
         self.freeze_named_sources()?;
-        let connection = if settings.provider.is_empty() {
-            "codex"
-        } else {
-            &settings.provider
-        };
+        let connection = ev_protocol::providers::connection_id(&settings.provider);
         if self.config.runtime.is_none() {
             let store = self.config.provider.store();
             if let Ok(connection) = store.connection(connection)

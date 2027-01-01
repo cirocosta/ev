@@ -508,13 +508,7 @@ impl Session {
                 } else {
                     ev_protocol::authority::bug_report_id(source, &request.description())
                 };
-                if request.action != "status"
-                    && !owner
-                        .state
-                        .bug_reports
-                        .iter()
-                        .any(|report| text(report, "id") == id)
-                {
+                if request.action != "status" && owner.state.bug_report(&id).is_none() {
                     let turn = owner.state.turn.clone().ok_or_else(|| {
                         SessionError::conflict("bug reports need an active native turn")
                     })?;
@@ -527,17 +521,12 @@ impl Session {
                         AppendClass::Normal,
                     )?;
                 }
-                let report = owner
-                    .state
-                    .bug_reports
-                    .iter()
-                    .find(|report| text(report, "id") == id)
-                    .ok_or_else(|| {
-                        SessionError::new(
-                            ErrorCode::NotFound,
-                            "report_id was not found in this session",
-                        )
-                    })?;
+                let report = owner.state.bug_report(&id).ok_or_else(|| {
+                    SessionError::new(
+                        ErrorCode::NotFound,
+                        "report_id was not found in this session",
+                    )
+                })?;
                 status(report)
             };
             service.resume(self)?;
@@ -576,9 +565,7 @@ impl Session {
         }
         let report = owner
             .state
-            .bug_reports
-            .iter()
-            .find(|report| text(report, "id") == id)
+            .bug_report(id)
             .cloned()
             .ok_or_else(SessionError::not_found)?;
         let through = usize::try_from(report["through"].as_u64().unwrap_or_default())
@@ -621,12 +608,7 @@ impl Session {
     }
     fn begin_bug_attempt(&self, id: &str) -> Result<bool> {
         let mut owner = lock(&self.inner);
-        let Some(report) = owner
-            .state
-            .bug_reports
-            .iter()
-            .find(|report| text(report, "id") == id)
-        else {
+        let Some(report) = owner.state.bug_report(id) else {
             return Ok(false);
         };
         if finished(report) {
@@ -685,12 +667,7 @@ impl Session {
             &error
         };
         let mut owner = lock(&self.inner);
-        let Some(report) = owner
-            .state
-            .bug_reports
-            .iter()
-            .find(|report| text(report, "id") == id)
-        else {
+        let Some(report) = owner.state.bug_report(id) else {
             return Ok(());
         };
         if finished(report) {

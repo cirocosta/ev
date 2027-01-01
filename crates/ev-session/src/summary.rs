@@ -98,11 +98,8 @@ pub(super) fn summarize(
     object.insert("pending_bug_reports".into(), json!(bugs::pending(state)));
     object.insert("settled".into(), json!(unload::settled(state)));
     object.insert("activity".into(), json!(activity));
-    // an omitted provider selects the codex connection.
-    let provider = state.session["settings"]["provider"]
-        .as_str()
-        .filter(|p| !p.is_empty())
-        .unwrap_or("codex");
+    let provider =
+        ev_protocol::providers::connection_id(crate::text(&state.session["settings"], "provider"));
     object.insert("provider".into(), json!(provider));
     for field in ["model", "effort"] {
         object.insert(field.into(), state.session["settings"][field].clone());

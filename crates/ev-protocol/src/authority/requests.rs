@@ -129,10 +129,7 @@ impl RequestIndex {
         }
         let call = serde_json::from_str::<Reply>(line).ok()?.message.call;
         let settings = &self.state.session["settings"];
-        let provider = match text(settings, "provider") {
-            "" => "codex",
-            provider => provider,
-        };
+        let provider = crate::providers::connection_id(text(settings, "provider"));
         let target = ReplayTarget::new(provider, &call.model, true);
         let start = self.state.conversation_start(target);
         let summary = !text(&self.state.compact, "summary").is_empty();

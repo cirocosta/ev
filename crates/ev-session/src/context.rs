@@ -5,6 +5,7 @@ use crate::{
 };
 use ev_protocol::authority::{Conversation, DecodedMessages, MessageRecord};
 use ev_protocol::{Skill, model::Message};
+use serde::Deserialize as _;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -114,31 +115,23 @@ impl Session {
     )]
     pub(crate) fn prepare_context(&self, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
-        let (turn, catalog, messages, session) = {
+        let (turn, catalog, messages, provider) = {
             let mut owner = lock(&self.inner);
             let Some(turn) = owner.state.turn.clone() else {
                 return Ok(());
             };
-            let catalog: Vec<Skill> = serde_json::from_value(
-                owner
-                    .state
-                    .session
-                    .get("skills")
-                    .cloned()
-                    .unwrap_or(json!([])),
-            )?;
+            let session = &owner.state.session;
+            let catalog = session
+                .get("skills")
+                .map_or_else(|| Ok(Vec::new()), Vec::<Skill>::deserialize)?;
+            let provider = text(&session["settings"], "provider").to_owned();
             let Inner {
                 journal, requests, ..
             } = &mut *owner;
             requests.update(&turn, journal.lines());
-            (
-                turn,
-                catalog,
-                requests.messages.clone(),
-                owner.state.session.clone(),
-            )
+            (turn, catalog, requests.messages.clone(), provider)
         };
-        let native_planning = self.native_planning(&session);
+        let native_planning = self.native_planning(&provider);
         let input = messages
             .iter()
             .filter(|message| !text(&message.value, "input").is_empty())
