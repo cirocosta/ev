@@ -138,14 +138,18 @@ impl Session {
             (turn, catalog, messages, provider)
         };
         let native_planning = self.native_planning(&provider);
-        let input = messages
-            .iter()
-            .filter(|message| !text(&message.value, "input").is_empty())
-            .map(|message| text(&message.value, "text"))
-            .collect::<Vec<_>>()
-            .join("\n");
         let delivered = skill_bodies(&messages);
-        let mut bodies = requested_skills(&catalog, &input, &delivered, cancel)?;
+        let mut bodies = if catalog.is_empty() {
+            Vec::new()
+        } else {
+            let input = messages
+                .iter()
+                .filter(|message| !text(&message.value, "input").is_empty())
+                .map(|message| text(&message.value, "text"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            requested_skills(&catalog, &input, &delivered, cancel)?
+        };
         check_cancel(cancel)?;
         let mut owner = lock(&self.inner);
         if owner.stopping || owner.state.turn.as_deref() != Some(&turn) {
@@ -956,6 +960,43 @@ mod tests {
             ),
             NORMAL_PLANNING
         );
+    }
+    /// The skill paths that a turn with `input` is given, in a session whose
+    /// header has `skills`.
+    fn given(skills: Option<Value>, input: &str) -> Vec<String> {
+        let mut fixture = Fixture::new();
+        let mut header = json!({"id":new_id(),"cwd":fixture.root,"instructions":"test","settings":{"provider":"codex","model":"test-model"}});
+        if let Some(skills) = skills {
+            header["skills"] = skills;
+        }
+        fixture.session = fixture.manager.create_raw(header, Vec::new()).unwrap();
+        fixture.begin(input);
+        fixture
+            .session
+            .prepare_context(&AtomicBool::new(false))
+            .unwrap();
+        let owner = lock(&fixture.session.inner);
+        let messages = owner.journal.records(0);
+        let paths = messages.map(|event| text(&event["message"], "skill").to_owned());
+        paths.filter(|path| !path.is_empty()).collect()
+    }
+    #[test]
+    fn only_a_named_skill_of_the_catalog_is_given() {
+        let root = std::env::temp_dir().join(format!("ev-context-catalog-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("SKILL.md");
+        fs::write(&path, "Preserve the draft.").unwrap();
+        let catalog = json!([{"name":"draft","description":"draft safely","path":path}]);
+        let path = path.to_str().unwrap();
+        for input in ["Use $draft.", "caf\u{e9} \u{2192} $draft \u{2713}"] {
+            assert_eq!(given(Some(catalog.clone()), input), [path], "{input}");
+            assert!(given(Some(json!([])), input).is_empty(), "{input}");
+            assert!(given(None, input).is_empty(), "{input}");
+        }
+        for input in ["It costs $5, or $ 7.", "draft", "na\u{ef}ve"] {
+            assert!(given(Some(catalog.clone()), input).is_empty(), "{input}");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn selection_rejects_ambiguity_and_ignores_embedded_or_unknown_names() {
