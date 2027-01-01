@@ -684,10 +684,6 @@ impl Service {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep durable claim and dispatch order together"
-    )]
     async fn drive_queued(
         &self,
         mut record: Record,
@@ -698,53 +694,18 @@ impl Service {
         if write_cancelled(cancel) {
             return self.reject_cancelled(record).await.map(ControlFlow::Break);
         }
-        if stale && record.request.uses_startup_admission() {
-            let why = if record.request.kind == "pull.merge" {
-                "the merge could not be sent when it was asked for; nothing was sent"
-            } else {
-                "the server restarted long after this write was submitted; nothing was sent"
-            };
-            let error = SessionError::unavailable(why);
-            return self.reject(record, &error).await.map(ControlFlow::Break);
-        }
-        let (owner, name) = record.repository.split_once('/').unwrap_or_default();
-        let access = match self.access(owner, name).await {
+        let access = match self.admit_queued(&record, stale).await {
             Ok(access) => access,
-            Err(error) if definitive_error(&error) => {
+            Err(Refusal::Final(error)) => {
                 return self.reject(record, &error).await.map(ControlFlow::Break);
             }
-            Err(error) => return Err(retryable(error)),
+            Err(Refusal::Retry(error)) => return Err(retryable(error)),
         };
-        if access.credential != record.credential {
-            let error = SessionError::new(
-                ErrorCode::Forbidden,
-                "the server's GitHub credential or API address changed after this write was submitted; nothing was sent",
-            );
-            return self.reject(record, &error).await.map(ControlFlow::Break);
-        }
-        if !access.login.eq_ignore_ascii_case(&record.login) {
-            let error = SessionError::conflict("the GitHub account changed; nothing was sent");
-            return self.reject(record, &error).await.map(ControlFlow::Break);
-        }
-        if record.request.explicit_labels() || record.request.labeled_create() {
-            let check = if record.request.explicit_labels() {
-                self.label_target(&access, &record, record.request.number.unwrap_or_default())
-                    .await
-            } else {
-                self.label_permission(&access).await
-            };
-            if let Err(error) = check {
-                if definitive_error(&error) {
-                    return self.reject(record, &error).await.map(ControlFlow::Break);
-                }
-                return Err(retryable(error));
-            }
-            if record.request.explicit_labels() {
-                record.receipt = json!({"number": record.request.number});
-                record.label_steps = record.request.label_steps();
-                self.save(&record).await?;
-                return Ok(ControlFlow::Continue(record));
-            }
+        if record.request.explicit_labels() {
+            record.receipt = json!({"number": record.request.number});
+            record.label_steps = record.request.label_steps();
+            self.save(&record).await?;
+            return Ok(ControlFlow::Continue(record));
         }
         // Check runs can take several requests. Recheck the named merge
         // target after those reads so a retarget during them is not missed.
@@ -768,8 +729,57 @@ impl Service {
             return self.reject_cancelled(record).await.map(ControlFlow::Break);
         }
         *possibly_sent = true;
+        self.send_claimed(&access, record, cancel).await
+    }
+
+    /// The account that may send a queued write, checked against the one
+    /// that it was submitted with.
+    async fn admit_queued(
+        &self,
+        record: &Record,
+        stale: bool,
+    ) -> std::result::Result<Access, Refusal> {
+        let request = &record.request;
+        if stale && request.uses_startup_admission() {
+            let why = if request.kind == "pull.merge" {
+                "the merge could not be sent when it was asked for; nothing was sent"
+            } else {
+                "the server restarted long after this write was submitted; nothing was sent"
+            };
+            return Err(Refusal::Final(SessionError::unavailable(why)));
+        }
+        let (owner, name) = record.repository.split_once('/').unwrap_or_default();
+        let access = self.access(owner, name).await.map_err(Refusal::of)?;
+        if access.credential != record.credential {
+            return Err(Refusal::Final(SessionError::new(
+                ErrorCode::Forbidden,
+                "the server's GitHub credential or API address changed after this write was submitted; nothing was sent",
+            )));
+        }
+        if !access.login.eq_ignore_ascii_case(&record.login) {
+            return Err(Refusal::Final(SessionError::conflict(
+                "the GitHub account changed; nothing was sent",
+            )));
+        }
+        if request.explicit_labels() {
+            self.label_target(&access, record, request.number.unwrap_or_default())
+                .await
+                .map_err(Refusal::of)?;
+        } else if request.labeled_create() {
+            self.label_permission(&access).await.map_err(Refusal::of)?;
+        }
+        Ok(access)
+    }
+
+    /// Sends a write whose claim is saved, and records what GitHub answered.
+    async fn send_claimed(
+        &self,
+        access: &Access,
+        mut record: Record,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<ControlFlow<Record, Record>> {
         let mut not_sent = false;
-        match self.dispatch(&access, &record).await {
+        match self.dispatch(access, &record).await {
             Outcome::Applied(receipt) => {
                 record.phase = Phase::Applied;
                 record.receipt = receipt;
@@ -786,30 +796,9 @@ impl Service {
                 record.error = json!({"code": "unknown", "message": message});
             }
         }
-        self.save(&record).await.map_err(|mut error| {
-            if record.phase == Phase::Applied {
-                error.reason = Some(super::write_reason::APPLIED);
-                if record.pending_label_step().is_some() {
-                    let target = positive_number(&record.receipt)
-                        .map_or_else(String::new, |number| format!(" #{number}"));
-                    error.message = format!(
-                        "{}. GitHub created the pull request{target}; the label steps were not sent.",
-                        error.message
-                    );
-                    error.reason = Some(super::write_reason::CREATE_APPLIED_LABELS_UNSENT);
-                }
-            } else if record.phase == Phase::Rejected {
-                let message = super::text(&record.error, "message");
-                if not_sent {
-                    error.message = format!("{}. {message}", error.message);
-                    error.reason = Some(super::write_reason::NOT_SENT);
-                } else {
-                    error.message = format!("{}. GitHub refused the write: {message}", error.message);
-                    error.reason = Some(super::write_reason::REFUSED);
-                }
-            }
-            error
-        })?;
+        self.save(&record)
+            .await
+            .map_err(|error| unsaved_outcome(&record, not_sent, error))?;
         if record.phase != Phase::Unknown {
             if record.phase == Phase::Applied {
                 self.invalidate_after_write(&record);
@@ -818,10 +807,10 @@ impl Service {
                         tokio::select! {
                             biased;
                             () = ev_provider::cancelled(cancel) => (),
-                            () = self.verify_merged_base(&access, &mut record) => (),
+                            () = self.verify_merged_base(access, &mut record) => (),
                         }
                     } else {
-                        self.verify_merged_base(&access, &mut record).await;
+                        self.verify_merged_base(access, &mut record).await;
                     }
                 }
                 if record.pending_label_step().is_some() {
@@ -1744,6 +1733,50 @@ pub(super) fn definitive_error(error: &SessionError) -> bool {
         error.code,
         ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Invalid
     )
+}
+
+/// The error for an outcome that could not be saved, which says what GitHub
+/// did with the write.
+fn unsaved_outcome(record: &Record, not_sent: bool, mut error: SessionError) -> SessionError {
+    if record.phase == Phase::Applied {
+        error.reason = Some(super::write_reason::APPLIED);
+        if record.pending_label_step().is_some() {
+            let target = positive_number(&record.receipt)
+                .map_or_else(String::new, |number| format!(" #{number}"));
+            error.message = format!(
+                "{}. GitHub created the pull request{target}; the label steps were not sent.",
+                error.message
+            );
+            error.reason = Some(super::write_reason::CREATE_APPLIED_LABELS_UNSENT);
+        }
+    } else if record.phase == Phase::Rejected {
+        let message = super::text(&record.error, "message");
+        if not_sent {
+            error.message = format!("{}. {message}", error.message);
+            error.reason = Some(super::write_reason::NOT_SENT);
+        } else {
+            error.message = format!("{}. GitHub refused the write: {message}", error.message);
+            error.reason = Some(super::write_reason::REFUSED);
+        }
+    }
+    error
+}
+
+/// Why a queued write cannot be sent now.
+enum Refusal {
+    /// The write is rejected.
+    Final(SessionError),
+    /// The write stays queued for a later attempt.
+    Retry(SessionError),
+}
+impl Refusal {
+    fn of(error: SessionError) -> Self {
+        if definitive_error(&error) {
+            Self::Final(error)
+        } else {
+            Self::Retry(error)
+        }
+    }
 }
 
 /// An error for a write that stays queued: never a refusal, which a client
