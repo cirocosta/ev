@@ -249,6 +249,31 @@ impl Record {
             .iter()
             .position(|step| matches!(step.phase, LabelPhase::Queued | LabelPhase::Claimed))
     }
+
+    /// Record how a label step ended. A step that did not apply ends the
+    /// ones after it, and the last one ends the write.
+    fn finish_label_step(&mut self, index: usize, phase: LabelPhase, error: Value) {
+        self.label_steps[index].phase = phase;
+        self.label_steps[index].error = error.clone();
+        if phase != LabelPhase::Applied {
+            for step in &mut self.label_steps[index + 1..] {
+                step.phase = LabelPhase::Skipped;
+            }
+        }
+        if self.pending_label_step().is_none() {
+            self.finished = now();
+            if self.request.explicit_labels() {
+                self.phase = match phase {
+                    LabelPhase::Applied => Phase::Applied,
+                    LabelPhase::Rejected => Phase::Rejected,
+                    _ => Phase::Unknown,
+                };
+                self.error = error;
+            }
+        } else if self.request.explicit_labels() {
+            self.phase = Phase::Queued;
+        }
+    }
 }
 
 enum Outcome {
@@ -1018,26 +1043,7 @@ impl Service {
                     }
                 }
             };
-            record.label_steps[index].phase = phase;
-            record.label_steps[index].error = error.clone();
-            if phase != LabelPhase::Applied {
-                for step in &mut record.label_steps[index + 1..] {
-                    step.phase = LabelPhase::Skipped;
-                }
-            }
-            if record.pending_label_step().is_none() {
-                record.finished = now();
-                if record.request.explicit_labels() {
-                    record.phase = match phase {
-                        LabelPhase::Applied => Phase::Applied,
-                        LabelPhase::Rejected => Phase::Rejected,
-                        _ => Phase::Unknown,
-                    };
-                    record.error = error;
-                }
-            } else if record.request.explicit_labels() {
-                record.phase = Phase::Queued;
-            }
+            record.finish_label_step(index, phase, error);
             self.save(&record).await?;
             if record.turn_bound || record.request.kind != "issue.labels.update" {
                 self.invalidate_pull_list(&record.repository);
