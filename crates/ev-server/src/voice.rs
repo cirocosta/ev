@@ -482,6 +482,12 @@ impl VoiceHost for Host {
         }
     }
 }
+/// The event that ends a target's events in failure.
+const TARGET_ERROR: &str = "voice.target.error";
+fn report_error(sender: &mpsc::SyncSender<Arc<Value>>, error: &impl std::fmt::Display) {
+    let event = json!({"type":TARGET_ERROR,"error":error.to_string()});
+    let _ = sender.try_send(Arc::new(event));
+}
 fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error> {
     let mut subscription = session.subscribe(0)?;
     let replay = subscription.take_replay()?;
@@ -494,9 +500,7 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
     let stopped = cancel.clone();
     let thread = std::thread::spawn(move || {
         if let Err(error) = forward_local(&session, subscription, after, &sender, &stopped) {
-            let _ = sender.try_send(Arc::new(
-                json!({"type":"voice.target.error","error":error.to_string()}),
-            ));
+            report_error(&sender, &error);
         }
     });
     Ok(TargetEvents {
@@ -603,9 +607,7 @@ fn remote_events(
         {
             Ok(runtime) => runtime,
             Err(error) => {
-                let _ = sender.try_send(Arc::new(
-                    json!({"type":"voice.target.error","error":error.to_string()}),
-                ));
+                report_error(&sender, &error);
                 return;
             }
         };
@@ -626,9 +628,7 @@ fn remote_events(
             }
         }));
         if let Err(error) = result {
-            let _ = sender.try_send(Arc::new(
-                json!({"type":"voice.target.error","error":error.to_string()}),
-            ));
+            report_error(&sender, &error);
         }
     });
     let guard = RemoteGuard {
@@ -649,7 +649,7 @@ fn remote_events(
                     guard: Box::new(guard),
                 });
             }
-            Ok(event) if event["type"] == "voice.target.error" => {
+            Ok(event) if event["type"] == TARGET_ERROR => {
                 return Err(event["error"]
                     .as_str()
                     .unwrap_or("remote voice target failed")
