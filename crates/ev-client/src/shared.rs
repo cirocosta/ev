@@ -909,7 +909,7 @@ impl Transport {
         Ok(Arc::from(reply.body.as_ref()))
     }
 
-    /// Bounded encoded raster bytes, with the captured workspace root
+    /// Bounded encoded image bytes, with the captured workspace root
     /// checked by the server before it opens the asset.
     pub async fn image(&self, session: &str, root: &str, path: &str) -> Result<Arc<[u8]>, Error> {
         use crate::file::{IMAGE_TIMEOUT, MAX_IMAGE_BYTES};
@@ -922,9 +922,15 @@ impl Transport {
             escape(root),
         );
         let request = self.request(reqwest::Method::GET, &route);
-        let reply = self
-            .exchange_within(request, MAX_IMAGE_BYTES, IMAGE_TIMEOUT)
-            .await?;
+        let limit = if path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+        {
+            256 * 1024
+        } else {
+            MAX_IMAGE_BYTES
+        };
+        let reply = self.exchange_within(request, limit, IMAGE_TIMEOUT).await?;
         if reply.status != 200 {
             return Err(refusal(reply.status, &reply.body));
         }

@@ -210,8 +210,9 @@ the file. Use the same command to return to the source.
   editor draft intact. A failed read can leave the last rendering on
   screen. Closing the editor leaves the preview on the saved file.
 * **Pictures** in Markdown resolve relative to the document inside the
-  owning workspace. Desk previews up to eight distinct image paths per
-  document (PNG, JPEG, GIF or WebP). It does not fetch web images.
+  owning workspace. Desk previews up to sixteen distinct image paths per
+  document (PNG, JPEG, GIF, WebP or bounded static SVG). It does not fetch
+  web images or external SVG resources.
   Open a child session in its own tab to
   see its workspace images. Click a picture to zoom. Esc returns.
 * **JSON** uses the same tab and the current draft. Click an object or

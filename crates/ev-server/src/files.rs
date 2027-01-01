@@ -577,6 +577,33 @@ pub(crate) fn image(root: &str, path: &str) -> Result<(Vec<u8>, &'static str), S
     read_image(file, usize::try_from(len).expect("checked image cap"))
 }
 
+pub(crate) fn document_image(
+    root: &str,
+    path: &str,
+) -> Result<(Vec<u8>, &'static str), ServerError> {
+    const MAX_SVG: u64 = 256 * 1024;
+    if !path
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+    {
+        return image(root, path);
+    }
+    let file = open(root, path, false)?;
+    let info = file.metadata()?;
+    if !info.is_file() || info.len() > MAX_SVG {
+        return Err(ServerError::invalid(
+            "open an ordinary SVG of at most 256 KiB",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SVG + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SVG {
+        return Err(ServerError::invalid("SVG exceeds 256 KiB"));
+    }
+    // Serve bytes to Desk's bounded renderer, not an active browser document.
+    Ok((bytes, "application/octet-stream"))
+}
+
 fn read_image(file: File, checked_len: usize) -> Result<(Vec<u8>, &'static str), ServerError> {
     // Leave room for the EOF probe. The checked stat length is only a
     // capacity hint; the opened file could change size before the read.

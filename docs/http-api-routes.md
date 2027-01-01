@@ -270,7 +270,7 @@ no patch. Ordinary editor requests keep their existing behavior.
 | `GET /v1/sessions/{id}/files/all` | client | List up to 50,000 working tree paths. |
 | `GET /v1/sessions/{id}/image` | client | Read a PNG, JPEG, GIF or WebP file. Limit 8 MiB. |
 | `GET /v1/sessions/{id}/document/file` | client | Preview workspace text by `path`. Returns content and version. Limit 2.5 MiB. |
-| `GET /v1/sessions/{id}/document/image` | client | Read a document image with `path` and `expected_root`. |
+| `GET /v1/sessions/{id}/document/image` | client | Read a document image with `path` and `expected_root`. Raster limit 8 MiB; `.svg` files are returned as opaque bytes, limited to 256 KiB. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/transcript` | client | Read a committed journal as UTF-8 JSONL. Limit 2.5 MiB. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/records` | client | Stream committed journal records after `after` in their stored form. |
 | `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` | client | Upload an image to a specific incarnation. |

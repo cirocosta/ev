@@ -1223,6 +1223,10 @@ async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(workspace.join("image.png"), bytes).unwrap();
     std::fs::write(outside.join("image.png"), bytes).unwrap();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    std::fs::write(workspace.join("chart.SVG"), svg).unwrap();
+    std::fs::write(workspace.join("large.svg"), vec![0; 256 * 1024 + 1]).unwrap();
+    std::os::unix::fs::symlink(workspace.join("chart.SVG"), workspace.join("linked.svg")).unwrap();
     std::os::unix::fs::symlink(&workspace, &alias).unwrap();
     std::os::unix::fs::symlink(&outside, workspace.join("docs/linked")).unwrap();
     let id = "a".repeat(32);
@@ -1265,6 +1269,37 @@ async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads
         to_bytes(checked.into_body(), 1024).await.unwrap().as_ref(),
         bytes
     );
+
+    let svg_route = format!("/v1/sessions/{id}/document/image?path=chart.SVG");
+    let chart = request(
+        app.clone(),
+        "GET",
+        &format!("{svg_route}&expected_root={cwd}"),
+        "",
+    )
+    .await;
+    assert_eq!(chart.status(), StatusCode::OK);
+    assert_eq!(chart.headers()["content-type"], "application/octet-stream");
+    assert_eq!(chart.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(chart.headers()["cache-control"], "no-store");
+    assert_eq!(
+        to_bytes(chart.into_body(), 1024).await.unwrap().as_ref(),
+        svg
+    );
+    for path in [
+        format!("{svg_route}&expected_root=/wrong-workspace"),
+        format!("/v1/sessions/{id}/image?path=chart.SVG"),
+        format!("/v1/sessions/{id}/document/image?expected_root={cwd}&path=linked.svg"),
+        format!("/v1/sessions/{id}/document/image?expected_root={cwd}&path=large.svg"),
+    ] {
+        assert!(
+            !request(app.clone(), "GET", &path, "")
+                .await
+                .status()
+                .is_success(),
+            "{path}"
+        );
+    }
 
     let changed = request(
         app.clone(),

@@ -8,6 +8,7 @@ pub const MAX_SOURCE: usize = 256 * 1024;
 const MAX_NODES: usize = 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_PATH: usize = 8192;
+const MAX_POINTS: usize = 16384;
 const MAX_PATH_TOTAL: usize = 32768;
 const MAX_SIDE: u32 = 1600;
 const MAX_PIXELS: u32 = 2_000_000;
@@ -419,7 +420,7 @@ fn validate_element(
         validate_attribute(node, attr)?;
         if matches!(attr.name(), "d" | "points") {
             *paths += attr.value().len();
-            if attr.value().len() > MAX_PATH || *paths > MAX_PATH_TOTAL {
+            if *paths > MAX_PATH_TOTAL {
                 return Err("SVG exceeds the path complexity limit".into());
             }
         }
@@ -431,6 +432,14 @@ fn validate_attribute(
     node: roxmltree::Node<'_, '_>,
     attr: roxmltree::Attribute<'_, '_>,
 ) -> Result<()> {
+    if attr.namespace().is_none() && matches!(attr.name(), "aria-label" | "role") {
+        // accessibility metadata does not participate in painting or references
+        return if attr.value().len() <= MAX_TEXT {
+            Ok(())
+        } else {
+            Err("SVG accessibility metadata exceeds the 4 KiB limit".into())
+        };
+    }
     if attr.namespace().is_some() || !allowed_attribute(attr.name()) {
         return Err(unsupported(
             node,
@@ -441,7 +450,12 @@ fn validate_attribute(
         ));
     }
     let value = attr.value();
-    if value.len() > MAX_PATH || (attr.name() == "stroke-dasharray" && value.len() > 256) {
+    let limit = match attr.name() {
+        "points" => MAX_POINTS,
+        "stroke-dasharray" => 256,
+        _ => MAX_PATH,
+    };
+    if value.len() > limit {
         return Err("SVG exceeds the attribute complexity limit".into());
     }
     // only exact fragment paint references; no CSS escapes, comments or imports.
