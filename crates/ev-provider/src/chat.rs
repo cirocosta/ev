@@ -573,7 +573,7 @@ fn mark(message: &mut Value) {
 /// Few compatible endpoints send `OpenAI`'s code for it, so each phrase is
 /// one that some endpoint uses and that names the length of the input.
 fn refuses_length(message: &str) -> bool {
-    const PHRASES: [&str; 10] = [
+    const PHRASES: [&str; 16] = [
         "context length",               // vLLM, OpenRouter, Together, LM Studio, Mistral
         "exceeds the context window",   // OpenAI
         "context window exceeds limit", // MiniMax
@@ -584,6 +584,12 @@ fn refuses_length(message: &str) -> bool {
         "maximum prompt length",        // xAI
         "maximum allowed input length", // Poolside
         "exceeded model token limit",   // Kimi
+        "token length too long",        // Kimi
+        "more than max tokens allowed", // Z.ai
+        "prompt exceeds max length",    // Z.ai
+        "prompt too long",              // Z.ai, Ollama
+        "range of input length",        // Alibaba
+        "message token length exceed",  // Alibaba
     ];
     let message = message.to_ascii_lowercase();
     // a token count alone could describe a minimum, which a summary cannot fix.
@@ -992,7 +998,24 @@ impl<'a> Stream<'a> {
             }
             "stop" | "tool_calls" => None,
             "length" => Some("chat completion reached its output token limit"),
-            "content_filter" => Some("chat completion was blocked by a content filter"),
+            "content_filter" | "sensitive" => {
+                Some("chat completion was blocked by a content filter")
+            }
+            // Z.ai answers a conversation that fills the window with this.
+            "model_context_window_exceeded" => {
+                return Err(Error::ContextLimit(
+                    "the conversation no longer fits this model".into(),
+                ));
+            }
+            // and one that it could not finish, which another attempt may.
+            "network_error" => {
+                return Err(Error::Provider {
+                    status: 0,
+                    code: "server_error".into(),
+                    message: "the provider lost its connection to the model".into(),
+                    retry_after: None,
+                });
+            }
             _ => Some("chat completion has no usable finish reason"),
         };
         if let Some(message) = invalid {
