@@ -941,30 +941,12 @@ impl Session {
         };
         let clock = Instant::now();
         let operation_cancel = AtomicBool::new(cancel.load(Ordering::Acquire));
-        let timed_out = AtomicBool::new(false);
         let mut spent = Usage::default();
-        let result = thread::scope(|scope| {
-            let (finished, receiver) = std::sync::mpsc::channel::<()>();
+        let (result, timed_out) = thread::scope(|scope| {
+            let (finished, running) = std::sync::mpsc::channel::<()>();
             let operation = &operation_cancel;
-            let timed_out = &timed_out;
-            scope.spawn(move || {
-                loop {
-                    // the deadline, or a recheck for an interrupt: this
-                    // flag has no signal of its own.
-                    let wait = deadline.saturating_sub(clock.elapsed()).min(crate::RECHECK);
-                    match receiver.recv_timeout(wait) {
-                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            if cancel.load(Ordering::Acquire) || clock.elapsed() >= deadline {
-                                timed_out.store(!cancel.load(Ordering::Acquire), Ordering::Release);
-                                operation.store(true, Ordering::Release);
-                                ev_provider::wake_cancelled();
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            let watcher =
+                scope.spawn(move || cancel_at(clock + deadline, &running, cancel, operation));
             let result = self.compact_inner(
                 compaction,
                 request,
@@ -974,12 +956,9 @@ impl Session {
                 cancel,
             );
             drop(finished);
-            result
+            (result, watcher.join().expect("compaction watcher panicked"))
         });
-        let result = if result.is_err()
-            && timed_out.load(Ordering::Acquire)
-            && !cancel.load(Ordering::Acquire)
-        {
+        let result = if result.is_err() && timed_out && !cancel.load(Ordering::Acquire) {
             Err(SessionError::unavailable(format!(
                 "compaction exceeded overall deadline of {timeout_ms} ms"
             )))
@@ -1023,10 +1002,9 @@ impl Session {
         cancel: &AtomicBool,
         turn_cancel: &AtomicBool,
     ) -> Result<ev_provider::Stats> {
+        let too_long = || SessionError::conflict("the conversation is too long to compact further");
         if request.messages.len() < 4 {
-            return Err(SessionError::conflict(
-                "the conversation is too long to compact further",
-            ));
+            return Err(too_long());
         }
         self.activity("compacting");
         let inherited = self.inherited(request);
@@ -1039,9 +1017,7 @@ impl Session {
         // a larger suffix can leave only an earlier summary to summarize.
         let earlier = request.messages.len() - inherited;
         if summary_only && suffix_start + records.len() <= earlier {
-            return Err(SessionError::conflict(
-                "the conversation is too long to compact further",
-            ));
+            return Err(too_long());
         }
         let keep = request.messages.len() - suffix_start;
         let mut prefix = request.clone();
@@ -1060,6 +1036,8 @@ impl Session {
                 self.activity("compacting");
             }
         };
+        let stopped = || cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire);
+        let cancelled = || SessionError::conflict("compaction cancelled");
         let named = lock(&self.inner).named_turn_sources.is_some();
         let native = if summary_only {
             Err(ev_provider::Error::CompactionUnsupported)
@@ -1072,14 +1050,10 @@ impl Session {
         };
         let response = match native {
             Ok(response) => response,
-            Err(error) if matches!(error.cause(), ev_provider::Error::Cancelled) => {
-                usage.add(error.usage());
-                return Err(SessionError::conflict("compaction cancelled"));
-            }
             Err(error) if matches!(error.cause(), ev_provider::Error::CompactionUnsupported) => {
                 usage.add(error.usage());
-                if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
-                    return Err(SessionError::conflict("compaction cancelled"));
+                if stopped() {
+                    return Err(cancelled());
                 }
                 let checkpoints = request.messages.len() - records.len() - inherited;
                 let latest_input = lock(&self.inner)
@@ -1104,7 +1078,10 @@ impl Session {
             }
             Err(error) => {
                 usage.add(error.usage());
-                return Err(SessionError::unavailable(error.to_string()));
+                return Err(match error.cause() {
+                    ev_provider::Error::Cancelled => cancelled(),
+                    _ => SessionError::unavailable(error.to_string()),
+                });
             }
         };
         usage.add(response.usage);
@@ -1114,8 +1091,8 @@ impl Session {
             ));
         }
         let mut owner = lock(&self.inner);
-        if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
-            return Err(SessionError::conflict("compaction cancelled"));
+        if stopped() {
+            return Err(cancelled());
         }
         // records appended while the provider compacted were not summarized.
         self.append(
@@ -1981,6 +1958,32 @@ impl Drop for WorkerCompletion {
         }
     }
 }
+
+/// Cancel `operation` when the turn is cancelled or at `deadline`, unless
+/// `running` disconnects first. Returns whether the deadline did it.
+fn cancel_at(
+    deadline: Instant,
+    running: &std::sync::mpsc::Receiver<()>,
+    turn: &AtomicBool,
+    operation: &AtomicBool,
+) -> bool {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        // the deadline, or a recheck for an interrupt: this flag has no
+        // signal of its own.
+        let left = deadline.saturating_duration_since(Instant::now());
+        if running.recv_timeout(left.min(crate::RECHECK)) != Err(RecvTimeoutError::Timeout) {
+            return false;
+        }
+        let interrupted = turn.load(Ordering::Acquire);
+        if interrupted || Instant::now() >= deadline {
+            operation.store(true, Ordering::Release);
+            ev_provider::wake_cancelled();
+            return !interrupted;
+        }
+    }
+}
+
 fn keep_boundary(messages: &[Arc<Message>], minimum: usize) -> usize {
     let mut start = messages.len().saturating_sub(minimum);
     loop {
