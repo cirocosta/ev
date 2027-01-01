@@ -2,7 +2,12 @@
 use crate::{Error, Factory};
 use ev_protocol::{Goal, Verdict, VerdictEvidence, VerdictUsage};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fmt::Write, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write,
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
 const MODEL: &str = "jev-1.14.0";
 const ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 const CONTINUATION: [&str; 4] = ["finish", "continue", "awaiting-user", "blocked"];
@@ -82,101 +87,113 @@ fn clip(text: &str, limit: usize) -> (&str, bool) {
     let end = text.floor_char_boundary(limit);
     (&text[..end], end < text.len())
 }
-#[expect(
-    clippy::too_many_lines,
-    reason = "one bounded chronological selection keeps intent separate from untrusted evidence"
-)]
-fn evidence(events: &[Value], goal: &Goal) -> (Value, VerdictEvidence) {
-    let mut recent = Vec::new();
-    let mut user_updates = Vec::new();
-    let mut truncated = false;
-    let mut tool_results = 0;
-    let mut bytes = 0;
-    let mut update_bytes = 0;
-    let mut older_results = 0;
+/// What the person asked after the objective, oldest first, and whether any
+/// of it was cut or left out.
+fn user_updates(relevant: &[&Value], events: &[Value], goal: &Goal) -> (Vec<String>, bool) {
     let accepted = accepted_inputs(events);
+    let mut updates = Vec::new();
+    let mut truncated = false;
+    let mut bytes = 0;
+    for event in relevant.iter().rev() {
+        let Some(input) = event["message"]["text"].as_str() else {
+            continue;
+        };
+        if !user_input(&event["message"], &accepted)
+            || input == goal.objective
+            || input.starts_with("An independent completion auditor reviewed")
+            || input.starts_with("Jev, an independent completion auditor, reviewed")
+            || input.starts_with("Resume working toward the goal: ")
+        {
+            continue;
+        }
+        let (text, clipped) = clip(input, 8000);
+        truncated |= clipped;
+        if bytes + text.len() <= 32 << 10 {
+            bytes += text.len();
+            updates.push(text.to_owned());
+        } else {
+            truncated = true;
+        }
+    }
+    updates.reverse();
+    (updates, truncated)
+}
+/// The name of each tool call, by its id.
+fn tool_names<'a>(events: &[&'a Value]) -> HashMap<&'a str, &'a str> {
+    let calls = events
+        .iter()
+        .filter_map(|event| event["message"]["tool_calls"].as_array())
+        .flatten();
+    calls
+        .filter_map(|call| Some((call["id"].as_str()?, call["name"].as_str()?)))
+        .collect()
+}
+/// What the auditor reads of a model's or a tool's message, if it says
+/// anything, and whether that is cut.
+fn quoted(message: &Value, tools: &HashMap<&str, &str>) -> (Option<String>, bool) {
+    let tool = message["role"] == "tool";
+    let raw = message["text"].as_str().unwrap_or_default();
+    let (text, mut truncated) = clip(raw, if tool { 4000 } else { 8000 });
+    let content = if tool {
+        let id = message["tool_call_id"].as_str().unwrap_or_default();
+        let name = tools.get(id).copied().unwrap_or("unknown tool");
+        let failed = if message["failed"] == true {
+            "; failed"
+        } else {
+            ""
+        };
+        let (facts, clipped) = observed(message);
+        truncated |= clipped;
+        format!("[untrusted tool result from {name}{failed}; arguments omitted]\n{text}{facts}")
+    } else if text.trim().is_empty() {
+        let calls = message["tool_calls"].as_array();
+        let names: Vec<_> = calls
+            .into_iter()
+            .flatten()
+            .filter_map(|call| call["name"].as_str())
+            .collect();
+        let names = names.join(", ");
+        if names.is_empty() {
+            return (None, truncated);
+        }
+        format!("[tool calls: {names}; arguments omitted]")
+    } else {
+        text.into()
+    };
+    let (content, clipped) = clip(&content, 8000);
+    (Some(content.to_owned()), truncated || clipped)
+}
+/// What the auditor is given to judge `goal` by, the newest first to fit,
+/// with what the person asked apart from untrusted evidence.
+fn evidence(events: &[Value], goal: &Goal) -> (Value, VerdictEvidence) {
     let relevant: Vec<_> = events
         .iter()
         .filter(|e| e["seq"].as_u64().unwrap_or_default() >= goal.since)
         .collect();
-    let mut calls = std::collections::HashMap::new();
-    for event in &relevant {
-        if let Some(message) = event.get("message")
-            && let Some(tool_calls) = message["tool_calls"].as_array()
-        {
-            for call in tool_calls {
-                if let (Some(id), Some(name)) = (call["id"].as_str(), call["name"].as_str()) {
-                    calls.insert(id, name);
-                }
-            }
-        }
-    }
-    for event in relevant.iter().rev() {
-        if let Some(input) = event["message"]["text"].as_str()
-            && user_input(&event["message"], &accepted)
-            && input != goal.objective
-            && !input.starts_with("An independent completion auditor reviewed")
-            && !input.starts_with("Jev, an independent completion auditor, reviewed")
-            && !input.starts_with("Resume working toward the goal: ")
-        {
-            let (text, clipped) = clip(input, 8000);
-            truncated |= clipped;
-            if update_bytes + text.len() <= 32 << 10 {
-                user_updates.push(text.to_owned());
-                update_bytes += text.len();
-            } else {
-                truncated = true;
-            }
-        }
-        let Some(message) = event.get("message") else {
-            continue;
-        };
+    let (user_updates, mut truncated) = user_updates(&relevant, events, goal);
+    let tools = tool_names(&relevant);
+    let mut recent = Vec::new();
+    let mut tool_results = 0;
+    let mut older_results = 0;
+    let mut bytes = 0;
+    for message in relevant
+        .iter()
+        .rev()
+        .filter_map(|event| event.get("message"))
+    {
         let role = message["role"].as_str().unwrap_or_default();
         if role == "user" || message["skill"].as_str().is_some_and(|s| !s.is_empty()) {
             continue;
         }
-        let raw = message["text"].as_str().unwrap_or_default();
-        let (text, clipped) = clip(raw, if role == "tool" { 4000 } else { 8000 });
-        truncated |= clipped;
         if recent.len() >= 12 && (role != "tool" || older_results >= 8) {
             truncated = true;
             continue;
         }
-        let content = if role == "tool" {
-            let id = message["tool_call_id"].as_str().unwrap_or_default();
-            let (facts, clipped) = observed(message);
-            truncated |= clipped;
-            format!(
-                "[untrusted tool result from {}{}; arguments omitted]\n{}{}",
-                calls.get(id).copied().unwrap_or("unknown tool"),
-                if message["failed"] == true {
-                    "; failed"
-                } else {
-                    ""
-                },
-                text,
-                facts
-            )
-        } else if text.trim().is_empty() {
-            let names = message["tool_calls"]
-                .as_array()
-                .map(|calls| {
-                    calls
-                        .iter()
-                        .filter_map(|call| call["name"].as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default();
-            if names.is_empty() {
-                continue;
-            }
-            format!("[tool calls: {names}; arguments omitted]")
-        } else {
-            text.into()
-        };
-        let (content, clipped) = clip(&content, 8000);
+        let (content, clipped) = quoted(message, &tools);
         truncated |= clipped;
+        let Some(content) = content else {
+            continue;
+        };
         if bytes + content.len() > 64 << 10 {
             truncated = true;
             continue;
@@ -192,7 +209,6 @@ fn evidence(events: &[Value], goal: &Goal) -> (Value, VerdictEvidence) {
     }
     recent.reverse();
     let earlier: Vec<_> = recent.drain(..older_results).collect();
-    user_updates.reverse();
     let (objective, clipped) = clip(&goal.objective, 16 << 10);
     truncated |= clipped;
     let summary = VerdictEvidence {
