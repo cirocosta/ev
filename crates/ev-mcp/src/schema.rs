@@ -25,7 +25,7 @@ const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
 /// are offered together, and the description says how they combine.
 pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     let mut tool = tool.clone();
-    let Some((mut root, mut wrapped)) = follow(&tool.parameters, &tool.parameters) else {
+    let Some((mut root, mut wrapped)) = follow(&tool.parameters, &tool.parameters, "#") else {
         return tool;
     };
     let mut rule = Map::new();
@@ -42,8 +42,9 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         // branch requires is required.
         let every = name == "allOf";
         let mut common: Option<Vec<Value>> = None;
-        for part in parts.as_array().into_iter().flatten() {
-            let Some((part, _)) = follow(part, &tool.parameters) else {
+        for (index, part) in parts.as_array().into_iter().flatten().enumerate() {
+            let Some((part, _)) = follow(part, &tool.parameters, &format!("#/{name}/{index}"))
+            else {
                 continue;
             };
             offer(&mut root, &part, &mut wrapped);
@@ -106,10 +107,16 @@ fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
         return false;
     };
     let mut keep_rule = false;
-    if let Some(Value::String(reference)) = fields.get_mut("$ref")
-        && let Some(mut path) = pointer(reference)
-        && let Some(first) = path.strip_prefix('/').and_then(|p| p.split('/').next())
-    {
+    for keyword in ["$ref", "$dynamicRef", "$recursiveRef"] {
+        let Some(Value::String(reference)) = fields.get_mut(keyword) else {
+            continue;
+        };
+        let Some(mut path) = pointer(reference) else {
+            continue;
+        };
+        let Some(first) = path.strip_prefix('/').and_then(|p| p.split('/').next()) else {
+            continue;
+        };
         if REFUSED.contains(&first) {
             reference.insert_str(1, &format!("/$defs/{name}"));
             keep_rule = true;
@@ -160,13 +167,36 @@ fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
     }
     keep_rule
 }
+/// The same pointer can have a different meaning under a branch's base URI.
+/// Refer to the properties where they were defined to retain that scope.
+fn projected<'a>(fields: &'a Map<String, Value>, location: &str) -> Cow<'a, Map<String, Value>> {
+    if location == "#" || !fields.get("$id").is_some_and(Value::is_string) {
+        return Cow::Borrowed(fields);
+    }
+    let mut part = fields.clone();
+    // neither the branch's base nor its local reference applies at the root.
+    part.remove("$id");
+    part.remove("$ref");
+    if let Some(Value::Object(properties)) = part.get_mut("properties") {
+        for (key, value) in properties {
+            let escaped = key.replace('~', "~0").replace('/', "~1");
+            let token = utf8_percent_encode(&escaped, ESCAPE);
+            *value = json!({"$ref":format!("{location}/properties/{token}")});
+        }
+    }
+    Cow::Owned(part)
+}
 /// The fields of a schema, with those of the definition it refers to.
-fn follow(schema: &Value, document: &Value) -> Option<(Map<String, Value>, BTreeSet<String>)> {
+fn follow(
+    schema: &Value,
+    document: &Value,
+    location: &str,
+) -> Option<(Map<String, Value>, BTreeSet<String>)> {
     let mut wrapped = BTreeSet::new();
     if schema == true {
         return Some((Map::new(), wrapped));
     }
-    let mut fields = schema.as_object()?.clone();
+    let mut fields = projected(schema.as_object()?, location).into_owned();
     for _ in 0..8 {
         let Some(Value::String(reference)) = fields.remove("$ref") else {
             break;
@@ -175,9 +205,10 @@ fn follow(schema: &Value, document: &Value) -> Option<(Map<String, Value>, BTree
         let Some(target) = target.and_then(Value::as_object) else {
             break;
         };
-        offer(&mut fields, target, &mut wrapped);
-        require(&mut fields, required(target));
-        for (name, value) in target {
+        let target = projected(target, &reference);
+        offer(&mut fields, &target, &mut wrapped);
+        require(&mut fields, required(&target));
+        for (name, value) in target.iter() {
             if !fields.contains_key(name) {
                 fields.insert(name.clone(), value.clone());
             }
@@ -351,6 +382,56 @@ mod tests {
             Some(&original),
             "{schema}"
         );
+    }
+    #[test]
+    fn a_property_projected_from_another_resource_keeps_its_scope() {
+        let child = json!({
+            "$id":"https://example.org/child",
+            "properties":{
+                "x":{"anyOf":[{"type":"integer"},{"type":"number"}]},
+                "copy":{"$ref":"#/properties/x/anyOf/0"}
+            },
+            "required":["copy"]
+        });
+        for source in [
+            json!({"allOf":[child]}),
+            json!({"allOf":[{"$ref":"#/$defs/child"}], "$defs":{"child":child}}),
+            json!({"$ref":"#/$defs/child", "$defs":{"child":child}}),
+        ] {
+            let mut input = source;
+            input["properties"] = json!({"x":{"type":"integer"}});
+            let schema = offer_of(input).parameters;
+            let reference = schema["properties"]["copy"]["$ref"].as_str().unwrap();
+            let path = pointer(reference).unwrap();
+            assert_eq!(
+                schema.pointer(&path),
+                Some(&child["properties"]["copy"]),
+                "{schema}"
+            );
+            let resource = path.strip_suffix("/properties/copy").unwrap();
+            assert_eq!(schema.pointer(resource), Some(&child), "{schema}");
+            assert_eq!(schema["required"], json!(["copy"]));
+        }
+    }
+    #[test]
+    fn moving_an_existing_union_preserves_dynamic_pointers_and_anchors() {
+        let schema = offer_of(json!({
+            "properties":{
+                "x":{"anyOf":[{"properties":{"id":{"type":"string"}}},{"type":"null"}]},
+                "copy":{"$dynamicRef":"#/properties/x/anyOf/0/properties/id"},
+                "named":{"$dynamicRef":"#anchor"}
+            },
+            "allOf":[{"properties":{"x":{"type":"object"}}}]
+        }))
+        .parameters;
+        let path = schema["properties"]["copy"]["$dynamicRef"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            schema.pointer(&pointer(path).unwrap()),
+            Some(&json!({"type":"string"}))
+        );
+        assert_eq!(schema["properties"]["named"]["$dynamicRef"], "#anchor");
     }
     #[test]
     fn redirect_leaves_instance_data_alone() {
