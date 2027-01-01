@@ -798,6 +798,11 @@ impl AuthoritativeState {
             .collect()
     }
 
+    /// The index in `message_records` where the current or latest turn began.
+    pub fn turn_message_start(&self) -> usize {
+        self.turn_messages
+    }
+
     /// The model messages of the open turn, or since the last turn.
     fn turn_messages(&self) -> impl Iterator<Item = model::Message> {
         self.message_records[self.turn_messages..]

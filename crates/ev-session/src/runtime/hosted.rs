@@ -67,15 +67,19 @@ impl Session {
     /// outgrown `threshold`, or whatever its size when that is zero.
     fn claude_request(
         self: &Arc<Self>,
-        compaction: Compaction<'_>,
+        mut compaction: Compaction<'_>,
         target: ReplayTarget<'_>,
+        unsent: usize,
         threshold: usize,
         usage: &mut Usage,
         cancel: &AtomicBool,
     ) -> crate::Result<Request> {
         let snapshot = || self.request_snapshot(target, Offer::Hosted, None);
         let (request, records, _) = snapshot();
-        if threshold > 0 && !compaction_due(compaction.provider, &request, threshold) {
+        // skill bodies and planning guidance can follow the user's input.
+        // the text summary cannot carry the input's images to Claude.
+        compaction.minimum_suffix = compaction.minimum_suffix.max(records.end - unsent);
+        if threshold > 0 && !compaction_due(compaction, &request, threshold) {
             return Ok(request);
         }
         self.compact(compaction, &request, records, usage, cancel)?;
@@ -88,7 +92,7 @@ impl Session {
         compact: bool,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
-        let (cwd, environment) = {
+        let (cwd, environment, mut unsent) = {
             let owner = lock(&self.inner);
             if cancel.load(Ordering::Acquire) {
                 return (Usage::default(), None);
@@ -96,6 +100,7 @@ impl Session {
             (
                 PathBuf::from(text(&owner.state.session, "cwd")),
                 owner.environment.clone(),
+                owner.state.turn_message_start(),
             )
         };
         let runtime = ev_provider::claude::Claude {
@@ -141,10 +146,11 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let due = if refused { 0 } else { threshold };
-            let request = match self.claude_request(compaction, target, due, &mut usage, cancel) {
-                Ok(request) => request,
-                Err(error) => return (usage, Some(format!("compaction failed: {error}"))),
-            };
+            let request =
+                match self.claude_request(compaction, target, unsent, due, &mut usage, cancel) {
+                    Ok(request) => request,
+                    Err(error) => return (usage, Some(format!("compaction failed: {error}"))),
+                };
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));
             }
@@ -152,36 +158,30 @@ impl Session {
             let model = crate::timing::enter(crate::timing::Regime::Model);
             let result = runtime.run(&request, &cwd, &environment, cancel, &mut host);
             drop(model);
+            usage.add(match &result {
+                Ok(spent) => *spent,
+                Err(error) => error.usage(),
+            });
             if let Err(error) =
                 self.finish_thinking(result.is_err() || cancel.load(Ordering::Acquire))
             {
-                usage.add(match &result {
-                    Ok(spent) => *spent,
-                    Err(error) => error.usage(),
-                });
                 return (usage, Some(error.to_string()));
             }
-            match result {
-                Ok(spent) => {
-                    refused = false;
-                    usage.add(spent);
-                }
-                Err(error)
-                    if matches!(error.cause(), ev_provider::Error::ContextLimit(_)) && !refused =>
-                {
+            if let Err(error) = result {
+                if matches!(error.cause(), ev_provider::Error::ContextLimit(_)) && !refused {
                     refused = true;
-                    usage.add(error.usage());
                     continue;
                 }
-                Err(error) => {
-                    usage.add(error.usage());
-                    return (
-                        usage,
-                        (!matches!(error.cause(), ev_provider::Error::Cancelled))
-                            .then(|| error.to_string()),
-                    );
-                }
+                return (
+                    usage,
+                    (!matches!(error.cause(), ev_provider::Error::Cancelled))
+                        .then(|| error.to_string()),
+                );
             }
+            refused = false;
+            // only a successful run saw the input. protect the next
+            // steering messages together if another run is needed.
+            unsent = lock(&self.inner).state.message_records.len();
             match self.steer() {
                 Ok(true) => {}
                 Ok(false) => return (usage, None),

@@ -55,6 +55,8 @@ enum Offer<'a> {
 struct Compaction<'a> {
     provider: &'a dyn Provider,
     window: usize,
+    // keep at least this many messages intact, plus any matching tool calls.
+    minimum_suffix: usize,
     // Bound the whole operation, including retries and the fallback request.
     deadline: Duration,
 }
@@ -64,6 +66,7 @@ impl<'a> Compaction<'a> {
         Self {
             provider,
             window,
+            minimum_suffix: 2,
             deadline: Duration::from_mins(30),
         }
     }
@@ -890,7 +893,7 @@ impl Session {
             let (mut request, mut records, mut through) =
                 self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
             request.reasoning_base = reasoning_base;
-            if !wrap_up && compaction_due(provider.as_ref(), &request, threshold) {
+            if !wrap_up && compaction_due(compaction, &request, threshold) {
                 if let Err(error) =
                     self.compact(compaction, &request, records.clone(), &mut usage, cancel)
                 {
@@ -1375,7 +1378,10 @@ impl Session {
     fn compact_inner(
         &self,
         Compaction {
-            provider, window, ..
+            provider,
+            window,
+            minimum_suffix,
+            ..
         }: Compaction<'_>,
         request: &Request,
         records: Range<usize>,
@@ -1383,7 +1389,8 @@ impl Session {
         cancel: &AtomicBool,
         turn_cancel: &AtomicBool,
     ) -> Result<ev_provider::Stats> {
-        if request.messages.len() < 4 {
+        // a summary alone cannot be compacted again.
+        if request.messages.len() < minimum_suffix + 2 {
             return Err(SessionError::conflict(
                 "the conversation is too long to compact further",
             ));
@@ -1401,7 +1408,7 @@ impl Session {
                     .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
             })
             .map_or(0, Vec::len);
-        let suffix_start = keep_boundary(&request.messages, 2).max(inherited);
+        let suffix_start = keep_boundary(&request.messages, minimum_suffix).max(inherited);
         if suffix_start == 0 {
             return Err(SessionError::conflict(
                 "the latest tool exchange is too large to compact safely",
@@ -2294,18 +2301,18 @@ fn compaction_threshold(window: usize, requested: usize) -> usize {
     }
 }
 /// Whether `request` has outgrown `threshold` and compacting it would help.
-fn compaction_due(provider: &dyn Provider, request: &Request, threshold: usize) -> bool {
+fn compaction_due(compaction: Compaction<'_>, request: &Request, threshold: usize) -> bool {
     threshold > 0
-        && estimate(provider, request) >= threshold
-        && request.messages.len() > 4
-        && compaction_frees(provider, request, threshold)
+        && estimate(compaction.provider, request) >= threshold
+        && request.messages.len() > compaction.minimum_suffix + 2
+        && compaction_frees(compaction, request, threshold)
 }
 /// Whether compacting `request` would free a useful share of `threshold`.
 /// A checkpoint is replaced rather than freed, so when it and the fixed
 /// context alone reach the threshold, this spaces compactions by the
 /// messages they can summarize, rather than running one per exchange.
-fn compaction_frees(provider: &dyn Provider, request: &Request, threshold: usize) -> bool {
-    let boundary = keep_boundary(&request.messages, 2);
+fn compaction_frees(compaction: Compaction<'_>, request: &Request, threshold: usize) -> bool {
+    let boundary = keep_boundary(&request.messages, compaction.minimum_suffix);
     // only a checkpoint puts an assistant message first.
     let first = usize::from(
         request
@@ -2314,7 +2321,7 @@ fn compaction_frees(provider: &dyn Provider, request: &Request, threshold: usize
             .is_some_and(|message| message.role == "assistant"),
     );
     let summarized = request.messages.get(first..boundary).unwrap_or_default();
-    messages_estimate(provider, summarized) >= threshold / 10
+    messages_estimate(compaction.provider, summarized) >= threshold / 10
 }
 
 struct WorkerCompletion {
@@ -2525,8 +2532,9 @@ mod compaction_tests {
         // Schema bytes are rounded together; each call's arguments round alone.
         assert_eq!(estimate(&Unavailable, &request), 85);
         // The first three messages contribute 74, exactly 749 / 10.
-        assert!(compaction_frees(&Unavailable, &request, 749));
-        assert!(!compaction_frees(&Unavailable, &request, 750));
+        let compaction = Compaction::new(&Unavailable, 128_000);
+        assert!(compaction_frees(compaction, &request, 749));
+        assert!(!compaction_frees(compaction, &request, 750));
     }
 
     #[test]
