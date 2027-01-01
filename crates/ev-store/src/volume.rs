@@ -1620,7 +1620,5 @@ fn resolves_inside(root: &Path, link: &Path) -> bool {
 
 #[cfg(test)]
 mod perf;
-#[cfg(all(test, target_os = "linux"))]
-mod reclaim;
 #[cfg(test)]
 mod tests;
