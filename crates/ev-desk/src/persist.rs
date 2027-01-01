@@ -1744,7 +1744,8 @@ mod tests {
     fn what_the_reader_saw_is_kept_in_view_seen_json_and_comes_back() {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
-        let at = chrono::DateTime::parse_from_rfc3339("2026-11-02T09:30:00+01:00").expect("date");
+        // an old mark is dropped on load, so a fixed date fails one day.
+        let at = chrono::Utc::now().fixed_offset();
         {
             let (persist, restored) = Persist::open(records.clone()).expect("open");
             assert!(restored.seen.is_empty());
