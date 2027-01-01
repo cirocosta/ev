@@ -199,6 +199,7 @@ impl Peer {
         Ok(listing)
     }
 }
+#[derive(Default)]
 pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
     checks_output: BTreeSet<String>,
@@ -810,18 +811,17 @@ pub fn nearest<'a>(value: &str, names: impl Iterator<Item = &'a str>) -> Option<
 fn same(entry: &Entry, kept: &Entry) -> bool {
     entry.name == kept.name && entry.source == kept.source && entry.fingerprint == kept.fingerprint
 }
+/// The most pages, tools and bytes of descriptions and schemas that a
+/// server's catalog may have.
+const CATALOG_PAGES: usize = 32;
+const CATALOG_TOOLS: usize = 1024;
+const CATALOG_BYTES: usize = 1 << 20;
+
 fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> Result<Catalog> {
-    let mut tools = BTreeMap::new();
-    let mut skipped = BTreeMap::new();
-    let mut stable = BTreeSet::new();
-    let mut checks_output = BTreeSet::new();
+    let mut listing = Listing::default();
     let mut cursors = BTreeSet::new();
-    let mut cursor = None;
-    let mut total = 0;
-    for _ in 0..32 {
-        let params = cursor
-            .as_ref()
-            .map_or(json!({}), |cursor| json!({"cursor":cursor}));
+    let mut params = json!({});
+    for _ in 0..CATALOG_PAGES {
         let result = connection.request(
             "tools/list",
             params,
@@ -833,77 +833,94 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
             .and_then(Value::as_array)
             .ok_or_else(|| err("MCP catalog omitted tools"))?;
         for tool in page {
-            let remote = tool
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|n| !n.is_empty() && n.len() <= 1024)
-                .ok_or_else(|| err("invalid MCP tool name"))?;
-            // a skipped tool still counts, so it can neither hide a duplicate
-            // nor grow the catalog without bound.
-            let name = tool_name(&entry.name, remote);
-            if !stable.insert(name.clone()) {
-                return Err(err("duplicate MCP tool"));
-            }
-            if tools.len() + skipped.len() >= 1024 {
-                return Err(err("MCP catalog limit exceeded"));
-            }
-            let description = tool
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let Some(parameters) = tool.get("inputSchema").filter(|s| {
-                s.is_object()
-                    && (s["type"].as_str() == Some("object")
-                        || (s.get("type").is_none()
-                            && (s["$ref"].is_string()
-                                || s["oneOf"]
-                                    .as_array()
-                                    .is_some_and(|choices| !choices.is_empty()))))
-            }) else {
-                skipped.insert(remote.into(), "its schema must describe an object".into());
-                continue;
-            };
-            let schema_size = serde_json::to_vec(parameters)?.len();
-            if description.len() > 16 << 10 || schema_size > 128 << 10 {
-                skipped.insert(
-                    remote.into(),
-                    "its description or schema is too large".into(),
-                );
-                continue;
-            }
-            total += schema_size + description.len();
-            if total > 1 << 20 {
-                return Err(err("MCP catalog limit exceeded"));
-            }
-            if tool.get("outputSchema").is_some() {
-                checks_output.insert(remote.into());
-            }
-            tools.insert(
-                remote.into(),
-                ToolDefinition {
-                    name,
-                    description: description.into(),
-                    parameters: parameters.clone(),
-                },
-            );
+            listing.add(&entry.name, tool)?;
         }
-        cursor = result
-            .get("nextCursor")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        let Some(next) = &cursor else {
-            return Ok(Catalog {
-                tools,
-                checks_output,
-                skipped,
-            });
+        let next = result.get("nextCursor").and_then(Value::as_str);
+        let Some(next) = next.filter(|cursor| !cursor.is_empty()) else {
+            return Ok(listing.catalog);
         };
-        if !cursors.insert(next.clone()) {
+        if !cursors.insert(next.to_owned()) {
             return Err(err("repeated MCP catalog cursor"));
         }
+        params = json!({"cursor":next});
     }
     Err(err("MCP catalog page limit exceeded"))
+}
+
+/// The tools of a server as its pages arrive.
+#[derive(Default)]
+struct Listing {
+    catalog: Catalog,
+    names: BTreeSet<String>,
+    bytes: usize,
+}
+impl Listing {
+    fn add(&mut self, server: &str, tool: &Value) -> Result<()> {
+        let remote = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty() && n.len() <= 1024)
+            .ok_or_else(|| err("invalid MCP tool name"))?;
+        // a skipped tool still counts, so it can neither hide a duplicate
+        // nor grow the catalog without bound.
+        let name = tool_name(server, remote);
+        if !self.names.insert(name.clone()) {
+            return Err(err("duplicate MCP tool"));
+        }
+        let Catalog {
+            tools,
+            checks_output,
+            skipped,
+        } = &mut self.catalog;
+        if tools.len() + skipped.len() >= CATALOG_TOOLS {
+            return Err(err("MCP catalog limit exceeded"));
+        }
+        let Some(parameters) = tool.get("inputSchema").filter(|s| describes_object(s)) else {
+            skipped.insert(remote.into(), "its schema must describe an object".into());
+            return Ok(());
+        };
+        let description = tool.get("description").and_then(Value::as_str);
+        let description = description.unwrap_or_default();
+        let schema_size = serde_json::to_vec(parameters)?.len();
+        if description.len() > 16 << 10 || schema_size > 128 << 10 {
+            skipped.insert(
+                remote.into(),
+                "its description or schema is too large".into(),
+            );
+            return Ok(());
+        }
+        self.bytes += schema_size + description.len();
+        if self.bytes > CATALOG_BYTES {
+            return Err(err("MCP catalog limit exceeded"));
+        }
+        if tool.get("outputSchema").is_some() {
+            checks_output.insert(remote.into());
+        }
+        tools.insert(
+            remote.into(),
+            ToolDefinition {
+                name,
+                description: description.into(),
+                parameters: parameters.clone(),
+            },
+        );
+        Ok(())
+    }
+}
+
+/// Whether a tool's schema takes an object, by its type or, without one, by
+/// what it refers to or chooses from.
+fn describes_object(schema: &Value) -> bool {
+    schema.is_object()
+        && match schema.get("type") {
+            Some(kind) => kind == "object",
+            None => {
+                schema["$ref"].is_string()
+                    || schema["oneOf"]
+                        .as_array()
+                        .is_some_and(|choices| !choices.is_empty())
+            }
+        }
 }
 /// Selecting a listed tool again keeps its place, live and after a reload, so
 /// the tool list and the cached prompt prefix after it stay the same.
