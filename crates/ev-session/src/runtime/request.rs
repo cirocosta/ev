@@ -255,12 +255,15 @@ impl Session {
 
     /// What the assistant's previous session said last, if `session` follows
     /// one whose journal is still there.
-    fn earlier_exchange(&self, session: &Value) -> Option<&Vec<Arc<Message>>> {
-        let previous = session["assistant"]["previous"].as_str()?;
+    fn earlier_exchange(&self, session: &Value) -> Option<&[Arc<Message>]> {
+        let previous = session["assistant"]["previous"]
+            .as_str()
+            .filter(|id| crate::valid_id(id))?;
         let journal = self.config.directory.join(format!("{previous}.jsonl"));
-        (crate::valid_id(previous) && journal.is_file()).then(|| {
+        journal.is_file().then(|| {
             self.assistant_history
                 .get_or_init(|| self.previous_exchange(session).unwrap_or_default())
+                .as_slice()
         })
     }
 
