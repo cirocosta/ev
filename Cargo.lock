@@ -1446,6 +1446,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "nix 0.31.3",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
