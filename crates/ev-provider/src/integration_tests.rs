@@ -504,6 +504,60 @@ fn an_endpoint_that_refuses_the_order_of_messages_gets_them_in_turns() {
     }
 }
 #[test]
+fn an_endpoint_that_refuses_the_ids_of_earlier_calls_gets_short_ones() {
+    let refusal = "Tool call id was call but must be a-z, A-Z, 0-9, with a length of 9.";
+    let (address, handle, _) = server(vec![
+        (400, json!({"message":refusal}).to_string()),
+        (200, finish()),
+    ]);
+    let config = chat::Config::new(
+        "chat".into(),
+        "strict".into(),
+        address,
+        Arc::new(|| Ok("fixture-key".into())),
+    );
+    let mut request = conversation("UCTCT");
+    for message in &mut request.messages[3..] {
+        // one of the endpoint's own stays as it is.
+        let message = Arc::make_mut(message);
+        for id in message.tool_calls.iter_mut().map(|call| &mut call.id) {
+            *id = "D681PevKs".into();
+        }
+        if message.role == "tool" {
+            message.tool_call_id = "D681PevKs".into();
+        }
+    }
+    let provider = chat::Chat::new(config).unwrap();
+    provider
+        .complete(&request, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    let sent: Vec<[String; 4]> = handle
+        .join()
+        .unwrap()
+        .into_iter()
+        .map(|request| {
+            let request = String::from_utf8(request).unwrap();
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let id = |index: usize, path: &str| {
+                let message = &body["messages"][index];
+                message.pointer(path).unwrap().as_str().unwrap().to_owned()
+            };
+            [
+                id(2, "/tool_calls/0/id"),
+                id(3, "/tool_call_id"),
+                id(4, "/tool_calls/0/id"),
+                id(5, "/tool_call_id"),
+            ]
+        })
+        .collect();
+    assert_eq!(sent[0], ["call", "call", "D681PevKs", "D681PevKs"]);
+    let [call, result, own @ ..] = &sent[1];
+    assert_eq!(call, result);
+    assert!(call.len() == 9 && call.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    assert!(own.iter().all(|id| id == "D681PevKs"));
+}
+#[test]
 fn a_call_reports_how_it_marked_breakpoints_and_the_images_it_left_out() {
     let (address, handle, _) = server(vec![(200, finish()), (200, finish())]);
     let mut config = chat::Config::new(

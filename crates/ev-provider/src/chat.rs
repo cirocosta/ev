@@ -7,7 +7,9 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
@@ -65,6 +67,59 @@ struct Needs {
     reasoning: bool,
     /// An answer between what the user says and what came before it.
     turns: bool,
+    /// Tool call IDs of nine letters and digits.
+    short_ids: bool,
+}
+impl Needs {
+    /// What `error` says a request with this much filled in still lacks.
+    fn and_what(self, error: &Error) -> Self {
+        Self {
+            reasoning: self.reasoning || misses_reasoning(error),
+            turns: self.turns || refuses_order(error),
+            short_ids: self.short_ids || refuses_ids(error),
+        }
+    }
+    fn union(self, other: Self) -> Self {
+        Self {
+            reasoning: self.reasoning || other.reasoning,
+            turns: self.turns || other.turns,
+            short_ids: self.short_ids || other.short_ids,
+        }
+    }
+    /// Fills in one encoded message.
+    fn fill(self, message: &mut Value) {
+        // the endpoint requires this exact field even if a different
+        // reasoning field was replayed. keep the latter intact.
+        if self.reasoning
+            && message["role"] == "assistant"
+            && message.get("reasoning_content").is_none()
+        {
+            message["reasoning_content"] = json!(" ");
+        }
+        if self.short_ids {
+            let calls = message.get_mut("tool_calls").and_then(Value::as_array_mut);
+            let ids = calls.into_iter().flatten().map(|call| &mut call["id"]);
+            for id in ids {
+                *id = json!(short_id(id.as_str().unwrap_or_default()));
+            }
+            if let Some(id) = message.get_mut("tool_call_id") {
+                *id = json!(short_id(id.as_str().unwrap_or_default()));
+            }
+        }
+    }
+}
+/// The same nine letters and digits for a call and for its result, whichever
+/// provider named the call. Mistral's own IDs have this form and stay.
+fn short_id(id: &str) -> Cow<'_, str> {
+    const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    if id.len() == 9 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return id.into();
+    }
+    let digest = Sha256::digest(id);
+    let digits = digest.iter().take(9);
+    digits
+        .map(|byte| char::from(DIGITS[usize::from(*byte) % DIGITS.len()]))
+        .collect()
 }
 #[derive(Default)]
 struct Sent {
@@ -132,10 +187,10 @@ impl Chat {
                 ..Sent::default()
             };
         }
-        if sent.needs.reasoning != needs.reasoning {
+        if sent.needs != needs {
+            sent.needs = needs;
             sent.messages.clear();
         }
-        sent.needs = needs;
         self.encode_with(request, &mut sent)
     }
     /// Whether requests mark cache breakpoints: the connection asks for
@@ -278,14 +333,7 @@ impl Chat {
                 Some(built) => built,
                 None => self.message(&message, left_out, breakpoints, &images)?,
             };
-            // the endpoint requires this exact field even if a different
-            // reasoning field was replayed. keep the latter intact.
-            if needs.reasoning
-                && message.role == "assistant"
-                && value.get("reasoning_content").is_none()
-            {
-                value["reasoning_content"] = json!(" ");
-            }
+            needs.fill(&mut value);
             if marked {
                 mark(&mut value);
             }
@@ -435,8 +483,7 @@ impl Chat {
                         let endpoint = (self.config.url.clone(), self.config.model.clone());
                         let mut all = lock_needs();
                         let learned = all.entry(endpoint).or_default();
-                        learned.reasoning |= needs.reasoning;
-                        learned.turns |= needs.turns;
+                        *learned = learned.union(needs);
                     }
                     metrics.first_output = response.stats.first_output;
                     metrics.cache = Some(self.cache(request, breakpoints, reported));
@@ -459,10 +506,7 @@ impl Chat {
                         bytes = bytes::Bytes::from(self.encode_for(request, false, needs)?);
                         continue;
                     }
-                    let more = Needs {
-                        reasoning: needs.reasoning || misses_reasoning(&error),
-                        turns: needs.turns || refuses_order(&error),
-                    };
+                    let more = needs.and_what(&error);
                     if !observed && more != needs {
                         let retry = self.encode_for(request, breakpoints, more)?;
                         if retry != bytes {
@@ -604,6 +648,13 @@ fn misses_reasoning(error: &Error) -> bool {
     message.contains("reasoning_content is missing")
         || message.contains("reasoning_content must be passed back")
         || message.contains("reasoning_content in the thinking mode must be passed back")
+}
+/// Whether an endpoint refuses another provider's tool call IDs, as Mistral
+/// does: "Tool call id was `call_1` but must be a-z, A-Z, 0-9, with a length of
+/// 9."
+fn refuses_ids(error: &Error) -> bool {
+    matches!(error, Error::Provider { status: 400 | 422, message, .. }
+        if message.contains("Tool call id") && message.contains("length of 9"))
 }
 /// A message's text. A breakpoint goes on a text part, so with them text
 /// is always sent as parts, and a request keeps the bytes of the one
