@@ -734,7 +734,7 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
         return Some(Duration::from_millis(200 << (attempt - 1).min(8)).min(TRANSPORT_MAX_DELAY));
     }
     match error {
-        Error::Provider { code, .. } if QUOTA_CODES.contains(&code.as_str()) => None,
+        Error::Provider { code, .. } if quota_used_up(code) => None,
         Error::Provider {
             status,
             code,
@@ -794,12 +794,33 @@ const SPEND_CAP: &str = "enforced_spend_limit_reached";
 /// Google sends a delay with that too, but it says nothing of the quota's end.
 pub(crate) const DAILY_QUOTA: &str = "daily_quota_exhausted";
 /// 429 codes that waiting cannot fix: the account is out of quota.
-const QUOTA_CODES: [&str; 4] = [
+const QUOTA_CODES: [&str; 5] = [
     "insufficient_quota",
     "usage_limit_reached",
     SPEND_CAP,
     DAILY_QUOTA,
+    "exceeded_current_quota_error", // Kimi
 ];
+/// Whether another attempt must fail too: the account has no balance or quota
+/// left, or its plan leaves out the model.
+pub(crate) fn quota_used_up(code: &str) -> bool {
+    QUOTA_CODES.contains(&code)
+        // Z.ai sends these numbers with a 429; 1302 and 1305 are its rate
+        // limit and its overload, which pass.
+        || matches!(code.parse(), Ok(1113_u16 | 1308..=1321))
+}
+/// How long to wait each time for Alibaba's tokens per minute, so that the
+/// attempts together outlast the minute.
+const TOKEN_THROTTLE_DELAY: Duration = Duration::from_secs(15);
+/// Whether this is Alibaba's limit on tokens per minute. It sends `OpenAI`'s
+/// code and words for a used-up quota, and only the link to its own
+/// explanation tells the two apart.
+fn token_throttle(code: &str, error: &serde_json::Value) -> bool {
+    code == "insufficient_quota"
+        && error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("error-code#token-limit"))
+}
 
 /// A response's `Retry-After` in seconds, at most the longest wait.
 pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
@@ -945,6 +966,34 @@ mod retry_tests {
         let masked = crate::chat::mask(echoed, &secret).to_string();
         assert!(!masked.contains("credential-prefix"));
         assert!(masked.contains("omitted"));
+    }
+
+    #[test]
+    fn only_a_limit_that_passes_is_tried_again() {
+        let wait = |error: serde_json::Value| {
+            retry_delay(1, &fault(429, &serde_json::json!({"error":error}), None))
+        };
+        // the codes that Kimi and Z.ai send for a used-up balance or plan.
+        let kimi = serde_json::json!({"type":"exceeded_current_quota_error","message":"Account balance is insufficient"});
+        assert_eq!(wait(kimi), None);
+        for code in ["1113", "1308", "1311", "1321"] {
+            assert_eq!(wait(serde_json::json!({"code":code})), None, "{code}");
+        }
+        let backoff = Some(Duration::from_secs(2));
+        let kimi = serde_json::json!({"type":"rate_limit_reached_error"});
+        assert_eq!(wait(kimi), backoff);
+        for code in ["1302", "1305"] {
+            assert_eq!(wait(serde_json::json!({"code":code})), backoff, "{code}");
+        }
+        // Alibaba's limit on tokens per minute has the code of a used-up quota.
+        let quota = |message: &str| {
+            wait(
+                serde_json::json!({"code":"insufficient_quota","type":"insufficient_quota","message":message}),
+            )
+        };
+        let throttled = "Allocated quota exceeded, please increase your quota limit. For details, see: https://www.alibabacloud.com/help/en/model-studio/error-code#token-limit";
+        assert_eq!(quota(throttled), Some(Duration::from_secs(15)));
+        assert_eq!(quota("You exceeded your current quota"), None);
     }
 
     #[test]
@@ -1183,7 +1232,11 @@ pub(crate) fn fault_with_context(
     } else if over_daily_quota(e) {
         code = DAILY_QUOTA.into();
     }
-    let retry_after = retry_after.or_else(|| google_retry_delay(e));
+    let mut retry_after = retry_after.or_else(|| google_retry_delay(e));
+    if token_throttle(&code, e) {
+        code = "rate_limit_exceeded".into();
+        retry_after = retry_after.or(Some(TOKEN_THROTTLE_DELAY));
+    }
     let mut message = e
         .get("message")
         .and_then(serde_json::Value::as_str)
