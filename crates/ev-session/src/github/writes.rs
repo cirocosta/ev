@@ -965,26 +965,7 @@ impl Service {
             return self.find_merge(&access, record).await;
         }
         if request.kind == "review.create" {
-            let path = format!("/pulls/{}/reviews", request.number?);
-            let mut found = None;
-            let mut last = None;
-            for page in 1..=RECONCILE_PAGES {
-                let query = [("per_page", "100".into()), ("page", page.to_string())];
-                let answer = self.get(&access, &path, &query, "reviews").await.ok()?;
-                for row in answer.body.as_array()? {
-                    if let Some(id) = review_matches(&access, record, row) {
-                        match found {
-                            Some((prior, _)) if prior != id => return None,
-                            Some(_) => (),
-                            None => found = Some((id, row.clone())),
-                        }
-                    }
-                }
-                if !more_reviews(&answer.headers, page, &mut last).ok()? {
-                    return found.map(|(_, row)| review_receipt(record, &row));
-                }
-            }
-            return None;
+            return self.find_review(&access, record).await;
         }
         let since = chrono::DateTime::parse_from_rfc3339(&record.claimed)
             .ok()

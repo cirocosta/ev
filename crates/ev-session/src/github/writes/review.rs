@@ -2,7 +2,7 @@
 //! it is sent, and how a sent one is recognized.
 use super::{
     super::{Access, Service, Transport, text},
-    OperationRequest, Outcome, Record,
+    OperationRequest, Outcome, RECONCILE_PAGES, Record,
 };
 use crate::{Result, SessionError};
 use reqwest::Method;
@@ -141,6 +141,31 @@ impl Service {
             })?;
         self.check_review(access, &record.request, &mut record.current)
             .await
+    }
+
+    /// The receipt of the review that `record` created, when exactly one
+    /// carries its marker.
+    pub(super) async fn find_review(&self, access: &Access, record: &Record) -> Option<Value> {
+        let path = format!("/pulls/{}/reviews", record.request.number?);
+        let mut found: Option<(u64, Value)> = None;
+        let mut last = None;
+        for page in 1..=RECONCILE_PAGES {
+            let query = [("per_page", "100".into()), ("page", page.to_string())];
+            let answer = self.get(access, &path, &query, "reviews").await.ok()?;
+            for row in answer.body.as_array()? {
+                if let Some(id) = review_matches(access, record, row) {
+                    match &found {
+                        Some((prior, _)) if *prior != id => return None,
+                        Some(_) => (),
+                        None => found = Some((id, row.clone())),
+                    }
+                }
+            }
+            if !more_reviews(&answer.headers, page, &mut last).ok()? {
+                return found.map(|(_, row)| review_receipt(record, &row));
+            }
+        }
+        None
     }
 }
 
