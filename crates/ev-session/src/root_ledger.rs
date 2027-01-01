@@ -98,12 +98,13 @@ impl Session {
         // launch in between, before it acquired any right to change the budget.
         if request.parent.machine.is_empty()
             && request.parent.session == owner.state.view.session.id
-            && owner.state.view.delegations().iter().any(|child| {
-                child.child == request.child.session
-                    && child.call == request.call
-                    && child.remote_reservation_ready
-                    && child.terminal()
-            })
+            && owner
+                .state
+                .view
+                .delegation(&request.child.session)
+                .is_some_and(|child| {
+                    child.call == request.call && child.remote_reservation_ready && child.terminal()
+                })
         {
             return Err(SessionError::conflict(
                 "remote delegation ended before dispatch",
@@ -295,9 +296,8 @@ pub(crate) fn binding_from_journal(
             "binding lookup needs a full child ID, route and call",
         ));
     }
-    let Some(binding) = state.delegations().iter().find(|binding| {
-        binding.child == child.session
-            && binding.call == call
+    let Some(binding) = state.delegation(&child.session).filter(|binding| {
+        binding.call == call
             && crate::coordination::normalize_machine(&binding.machine, machine)
                 == crate::coordination::normalize_machine(&child.machine, machine)
     }) else {

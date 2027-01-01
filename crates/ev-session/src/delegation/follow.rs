@@ -573,9 +573,8 @@ fn stop_requested(session: &Session, id: &str) -> bool {
     lock(&session.inner)
         .state
         .view
-        .delegations()
-        .iter()
-        .any(|d| d.child == id && d.stop_requested)
+        .delegation(id)
+        .is_some_and(|d| d.stop_requested)
 }
 
 /// The child of `intent`, loaded or created, with its task submitted.
@@ -799,9 +798,8 @@ fn record(session: &Session, observed: &mut [(Follow, bool)]) -> bool {
         owner
             .state
             .view
-            .delegations()
-            .iter()
-            .any(|d| d.child == id && !d.terminal() && d.status != status)
+            .delegation(id)
+            .is_some_and(|d| !d.terminal() && d.status != status)
     }
     let mut owner = lock(&session.inner);
     if owner.stopping || owner.state.closed || owner.broken.is_some() {

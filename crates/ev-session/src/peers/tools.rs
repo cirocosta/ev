@@ -348,9 +348,7 @@ impl Session {
             let delegation = owner
                 .state
                 .view
-                .delegations()
-                .iter()
-                .find(|d| d.child == child)
+                .delegation(child)
                 .ok_or_else(|| SessionError::invalid("session is not an owned delegation"))?;
             let mut page = report_page(&delegation.text, after);
             page["session"] = json!(child);
