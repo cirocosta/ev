@@ -25,7 +25,7 @@ const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
 /// are offered together, and the description says how they combine.
 pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     let mut tool = tool.clone();
-    let Some((mut root, mut wrapped)) = follow(&tool.parameters, &tool.parameters, "#") else {
+    let Some((mut root, mut wrapped)) = follow(&tool.parameters, &tool.parameters, "") else {
         return tool;
     };
     let mut rule = Map::new();
@@ -43,7 +43,7 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         let every = name == "allOf";
         let mut common: Option<Vec<Value>> = None;
         for (index, part) in parts.as_array().into_iter().flatten().enumerate() {
-            let Some((part, _)) = follow(part, &tool.parameters, &format!("#/{name}/{index}"))
+            let Some((part, _)) = follow(part, &tool.parameters, &format!("/{name}/{index}"))
             else {
                 continue;
             };
@@ -107,15 +107,12 @@ fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
         return false;
     };
     let mut keep_rule = false;
-    for keyword in ["$ref", "$dynamicRef", "$recursiveRef"] {
-        let Some(Value::String(reference)) = fields.get_mut(keyword) else {
-            continue;
-        };
+    references(fields, &mut |reference| {
         let Some(mut path) = pointer(reference) else {
-            continue;
+            return;
         };
         let Some(first) = path.strip_prefix('/').and_then(|p| p.split('/').next()) else {
-            continue;
+            return;
         };
         if REFUSED.contains(&first) {
             reference.insert_str(1, &format!("/$defs/{name}"));
@@ -129,12 +126,22 @@ fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
             path.to_mut().insert_str(end, "/anyOf/0");
             *reference = format!("#{}", utf8_percent_encode(&path, ESCAPE));
         }
+    });
+    keep_rule
+}
+/// Visit references in this resource. Descend only through subschemas, since
+/// a literal in `const`, for example, may itself look like a reference.
+fn references(fields: &mut Map<String, Value>, edit: &mut impl FnMut(&mut String)) {
+    for keyword in ["$ref", "$dynamicRef", "$recursiveRef"] {
+        if let Some(Value::String(reference)) = fields.get_mut(keyword) {
+            edit(reference);
+        }
     }
-    // only descend through subschemas. a literal in `const`, for example,
-    // may look like a reference. a new resource has its own local pointers.
     let mut visit = |child: &mut Value| {
-        if !child["$id"].is_string() {
-            keep_rule |= redirect(child, name, wrapped);
+        if !child["$id"].is_string()
+            && let Some(child) = child.as_object_mut()
+        {
+            references(child, edit);
         }
     };
     for (key, child) in fields {
@@ -165,25 +172,34 @@ fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
             _ => {}
         }
     }
-    keep_rule
 }
 /// The same pointer can have a different meaning under a branch's base URI.
-/// Refer to the properties where they were defined to retain that scope.
-fn projected<'a>(fields: &'a Map<String, Value>, location: &str) -> Cow<'a, Map<String, Value>> {
-    if location == "#" || !fields.get("$id").is_some_and(Value::is_string) {
+/// Keep its original target when lifting fields out of the branch.
+fn projected<'a>(
+    fields: &'a Map<String, Value>,
+    document: &Value,
+    path: &str,
+) -> Cow<'a, Map<String, Value>> {
+    // a reference can also take us into a definition below the resource.
+    let resource = if fields.get("$id").is_some_and(Value::is_string) {
+        path
+    } else {
+        path.rmatch_indices('/')
+            .map(|(end, _)| &path[..end])
+            .find(|p| document.pointer(p).is_some_and(|v| v["$id"].is_string()))
+            .unwrap_or_default()
+    };
+    if resource.is_empty() {
         return Cow::Borrowed(fields);
     }
+    let location = format!("#{}", utf8_percent_encode(resource, ESCAPE));
     let mut part = fields.clone();
-    // neither the branch's base nor its local reference applies at the root.
     part.remove("$id");
-    part.remove("$ref");
-    if let Some(Value::Object(properties)) = part.get_mut("properties") {
-        for (key, value) in properties {
-            let escaped = key.replace('~', "~0").replace('/', "~1");
-            let token = utf8_percent_encode(&escaped, ESCAPE);
-            *value = json!({"$ref":format!("{location}/properties/{token}")});
+    references(&mut part, &mut |reference| {
+        if pointer(reference).is_some_and(|path| path.is_empty() || path.starts_with('/')) {
+            reference.replace_range(..1, &location);
         }
-    }
+    });
     Cow::Owned(part)
 }
 /// The fields of a schema, with those of the definition it refers to.
@@ -196,16 +212,18 @@ fn follow(
     if schema == true {
         return Some((Map::new(), wrapped));
     }
-    let mut fields = projected(schema.as_object()?, location).into_owned();
+    let mut fields = projected(schema.as_object()?, document, location).into_owned();
     for _ in 0..8 {
         let Some(Value::String(reference)) = fields.remove("$ref") else {
             break;
         };
-        let target = pointer(&reference).and_then(|p| document.pointer(&p));
-        let Some(target) = target.and_then(Value::as_object) else {
+        let Some(path) = pointer(&reference) else {
             break;
         };
-        let target = projected(target, &reference);
+        let Some(target) = document.pointer(&path).and_then(Value::as_object) else {
+            break;
+        };
+        let target = projected(target, document, &path);
         offer(&mut fields, &target, &mut wrapped);
         require(&mut fields, required(&target));
         for (name, value) in target.iter() {
@@ -384,6 +402,38 @@ mod tests {
         );
     }
     #[test]
+    fn a_projected_rule_and_its_siblings_keep_their_resource_scope() {
+        let child = json!({
+            "$id":"https://example.org/child",
+            "properties":{"location":{"properties":{"id":{"type":"string"}}}},
+            "$defs":{"more":{"properties":{"again":{"$ref":"#/properties/location/properties/id"}}}},
+            "allOf":[
+                {"properties":{"copy":{"$ref":"#/properties/location/properties/id"}}},
+                {"$ref":"#/$defs/more"}
+            ],
+            "additionalProperties":{"$ref":"#/properties/location/properties/id"}
+        });
+        let schema = offer_of(json!({
+            "$id":"https://example.org/tool", "$ref":"#/$defs/child",
+            "$defs":{"child":child},
+            "properties":{"location":{"type":"integer"}}
+        }))
+        .parameters;
+        assert_eq!(schema["$defs"]["child"], child);
+        for alias in [
+            &schema["properties"]["copy"],
+            &schema["properties"]["again"],
+            &schema["additionalProperties"],
+        ] {
+            let path = pointer(alias["$ref"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                schema.pointer(&path),
+                Some(&json!({"type":"string"})),
+                "{schema}"
+            );
+        }
+    }
+    #[test]
     fn a_property_projected_from_another_resource_keeps_its_scope() {
         let child = json!({
             "$id":"https://example.org/child",
@@ -405,10 +455,10 @@ mod tests {
             let path = pointer(reference).unwrap();
             assert_eq!(
                 schema.pointer(&path),
-                Some(&child["properties"]["copy"]),
+                Some(&json!({"type":"integer"})),
                 "{schema}"
             );
-            let resource = path.strip_suffix("/properties/copy").unwrap();
+            let resource = path.strip_suffix("/properties/x/anyOf/0").unwrap();
             assert_eq!(schema.pointer(resource), Some(&child), "{schema}");
             assert_eq!(schema["required"], json!(["copy"]));
         }
