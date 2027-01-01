@@ -482,6 +482,59 @@ impl crate::Manager {
         self.get(id)?.coordinate(request, cancel)
     }
 
+    /// Answer from the state of a loaded session, which is the fold of its
+    /// committed lines: folding them again cost a launch the whole journal
+    /// of its parent. One deleted, broken, or mid-write has no answer here.
+    fn coordination_from_loaded(
+        &self,
+        id: &str,
+        request: &Request,
+        machine: &str,
+    ) -> Option<Result<Response>> {
+        if matches!(request, Request::Members {}) {
+            return None;
+        }
+        let session = self.loaded(id)?;
+        let owner = crate::lock(&session.inner);
+        if owner.state.delete.is_some() || owner.broken.is_some() || owner.journal.pending() {
+            return None;
+        }
+        Some(match request {
+            Request::Binding { child, call } => crate::root_ledger::binding_from_journal(
+                &owner.state.view,
+                owner.journal.lines(),
+                machine,
+                child,
+                call,
+            )
+            .map(Response::Binding),
+            Request::Task { task } => {
+                let mut identity = crate::peers::coordination_identity(&owner.state);
+                machine.clone_into(&mut identity.machine);
+                let lines = owner.journal.lines().to_vec();
+                drop(owner);
+                accepted_delegated_task(identity, &lines, task).map(Response::Task)
+            }
+            _ => unreachable!("passive request classification"),
+        })
+    }
+
+    /// Answer that the child `id` was never launched, if its journal is
+    /// missing: an unreadable session can be a companion or an invalid path.
+    fn absent_task(&self, id: &str) -> Result<Response> {
+        match std::fs::symlink_metadata(self.path(id)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Response::TaskAbsent(PeerAddress {
+                    session: id.into(),
+                    machine: String::new(),
+                }))
+            }
+            _ => Err(SessionError::unavailable(
+                "child journal absence could not be proven",
+            )),
+        }
+    }
+
     fn coordination_from_history(
         &self,
         id: &str,
@@ -489,38 +542,11 @@ impl crate::Manager {
         cancel: &AtomicBool,
         machine: &str,
     ) -> Result<Response> {
-        // a loaded session's state is the fold of its committed lines:
-        // folding them again cost a launch the whole journal of its parent.
-        // one deleted, broken, or mid-write answers from its lines below.
         // a cancelled request answers as the fold below does.
-        if !matches!(&request, Request::Members {})
-            && !cancel.load(Ordering::Acquire)
-            && let Some(session) = self.loaded(id)
+        if !cancel.load(Ordering::Acquire)
+            && let Some(answer) = self.coordination_from_loaded(id, &request, machine)
         {
-            let owner = crate::lock(&session.inner);
-            if owner.state.delete.is_none() && owner.broken.is_none() && !owner.journal.pending() {
-                return match request {
-                    Request::Binding { child, call } => {
-                        Ok(Response::Binding(crate::root_ledger::binding_from_journal(
-                            &owner.state.view,
-                            owner.journal.lines(),
-                            machine,
-                            &child,
-                            &call,
-                        )?))
-                    }
-                    Request::Task { task } => {
-                        let mut identity = crate::peers::coordination_identity(&owner.state);
-                        machine.clone_into(&mut identity.machine);
-                        let lines = owner.journal.lines().to_vec();
-                        drop(owner);
-                        Ok(Response::Task(accepted_delegated_task(
-                            identity, &lines, &task,
-                        )?))
-                    }
-                    _ => unreachable!("passive request classification"),
-                };
-            }
+            return answer;
         }
         let lines = match self.passive(id, |_, lines| lines.to_vec()) {
             Ok(lines) => lines,
@@ -528,19 +554,7 @@ impl crate::Manager {
                 if error.code == ErrorCode::NotFound
                     && matches!(&request, Request::Task { .. }) =>
             {
-                // not_found alone can also hide a companion or invalid path.
-                // only an actual missing journal is no-launch evidence.
-                return match std::fs::symlink_metadata(self.path(id)) {
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        Ok(Response::TaskAbsent(PeerAddress {
-                            session: id.into(),
-                            machine: String::new(),
-                        }))
-                    }
-                    _ => Err(SessionError::unavailable(
-                        "child journal absence could not be proven",
-                    )),
-                };
+                return self.absent_task(id);
             }
             Err(error) => return Err(error),
         };
