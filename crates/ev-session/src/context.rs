@@ -177,6 +177,18 @@ impl Session {
                 AppendClass::Normal,
             )?;
         }
+        self.tell_planning(&mut owner, native_planning, start, cancel)
+    }
+
+    /// Tell the model that planning is on or off, unless the last message
+    /// about it from `start` on already says so.
+    fn tell_planning(
+        &self,
+        owner: &mut Inner,
+        native_planning: bool,
+        start: usize,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let planning = owner.state.view.planning.as_ref();
         if planning.is_none() && !owner.state.had_planning() {
             return Ok(());
@@ -196,7 +208,7 @@ impl Session {
         if latest.as_deref().map(|message| text(message, "text")) != Some(body.as_str()) {
             check_cancel(cancel)?;
             self.append(
-                &mut owner,
+                owner,
                 "message",
                 "message",
                 json!({"role":"user","text":body,"planning":true}),
