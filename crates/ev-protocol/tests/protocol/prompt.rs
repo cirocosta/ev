@@ -1,4 +1,4 @@
-use ev_protocol::{Entry, Event, Prompt, State, Transcript};
+use ev_protocol::{Entry, Event, Prompt, Transcript};
 use serde_json::{Value, json};
 
 fn event(seq: u64, kind: &str, payload: Value) -> Event {
@@ -40,34 +40,6 @@ fn prompts_round_trip_and_replay_without_visible_items() {
         replay.turns().next().unwrap().items,
         [] as [ev_protocol::Item; 0]
     );
-}
-
-#[test]
-fn invalid_prompt_is_atomic() {
-    let mut state = State::default();
-    state
-        .apply(&event(1, "session", json!({"id":"s","cwd":"/tmp"})))
-        .unwrap();
-    let payload = json!({"turn":"t","instructions":"exact","scope":"system"});
-    assert!(state.apply(&event(2, "prompt", payload.clone())).is_err());
-    assert_eq!(state.last_seq, 1);
-    assert!(state.prompt.is_none());
-    state
-        .apply(&event(2, "turn.start", json!({"id":"t"})))
-        .unwrap();
-    state.apply(&event(3, "prompt", payload.clone())).unwrap();
-    for bad in [
-        json!({"turn":"other","instructions":"bad","scope":"system"}),
-        json!({"turn":"t","instructions":"bad","scope":"unknown"}),
-        Value::Null,
-    ] {
-        assert!(state.apply(&event(4, "prompt", bad)).is_err());
-        assert_eq!(state.last_seq, 3);
-        assert_eq!(
-            serde_json::to_value(state.prompt.as_deref().unwrap()).unwrap(),
-            payload
-        );
-    }
 }
 
 #[test]

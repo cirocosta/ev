@@ -391,32 +391,12 @@ fn subagent_call(arguments: &serde_json::Value) -> Transcript {
 }
 
 #[test]
-fn subagent_sessions_wait_has_no_child() {
-    let t = subagent_call(&serde_json::json!({"sessions":["first", "second"]}));
-    assert_eq!(tools(only_turn(&t))[0].child, None);
-}
-
-#[test]
-fn subagent_bare_wait_has_no_child() {
-    let t = subagent_call(&serde_json::json!({}));
-    assert_eq!(tools(only_turn(&t))[0].child, None);
-}
-
-#[test]
-fn subagent_models_has_no_child() {
-    let t = subagent_call(&serde_json::json!({"action":"models"}));
-    assert_eq!(tools(only_turn(&t))[0].child, None);
-}
-
-#[test]
-fn subagent_whitespace_task_has_no_child() {
-    let t = subagent_call(&serde_json::json!({"task":" \t\n"}));
-    assert_eq!(tools(only_turn(&t))[0].child, None);
-}
-
-#[test]
-fn subagent_rejected_task_has_no_child() {
+fn subagent_call_that_starts_nothing_has_no_child() {
     for arguments in [
+        serde_json::json!({}),
+        serde_json::json!({"sessions":["first", "second"]}),
+        serde_json::json!({"action":"models"}),
+        serde_json::json!({"task":" \t\n"}),
         serde_json::json!({"task":"go", "action":"stop"}),
         serde_json::json!({"task":"go", "sessions":["first"]}),
         serde_json::json!({"task":"go", "sessions":"first"}),

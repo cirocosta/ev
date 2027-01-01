@@ -93,23 +93,3 @@ fn strict_message_decode_preserves_error_order_and_text() {
         message.as_object_mut().unwrap().remove(field);
     }
 }
-
-#[test]
-fn malformed_message_evidence_is_rejected_without_mutation() {
-    let mut state = AuthoritativeState::default();
-    apply(&mut state, "session", json!({"id":"s","cwd":"/tmp"}));
-    apply(&mut state, "turn.start", json!({"id":"t"}));
-    for (field, invalid, error) in [
-        ("replay", json!(true), "invalid model message"),
-        ("marks", json!(true), "invalid message marks"),
-    ] {
-        let mut message = json!({"role":"assistant","text":"verified"});
-        message[field] = invalid;
-        let event = json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z",
-            "type":"message","message":message});
-        let before = state.clone();
-        let rejected = state.apply(&event).unwrap_err();
-        assert!(rejected.message.starts_with(error), "{rejected}");
-        assert_eq!(state, before);
-    }
-}

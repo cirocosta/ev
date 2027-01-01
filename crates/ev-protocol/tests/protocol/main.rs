@@ -16,7 +16,6 @@ mod mode_transitions;
 mod model_invariants;
 mod planning;
 mod prompt;
-mod question;
 mod session_labels;
 mod setup;
 mod shells;

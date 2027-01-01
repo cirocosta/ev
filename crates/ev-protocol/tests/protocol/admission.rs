@@ -162,6 +162,7 @@ fn a_prompt_needs_a_known_scope_and_its_own_turn() {
     for scope in ["", "compaction", "nope"] {
         reject(&mut state, prompt("turn", scope));
     }
+    reject(&mut state, Value::Null);
 }
 
 #[test]
