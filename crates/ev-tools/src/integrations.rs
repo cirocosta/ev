@@ -1,6 +1,7 @@
 //! Adapters bind real integrations to the same tool admission boundary.
 use crate::{Result, ToolError, ToolExtension, ToolResult, spec};
 use cap_std::fs::OpenOptionsExt;
+use ev_computer::desktop;
 use ev_protocol::authority::McpSelection;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
 use serde::Deserialize;
@@ -8,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read;
-use std::sync::{Arc, LazyLock, Mutex, atomic::AtomicBool};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, atomic::AtomicBool};
 
 /// The session owns blob persistence and returns the resulting durable reference.
 pub type BlobStore = Arc<dyn Fn(&[u8]) -> Result<Attachment> + Send + Sync>;
@@ -96,13 +97,13 @@ impl ToolExtension for BrowserTools {
 }
 
 pub struct ComputerTools {
-    computer: Mutex<ev_computer::desktop::Computer>,
+    computer: Mutex<desktop::Computer>,
     blobs: BlobStore,
 }
 impl ComputerTools {
     pub fn new(_session: &str, blobs: BlobStore) -> Self {
         Self {
-            computer: Mutex::new(ev_computer::desktop::Computer::new()),
+            computer: Mutex::new(desktop::Computer::new()),
             blobs,
         }
     }
@@ -111,10 +112,40 @@ impl ComputerTools {
     /// production builds never compile it and no production path calls it.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
-    pub fn for_tests(computer: ev_computer::desktop::Computer, blobs: BlobStore) -> Self {
+    pub fn for_tests(computer: desktop::Computer, blobs: BlobStore) -> Self {
         Self {
             computer: Mutex::new(computer),
             blobs,
+        }
+    }
+    /// The computer session, once no other call uses it.
+    fn lock_computer(
+        &self,
+        cx: &desktop::Context<'_>,
+    ) -> std::result::Result<MutexGuard<'_, desktop::Computer>, desktop::Failure> {
+        let undelivered = |code, message: &str| desktop::Failure {
+            code,
+            message: message.into(),
+            delivery: "not_delivered",
+            reset: false,
+            details: None,
+            posts: None,
+        };
+        loop {
+            let cancelled = cx.cancelled.load(std::sync::atomic::Ordering::Acquire);
+            if cancelled || std::time::Instant::now() >= cx.deadline {
+                let code = if cancelled { "CANCELLED" } else { "TIMEOUT" };
+                return Err(undelivered(code, "computer session lock wait interrupted"));
+            }
+            match self.computer.try_lock() {
+                Ok(computer) => return Ok(computer),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(undelivered("INTERNAL", "computer session owner failed"));
+                }
+            }
         }
     }
 }
@@ -129,7 +160,7 @@ impl ToolExtension for ComputerTools {
             spec(
                 "computer",
                 include_str!("../prompts/computer.md").trim_ascii_end(),
-                ev_computer::desktop::Request::schema(),
+                desktop::Request::schema(),
                 &["action"],
             )
         });
@@ -137,7 +168,7 @@ impl ToolExtension for ComputerTools {
     }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
         (call.name == "computer").then(|| {
-            Ok(ev_computer::desktop::Request::parse(&call.arguments)
+            Ok(desktop::Request::parse(&call.arguments)
                 .ok()
                 .and_then(|r| r.effect()))
         })
@@ -150,57 +181,16 @@ impl ToolExtension for ComputerTools {
             .arguments
             .get("action")
             .and_then(serde_json::Value::as_str)
-            .filter(|a| ev_computer::desktop::ACTIONS.contains(a));
-        let observation = match ev_computer::desktop::Request::parse(&call.arguments) {
-            Err(error) => ev_computer::desktop::failure(action, &error),
-            Ok(request) => {
-                let cx = ev_computer::desktop::Context {
+            .filter(|a| desktop::ACTIONS.contains(a));
+        let observation = desktop::Request::parse(&call.arguments)
+            .and_then(|request| {
+                let cx = desktop::Context {
                     cancelled,
                     deadline: request.deadline(),
                 };
-                loop {
-                    if cancelled.load(std::sync::atomic::Ordering::Acquire)
-                        || std::time::Instant::now() >= cx.deadline
-                    {
-                        let code = if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                            "CANCELLED"
-                        } else {
-                            "TIMEOUT"
-                        };
-                        break ev_computer::desktop::failure(
-                            action,
-                            &ev_computer::desktop::Failure {
-                                code,
-                                message: "computer session lock wait interrupted".into(),
-                                delivery: "not_delivered",
-                                reset: false,
-                                details: None,
-                                posts: None,
-                            },
-                        );
-                    }
-                    match self.computer.try_lock() {
-                        Ok(mut computer) => break computer.execute(&request, &cx),
-                        Err(std::sync::TryLockError::WouldBlock) => {
-                            std::thread::sleep(std::time::Duration::from_millis(5));
-                        }
-                        Err(_) => {
-                            break ev_computer::desktop::failure(
-                                action,
-                                &ev_computer::desktop::Failure {
-                                    code: "INTERNAL",
-                                    message: "computer session owner failed".into(),
-                                    delivery: "not_delivered",
-                                    reset: false,
-                                    details: None,
-                                    posts: None,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-        };
+                Ok(self.lock_computer(&cx)?.execute(&request, &cx))
+            })
+            .unwrap_or_else(|failure| desktop::failure(action, &failure));
         Some(computer_result(observation, &self.blobs))
     }
     fn close(&self) {
@@ -742,7 +732,7 @@ mod computer_tests {
             .filter(|line| line.starts_with('|'))
             .collect();
         assert!(!table.is_empty(), "computer operations table is missing");
-        for action in ev_computer::desktop::ACTIONS {
+        for action in desktop::ACTIONS {
             let needle = format!("`{action}`");
             assert!(
                 table.iter().any(|row| row
