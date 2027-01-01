@@ -438,7 +438,7 @@ impl Store {
                 return if record.key.trim().is_empty() {
                     Err(Error::Credentials("saved API key is empty".into()))
                 } else {
-                    Ok(("key".into(), record.key))
+                    Ok(("key".into(), bare_key(&record.key)?))
                 };
             }
             _ => {}
@@ -472,7 +472,8 @@ impl Store {
             .get(variable)
             .filter(|v| !v.trim().is_empty())
         {
-            return Ok(("environment".into(), key.clone()));
+            let key = bare_key(key).map_err(|e| Error::Credentials(format!("{variable}: {e}")))?;
+            return Ok(("environment".into(), key));
         }
         Err(Error::MissingKey {
             connection: c.id.clone(),
@@ -510,6 +511,18 @@ impl Store {
         }
         names
     }
+}
+/// The key without the space or line break that a paste or a secret's file
+/// leaves around it. Only one line can go in a request's header.
+fn bare_key(key: &str) -> Result<String, Error> {
+    let key = key.trim();
+    if key.chars().any(char::is_control) {
+        return Err(Error::Credentials(
+            "the API key has a line break or another control character in it; save only the key"
+                .into(),
+        ));
+    }
+    Ok(key.into())
 }
 fn read_auth(path: &std::path::Path) -> Result<AuthRecord, Error> {
     let mut record = match private_read(path, 64 << 10) {
@@ -1412,6 +1425,31 @@ mod tests {
             .set_auth(&rev, "openrouter", "logged-out", "")
             .unwrap();
         assert!(store.key_for(&c).is_err());
+    }
+    #[test]
+    fn a_key_loses_the_line_break_it_was_pasted_with() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = |saved: &str, environment: &str| {
+            let store = Store::new(
+                temp.path().to_path_buf(),
+                temp.path().join("codex"),
+                BTreeMap::from([("OPENROUTER_API_KEY".into(), environment.into())]),
+            );
+            let revision = store.config().unwrap().1;
+            let source = if saved.is_empty() { "auto" } else { "key" };
+            store
+                .set_auth(&revision, "openrouter", source, saved)
+                .unwrap();
+            store.key_for(&store.connection("openrouter").unwrap())
+        };
+        assert_eq!(key("", "sk-environment\n").unwrap(), "sk-environment");
+        assert_eq!(key(" sk-saved\r\n", "").unwrap(), "sk-saved");
+        // the error names the cause and never the key.
+        for refused in [key("sk-one\nsk-two", ""), key("", "sk-one\nsk-two")] {
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("line break"), "{error}");
+            assert!(!error.contains("sk-"), "{error}");
+        }
     }
     /// A store with the chat connection `custom` added and no key saved.
     fn store_with_chat(temp: &tempfile::TempDir, environment: &[(&str, &str)]) -> Store {
