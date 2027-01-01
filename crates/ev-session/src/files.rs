@@ -19,6 +19,14 @@ struct SaveRequest {
     version: String,
 }
 
+/// An error after a save replaced the file.
+fn saved_uncertain(step: &str, error: impl std::fmt::Display) -> SessionError {
+    SessionError::new(
+        ErrorCode::SavedUncertain,
+        format!("file saved, but {step} failed; reload before retrying: {error}"),
+    )
+}
+
 struct OpenFile {
     parent: OwnedFd,
     name: String,
@@ -26,6 +34,52 @@ struct OpenFile {
     file: File,
 }
 impl OpenFile {
+    /// Put `content` in place of the file if it still is `version`, and
+    /// return the new file.
+    fn replace(&self, content: &str, version: &str) -> Result<File> {
+        let temporary = format!(".ev-save-{}", new_id());
+        let mut temporary_file: File = openat(
+            &self.parent,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(io_error)?
+        .into();
+        let write = (|| -> Result<()> {
+            temporary_file.set_permissions(self.file.metadata()?.permissions())?;
+            temporary_file.write_all(content.as_bytes())?;
+            temporary_file.sync_all()?;
+            let current: File = openat(
+                &self.parent,
+                self.name.as_str(),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io_error)?
+            .into();
+            let metadata = current.metadata()?;
+            check_metadata(&metadata)?;
+            let bytes = read_bounded(&current, &metadata)?;
+            if file_version(&metadata, &bytes) != version {
+                return Err(SessionError::conflict(
+                    "file changed; reload it before saving",
+                ));
+            }
+            renameat(
+                &self.parent,
+                temporary.as_str(),
+                &self.parent,
+                self.name.as_str(),
+            )
+            .map_err(io_error)?;
+            Ok(())
+        })();
+        if write.is_err() {
+            let _ = unlinkat(&self.parent, temporary.as_str(), AtFlags::empty());
+        }
+        write.map(|()| temporary_file)
+    }
     fn open(root: &str, path: &str) -> Result<Self> {
         let parts = components(path)?;
         Self::open_parts(root, path, &parts, false)
@@ -399,10 +453,19 @@ impl Session {
         self.start_turn();
         outcome
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep atomic replacement and its uncertainty boundary together"
-    )]
+    /// Whether `path` is one of the journals of this server's sessions.
+    fn is_journal(&self, path: &Path) -> Result<bool> {
+        let journals = fs::canonicalize(&self.config.directory)?;
+        Ok(fs::canonicalize(path).is_ok_and(|target| {
+            target.parent() == Some(journals.as_path())
+                && target.extension().is_some_and(|ext| ext == "jsonl")
+                && target
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(crate::valid_id)
+        }))
+    }
+
     fn replace_file_at(
         &self,
         client: &str,
@@ -416,15 +479,7 @@ impl Session {
             content,
             version,
         } = request;
-        let journals = fs::canonicalize(&self.config.directory)?;
-        if let Ok(target) = fs::canonicalize(key)
-            && target.parent() == Some(journals.as_path())
-            && target.extension().is_some_and(|ext| ext == "jsonl")
-            && target
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .is_some_and(crate::valid_id)
-        {
+        if self.is_journal(key)? {
             // replacement would detach the owner's locked append descriptor.
             return Err(SessionError::invalid(
                 "session journals are read-only in the file editor",
@@ -441,60 +496,14 @@ impl Session {
                 "file changed; reload it before saving",
             ));
         }
-        let temporary = format!(".ev-save-{}", new_id());
-        let mut temporary_file: File = openat(
-            &opened.parent,
-            temporary.as_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(io_error)?
-        .into();
-        let write = (|| -> Result<()> {
-            temporary_file.set_permissions(opened.file.metadata()?.permissions())?;
-            temporary_file.write_all(content.as_bytes())?;
-            temporary_file.sync_all()?;
-            let current: File = openat(
-                &opened.parent,
-                opened.name.as_str(),
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(io_error)?
-            .into();
-            let metadata = current.metadata()?;
-            check_metadata(&metadata)?;
-            let bytes = read_bounded(&current, &metadata)?;
-            if file_version(&metadata, &bytes) != version {
-                return Err(SessionError::conflict(
-                    "file changed; reload it before saving",
-                ));
-            }
-            renameat(
-                &opened.parent,
-                temporary.as_str(),
-                &opened.parent,
-                opened.name.as_str(),
-            )
-            .map_err(io_error)?;
-            Ok(())
-        })();
-        if write.is_err() {
-            let _ = unlinkat(&opened.parent, temporary.as_str(), AtFlags::empty());
-        }
-        write?;
+        let saved = opened.replace(&content, &version)?;
         ev_tools::files::coordination::human_saved(key);
         // return the committed snapshot, never a later writer's version.
-        let metadata = temporary_file.metadata().map_err(|error| {
-            SessionError::new(
-                ErrorCode::SavedUncertain,
-                format!(
-                    "file saved, but version confirmation failed; reload before retrying: {error}"
-                ),
-            )
-        })?;
+        // the rename is done: a failure from here must tell the editor to reload.
+        let metadata = saved
+            .metadata()
+            .map_err(|error| saved_uncertain("version confirmation", error))?;
         let saved_version = file_version(&metadata, content.as_bytes());
-        // rename committed; failures from here must tell the editor to reload.
         // the key follows links, but the session and its tools name a file
         // below cwd as cwd spells it, which differs when cwd is a link (on
         // macOS, any path below /tmp or /var).
@@ -511,29 +520,18 @@ impl Session {
         {
             facts.before.clear();
         }
-        let event = json!({"client":client,"edit":facts});
-        if let Err(error) = self.append(
+        self.append(
             &mut owner,
             "file.edit",
             "file_edit",
-            event,
+            json!({"client":client,"edit":facts}),
             AppendClass::Normal,
-        ) {
-            return Err(SessionError::new(
-                ErrorCode::SavedUncertain,
-                format!(
-                    "file saved, but its session record failed; reload before retrying: {error}"
-                ),
-            ));
-        }
+        )
+        .map_err(|error| saved_uncertain("its session record", error))?;
         drop(owner);
-        let parent_file: File = opened.parent.into();
-        parent_file.sync_all().map_err(|e| {
-            SessionError::new(
-                ErrorCode::SavedUncertain,
-                format!("file saved, but directory sync failed; reload before retrying: {e}"),
-            )
-        })?;
+        File::from(opened.parent)
+            .sync_all()
+            .map_err(|error| saved_uncertain("directory sync", error))?;
         Ok(file_value(&path, content, &saved_version))
     }
 
