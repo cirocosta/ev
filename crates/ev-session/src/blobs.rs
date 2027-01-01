@@ -110,6 +110,27 @@ fn journal_moved() -> SessionError {
 
 /// The largest attachment a session stores, in bytes.
 pub const MAX_BLOB: usize = 16 << 20;
+/// The SHA-256 and the length of a journal that had `limit` bytes when it
+/// was opened, without keeping its bytes.
+fn hash_journal(file: &mut fs::File, limit: u64) -> Result<([u8; 32], u64)> {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut reader = file.take(limit + 1);
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    let count = limit + 1 - reader.limit();
+    if count > limit {
+        return Err(journal_moved());
+    }
+    let digest = hash.finish().as_ref().try_into().expect("SHA-256 length");
+    Ok((digest, count))
+}
+
 impl Manager {
     /// Read a stored attachment without recovering fenced history.
     pub fn stored_blob(&self, id: &str, reference: &str) -> Result<Vec<u8>> {
@@ -160,21 +181,7 @@ impl Manager {
             .iter()
             .any(|p| p.id == id.as_bytes() && p.file == identity);
         let (bytes, digest, count) = if possible_hit {
-            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-            let mut reader = (&mut file).take(limit + 1);
-            let mut buffer = [0; 16 * 1024];
-            loop {
-                let n = reader.read(&mut buffer)?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buffer[..n]);
-            }
-            let count = limit + 1 - reader.limit();
-            if count > limit {
-                return Err(journal_moved());
-            }
-            let digest: [u8; 32] = hash.finish().as_ref().try_into().expect("SHA-256 length");
+            let (digest, count) = hash_journal(&mut file, limit)?;
             self.dormancy.step(id, "blob proof hashed");
             unchanged(path, &file, &before, count)?;
             if lock(&self.blob_proofs).hit(id, identity, digest) {
@@ -212,31 +219,29 @@ impl Manager {
             Ok(())
         });
         unchanged(path, &file, &before, count)?;
-        {
-            if state.archive_reclaim.is_some() {
-                replay?;
-                if text(&state.session, "id") != id {
-                    return Err(SessionError::invalid(
-                        "journal session id does not match its filename",
-                    ));
-                }
-                if state.session["companion"].is_object() {
-                    return Err(SessionError::not_found());
-                }
-                if state.delete.is_some() {
-                    return Err(SessionError::closed());
-                }
-                let incarnation = text(&state.session, "incarnation").as_bytes();
-                if let Ok(incarnation) = incarnation.try_into() {
-                    lock(&self.blob_proofs).insert(Proof {
-                        id: id.as_bytes().try_into().expect("validated session id"),
-                        file: identity,
-                        digest,
-                        _incarnation: incarnation,
-                    });
-                }
-                return Ok(Some((file, before)));
+        if state.archive_reclaim.is_some() {
+            replay?;
+            if text(&state.session, "id") != id {
+                return Err(SessionError::invalid(
+                    "journal session id does not match its filename",
+                ));
             }
+            if state.session["companion"].is_object() {
+                return Err(SessionError::not_found());
+            }
+            if state.delete.is_some() {
+                return Err(SessionError::closed());
+            }
+            let incarnation = text(&state.session, "incarnation").as_bytes();
+            if let Ok(incarnation) = incarnation.try_into() {
+                lock(&self.blob_proofs).insert(Proof {
+                    id: id.as_bytes().try_into().expect("validated session id"),
+                    file: identity,
+                    digest,
+                    _incarnation: incarnation,
+                });
+            }
+            return Ok(Some((file, before)));
         }
         Ok(None)
     }
