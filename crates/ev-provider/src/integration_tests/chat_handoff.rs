@@ -296,19 +296,6 @@ fn preoutput_read_and_overload_retries_accumulate_usage() {
     assert_eq!(requests.len(), 2);
     assert_eq!(result.unwrap().usage, tokens());
 }
-#[test]
-fn streamed_overload_recovers_without_replaying_the_turn() {
-    let failed = metered()
-        + &delta(json!({"content":"discard me"}), Value::Null)
-        + &fault(json!("server_is_overloaded"));
-    let (result, _, requests) = run(vec![(200, failed), (200, finish())], false);
-    let response = result.unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0], requests[1]);
-    assert_eq!(response.message.text, "answer");
-    assert_eq!(response.stats.retries, 1);
-    assert_eq!(response.usage, tokens());
-}
 
 #[test]
 fn streamed_transient_failures_reset_every_output_form() {
@@ -344,6 +331,7 @@ fn symbolic_stream_errors_retry_after_partial_output() {
         "internal_server_error",
         "rate_limit_exceeded",
         "overloaded_error",
+        "server_is_overloaded",
     ] {
         let failed = delta(json!({"content":"discard"}), Value::Null) + &fault(json!(code));
         let fixture = Fixture::new(vec![(200, failed), (200, finish())]);
