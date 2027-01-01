@@ -5,7 +5,10 @@ use crate::{
     Arc, AtomicBool, Inner, Ordering, Result, Session, SessionError, Value,
     context::RequestMessages, journal::AppendClass, json, lock, text,
 };
-use ev_protocol::{authority::ReplayTarget, model::ToolSpec};
+use ev_protocol::{
+    authority::{Conversation, ReplayTarget},
+    model::{Message, ToolSpec},
+};
 use ev_provider::{Provider, ReasoningEffort, Request};
 use std::ops::Range;
 
@@ -45,6 +48,59 @@ pub(super) struct Snapshot {
     pub(super) records: Range<usize>,
     /// The last event before it.
     pub(super) through: u64,
+}
+
+/// The session's goal, as a request's tools and prompt depend on it.
+#[derive(Clone, Copy, PartialEq)]
+enum Goal {
+    None,
+    /// Set, but not what the turn works on.
+    Set,
+    /// What the turn works on.
+    Working,
+}
+
+/// What a request takes from the session under its lock.
+struct Captured {
+    /// The session's header, with the instructions its turn is bound to.
+    session: Value,
+    conversation: Conversation,
+    /// The message records `conversation` holds, by index.
+    records: Range<usize>,
+    repeated: Vec<(Arc<str>, Vec<usize>)>,
+    /// A boundary that compaction took out of the conversation.
+    notice: Option<String>,
+    goal: Goal,
+    /// The last event before the request.
+    through: u64,
+}
+impl Captured {
+    fn of(owner: &Inner, target: ReplayTarget<'_>) -> Self {
+        let state = &owner.state;
+        let start = state.conversation_start(target);
+        let mut session = state.session.clone();
+        if let Some(frozen) = &owner.named_turn_sources {
+            session["instructions"] = json!(frozen.instructions);
+        }
+        let goal = match &state.view.goal {
+            Some(goal)
+                if goal.status == "working" && Some(&goal.id) == owner.turn_goal.as_ref() =>
+            {
+                Goal::Working
+            }
+            Some(goal) if goal.status != "cleared" => Goal::Set,
+            _ => Goal::None,
+        };
+        Self {
+            session,
+            conversation: state.conversation_records(target),
+            records: start..state.message_records.len(),
+            repeated: state.repeated_skills(start),
+            notice: state.compacted_turn_notice(target).map(str::to_owned),
+            goal,
+            through: state.last_seq,
+        }
+    }
 }
 
 /// Whether `text` is how the journal records `tool`: the text of its value,
@@ -197,37 +253,59 @@ impl Session {
         specs
     }
 
+    /// What the assistant's previous session said last, if `session` follows
+    /// one whose journal is still there.
+    fn earlier_exchange(&self, session: &Value) -> Option<&Vec<Arc<Message>>> {
+        let previous = session["assistant"]["previous"].as_str()?;
+        let journal = self.config.directory.join(format!("{previous}.jsonl"));
+        (crate::valid_id(previous) && journal.is_file()).then(|| {
+            self.assistant_history
+                .get_or_init(|| self.previous_exchange(session).unwrap_or_default())
+        })
+    }
+
+    /// The instructions and the tools of a request that makes `offer`. The
+    /// prompt names only the tools the request offers.
+    fn offered(
+        self: &Arc<Self>,
+        session: &Value,
+        offer: Offer<'_>,
+        goal: Goal,
+    ) -> (String, Vec<ToolSpec>) {
+        let lab = self.config.prompt_lab.as_deref();
+        match offer {
+            Offer::Tools(tools) => {
+                let mut specs = self.tool_specs(session, tools);
+                if goal != Goal::None {
+                    specs.extend(crate::goals::goal_specs());
+                }
+                let mut instructions = crate::prompts::compose(session, &specs, lab);
+                if goal == Goal::Working {
+                    instructions.push_str("\n\n");
+                    instructions.push_str(crate::goals::GOAL_POLICY);
+                }
+                (instructions, specs)
+            }
+            Offer::Nothing => (crate::prompts::compose(session, &[], lab), Vec::new()),
+            Offer::Hosted => (crate::prompts::compose_claude(session, lab), Vec::new()),
+        }
+    }
+
     pub(super) fn request_snapshot(
         self: &Arc<Self>,
         target: ReplayTarget<'_>,
         offer: Offer<'_>,
         mut decoded: Option<&mut RequestMessages>,
     ) -> Snapshot {
-        let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
-            let owner = lock(&self.inner);
-            let start = owner.state.conversation_start(target);
-            let mut description = owner.state.session.clone();
-            if let Some(frozen) = &owner.named_turn_sources {
-                description["instructions"] = json!(frozen.instructions);
-            }
-            (
-                description,
-                owner.state.conversation_records(target),
-                start..owner.state.message_records.len(),
-                owner.state.repeated_skills(start),
-                owner.state.compacted_turn_notice(target).map(str::to_owned),
-                owner
-                    .state
-                    .view
-                    .goal
-                    .as_ref()
-                    .is_some_and(|goal| goal.status != "cleared"),
-                owner.state.view.goal.as_ref().is_some_and(|goal| {
-                    goal.status == "working" && Some(&goal.id) == owner.turn_goal.as_ref()
-                }),
-                owner.state.last_seq,
-            )
-        };
+        let Captured {
+            session,
+            conversation,
+            records,
+            repeated,
+            notice,
+            goal,
+            through,
+        } = Captured::of(&lock(&self.inner), target);
         // the records decode outside the session's lock.
         let mut messages = RequestMessages::project(
             self,
@@ -239,37 +317,11 @@ impl Session {
         // a checkpoint or summary already incorporates the historical prefix.
         if records.start == 0
             && messages.len() == records.len()
-            && let Some(previous) = session["assistant"]["previous"].as_str()
-            && crate::valid_id(previous)
-            && self
-                .config
-                .directory
-                .join(format!("{previous}.jsonl"))
-                .is_file()
+            && let Some(history) = self.earlier_exchange(&session)
         {
-            let history = self
-                .assistant_history
-                .get_or_init(|| self.previous_exchange(&session).unwrap_or_default());
             messages.splice(..0, history.iter().cloned());
         }
-        // the prompt names only the tools this request offers.
-        let lab = self.config.prompt_lab.as_deref();
-        let (mut instructions, specs) = match offer {
-            Offer::Tools(tools) => {
-                let mut specs = self.tool_specs(&session, tools);
-                if has_goal {
-                    specs.extend(crate::goals::goal_specs());
-                }
-                let mut instructions = crate::prompts::compose(&session, &specs, lab);
-                if working_goal {
-                    instructions.push_str("\n\n");
-                    instructions.push_str(crate::goals::GOAL_POLICY);
-                }
-                (instructions, specs)
-            }
-            Offer::Nothing => (crate::prompts::compose(&session, &[], lab), Vec::new()),
-            Offer::Hosted => (crate::prompts::compose_claude(&session, lab), Vec::new()),
-        };
+        let (mut instructions, specs) = self.offered(&session, offer, goal);
         if let Some(notice) = notice {
             instructions.push_str("\n\nPreviously delivered harness boundary, retained after compaction (historical context):\n");
             instructions.push_str(&notice);
