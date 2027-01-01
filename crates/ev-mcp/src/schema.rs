@@ -3,7 +3,7 @@ use crate::ToolDefinition;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 /// Keywords that providers refuse at the top level of a tool's schema.
@@ -26,31 +26,36 @@ const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
 /// are offered together, and the description says how they combine.
 pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     let mut tool = tool.clone();
-    let Some((mut root, mut wrapped)) = follow(&tool.parameters, &tool.parameters, "") else {
+    let mut inherited = BTreeMap::new();
+    let Some((mut root, mut wrapped)) = follow(&tool.parameters, "", Some(&mut inherited)) else {
         return tool;
     };
     let mut rule = Map::new();
-    let mut document = Cow::Borrowed(&tool.parameters);
+    let mut defines_resource = false;
     for name in REFUSED {
         if let Some(part) = root.remove(name) {
-            // a root reference can supply a rule that was absent here.
-            // make its branches reachable while following their pointers.
-            if document.get(name).is_none() {
-                document.to_mut()[name] = part.clone();
+            if !inherited.contains_key(name) && matches!(name, "allOf" | "anyOf" | "oneOf") {
+                // a named anchor or relative URI can need a branch even
+                // without a pointer into it. inherited rules remain in place.
+                defines_resource |= part.as_array().is_some_and(|branches| {
+                    branches.iter().any(|branch| branch["$id"].is_string())
+                });
             }
             rule.insert(name.into(), part);
         }
     }
     for (name, parts) in &rule {
-        if name == "not" || name == "enum" {
+        let Some(branches) = parts.as_array().filter(|_| name != "enum") else {
             continue;
-        }
+        };
+        let source = inherited.get(name).map_or("", String::as_str);
         // one branch is enough for `oneOf` and `anyOf`, so only what every
         // branch requires is required.
         let every = name == "allOf";
         let mut common: Option<Vec<Value>> = None;
-        for (index, part) in parts.as_array().into_iter().flatten().enumerate() {
-            let Some((part, _)) = follow(part, &document, &format!("/{name}/{index}")) else {
+        for index in 0..branches.len() {
+            let path = format!("{source}/{name}/{index}");
+            let Some((part, _)) = follow(&tool.parameters, &path, None) else {
                 continue;
             };
             offer(&mut root, &part, &mut wrapped);
@@ -85,14 +90,18 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         }
     }
     if has_rule || !wrapped.is_empty() {
-        // keep a removed branch reachable only if an offered schema refers
-        // to it. moving the rule once also works for recursive definitions.
+        // keep referenced branches and named resources reachable. inherited
+        // branches still have their original locations in the document.
         let mut name = String::from("evRule");
         while tool.parameters["$defs"].get(&name).is_some() {
             name.push('_');
         }
         let base = base_uri(&tool.parameters);
-        if redirect(&mut tool.parameters, &name, &wrapped, base.as_ref()) && has_rule {
+        let referenced = redirect(&mut tool.parameters, &name, &wrapped, base.as_ref());
+        if has_rule && (referenced || defines_resource) {
+            for key in inherited.keys() {
+                rule.as_object_mut().unwrap().remove(key);
+            }
             redirect(&mut rule, &name, &wrapped, base.as_ref());
             if !tool.parameters["$defs"].is_object() {
                 tool.parameters["$defs"] = json!({});
@@ -231,6 +240,18 @@ fn projected<'a>(
     let base = document.pointer(resource).and_then(base_uri);
     let mut part = fields.clone();
     part.remove("$id");
+    // lifting an identifier would declare it twice or give it a new base.
+    if let Some(base) = &base
+        && let Some(Value::Object(props)) = part.get_mut("properties")
+    {
+        for prop in props.values_mut() {
+            if let Some(id) = prop["$id"].as_str()
+                && let Ok(target) = base.join(id)
+            {
+                *prop = json!({"$ref":target.as_str()});
+            }
+        }
+    }
     references(&mut part, None, &mut |reference, _| {
         if let Some(fragment) = local(reference, base.as_ref(), base.as_ref())
             && pointer(fragment).is_some_and(|path| path.is_empty() || path.starts_with('/'))
@@ -246,10 +267,11 @@ fn projected<'a>(
 }
 /// The fields of a schema, with those of the definition it refers to.
 fn follow(
-    schema: &Value,
     document: &Value,
     location: &str,
+    mut inherited: Option<&mut BTreeMap<String, String>>,
 ) -> Option<(Map<String, Value>, BTreeSet<String>)> {
+    let schema = document.pointer(location)?;
     let mut wrapped = BTreeSet::new();
     if schema == true {
         return Some((Map::new(), wrapped));
@@ -270,6 +292,11 @@ fn follow(
         require(&mut fields, required(&target));
         for (name, value) in target.iter() {
             if !fields.contains_key(name) {
+                if REFUSED.contains(&name.as_str())
+                    && let Some(origins) = &mut inherited
+                {
+                    origins.insert(name.clone(), path.to_string());
+                }
                 fields.insert(name.clone(), value.clone());
             }
         }
@@ -442,6 +469,54 @@ mod tests {
             Some(&original),
             "{schema}"
         );
+    }
+    #[test]
+    fn an_inherited_pointer_keeps_one_copy_of_its_resource() {
+        let child = json!({
+            "$id":"https://example.org/child",
+            "properties":{"x":{"type":"string"},"copy":{"$ref":"#/properties/x"}}
+        });
+        let schema = offer_of(json!({
+            "$ref":"#/$defs/template",
+            "$defs":{"template":{"allOf":[child]}}
+        }))
+        .parameters;
+        assert_eq!(schema["$defs"], json!({"template":{"allOf":[child]}}));
+        assert_eq!(
+            schema["properties"]["copy"]["$ref"],
+            "#/$defs/template/allOf/0/properties/x"
+        );
+    }
+    #[test]
+    fn an_anchor_or_relative_identifier_keeps_its_defining_resource() {
+        for (target, reference) in [
+            (json!({"$anchor":"name","type":"string"}), "#name"),
+            (json!({"$id":"name","type":"string"}), "name"),
+        ] {
+            let child = json!({
+                "$id":"https://example.org/sub/child",
+                "properties":{"x":target,"copy":{"$ref":reference}}
+            });
+            for source in [
+                json!({"allOf":[child]}),
+                json!({"$ref":"#/$defs/t","$defs":{"t":{"allOf":[child]}}}),
+            ] {
+                let mut input = source;
+                input["$id"] = json!("https://example.org/tool");
+                let schema = offer_of(input).parameters;
+                let copies = schema["$defs"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(Map::values)
+                    .filter(|d| d["allOf"][0] == child)
+                    .count();
+                assert_eq!(copies, 1, "{schema}");
+                assert_eq!(
+                    schema["properties"]["copy"]["$ref"],
+                    base_uri(&child).unwrap().join(reference).unwrap().as_str()
+                );
+            }
+        }
     }
     #[test]
     fn a_nested_schema_can_refer_back_to_the_root() {
