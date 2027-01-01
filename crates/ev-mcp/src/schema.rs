@@ -191,7 +191,10 @@ fn references(
 /// A lifted schema can contain further named resources at any depth. Leave
 /// their definitions in place and point the lifted copy to those definitions.
 fn link_resources(fields: &mut Map<String, Value>, base: Option<&Url>) -> bool {
-    let mut linked = false;
+    // anchors still designate the original schema. the lifted copy
+    // must not register the same name in the enclosing resource.
+    let mut linked = fields.remove("$anchor").is_some();
+    linked |= fields.remove("$dynamicAnchor").is_some();
     subschemas(fields, |child| {
         if let Some(id) = child["$id"].as_str() {
             let target = base.and_then(|base| base.join(id).ok());
@@ -627,6 +630,20 @@ mod tests {
         .parameters;
         assert_eq!(schema["properties"]["copy"], json!({"type":"string"}));
         assert_eq!(schema["required"], json!(["copy"]));
+    }
+    #[test]
+    fn anchors_in_a_retained_branch_are_not_declared_twice() {
+        for anchor in ["$anchor", "$dynamicAnchor"] {
+            let branch = json!({"properties":{
+                "x":{(anchor):"str","type":"string"},
+                "copy":{"$ref":"#str"},
+                "y":{"$id":"https://example.org/name","type":"string"}
+            }});
+            let schema = offer_of(json!({"allOf":[branch]})).parameters;
+            assert_eq!(schema["properties"]["x"], json!({"type":"string"}));
+            assert_eq!(schema["properties"]["copy"]["$ref"], "#str");
+            assert_eq!(schema["$defs"]["evRule"]["allOf"][0], branch);
+        }
     }
     #[test]
     fn named_subschemas_are_declared_once_when_the_rule_is_retained() {
