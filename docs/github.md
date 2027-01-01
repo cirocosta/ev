@@ -178,5 +178,7 @@ to an earlier receipt.
 Use [workspace inputs](workspaces.md) for a checkout with captured
 discussion, [session tools](tools.md#built-in-github-tools) for model
 calls and the [route index](http-api-integrations.md#github) for clients.
-The [write service](../crates/ev-session/src/github/writes.rs) defines
-the accepted fields and recovery rules.
+The [request](../crates/ev-session/src/github/writes/request.rs) defines
+the accepted fields, and the
+[write service](../crates/ev-session/src/github/writes.rs) the recovery
+rules.
