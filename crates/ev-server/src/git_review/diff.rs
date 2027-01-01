@@ -305,51 +305,52 @@ impl Git<'_> {
             self.conflicts(&config, Some(path))
                 .map(|bytes| nul_fields(&bytes).any(|entry| entry == path.as_bytes()))
         };
-        if group == ChangeGroup::Conflicted {
-            return Ok(refused(
+        // the comparison no longer lists this change: the row is stale, not
+        // the review request.
+        let unlisted = || {
+            Ok(refused(
                 path,
                 if conflicted()? {
                     PatchUnavailable::Conflicted
                 } else {
                     PatchUnavailable::Gone
                 },
-            ));
-        }
-        if group != ChangeGroup::Untracked {
-            let tracked = read_patch(path, |flags| {
-                if flags == ["--raw", "-z"] {
-                    return self.tracked_diff(
-                        &config,
-                        group,
-                        &["--diff-filter=ADMTU", "--raw", "-z"],
-                        Some(path),
-                    );
+            ))
+        };
+        match group {
+            ChangeGroup::Conflicted => unlisted(),
+            ChangeGroup::Untracked => {
+                if nul_fields(&self.untracked(Some(path))?).any(|entry| entry == path.as_bytes()) {
+                    self.untracked_patch(path)
+                } else {
+                    unlisted()
                 }
-                self.tracked_diff(&config, group, flags, Some(path))
-            })?;
-            // A conflict may have appeared after the initial check while
-            // Git was preparing the patch. Never present the synthetic M
-            // as a normal edit when the index now shows an unresolved path.
-            if tracked.as_ref().is_some_and(|p| p.unavailable.is_none()) && conflicted()? {
-                return Ok(refused(path, PatchUnavailable::Conflicted));
             }
-            return match tracked {
-                Some(changed) => Ok(changed),
-                // the comparison no longer lists this change: the row is
-                // stale, not the review request.
-                None => Ok(refused(path, PatchUnavailable::Gone)),
-            };
+            _ => {
+                let tracked = read_patch(path, |flags| {
+                    let flags = if flags == ["--raw", "-z"] {
+                        &["--diff-filter=ADMTU", "--raw", "-z"]
+                    } else {
+                        flags
+                    };
+                    self.tracked_diff(&config, group, flags, Some(path))
+                })?;
+                let Some(changed) = tracked else {
+                    return Ok(refused(path, PatchUnavailable::Gone));
+                };
+                // A conflict may have appeared after the initial check while
+                // Git was preparing the patch. Never present the synthetic M
+                // as a normal edit when the index now shows an unresolved path.
+                if changed.unavailable.is_none() && conflicted()? {
+                    return Ok(refused(path, PatchUnavailable::Conflicted));
+                }
+                Ok(changed)
+            }
         }
-        if !nul_fields(&self.untracked(Some(path))?).any(|entry| entry == path.as_bytes()) {
-            return Ok(refused(
-                path,
-                if conflicted()? {
-                    PatchUnavailable::Conflicted
-                } else {
-                    PatchUnavailable::Gone
-                },
-            ));
-        }
+    }
+
+    /// The patch that adds a file Git does not track.
+    fn untracked_patch(&self, path: &str) -> Result<Patch, ServerError> {
         let file = match crate::files::open_entry(self.root, path, false) {
             Ok(file) => file,
             Err(OpenError::Refused(errno)) => match refusal(errno) {
@@ -385,17 +386,22 @@ impl Git<'_> {
         if text.is_empty() {
             return parse("", path);
         }
-        let mut diff = format!("@@ -0,0 +1,{} @@\n", text.lines().count());
-        for line in text.split_terminator('\n') {
-            diff.push('+');
-            diff.push_str(line);
-            diff.push('\n');
-        }
-        if !text.ends_with('\n') {
-            diff.push_str("\\ No newline at end of file\n");
-        }
-        parse(&diff, path)
+        parse(&added(text), path)
     }
+}
+
+/// The hunk that adds every line of `text`.
+fn added(text: &str) -> String {
+    let mut diff = format!("@@ -0,0 +1,{} @@\n", text.lines().count());
+    for line in text.split_terminator('\n') {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    if !text.ends_with('\n') {
+        diff.push_str("\\ No newline at end of file\n");
+    }
+    diff
 }
 
 /// One file the host will not preview, without failing the request.
