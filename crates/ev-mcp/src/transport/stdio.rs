@@ -22,14 +22,14 @@ use std::{
 
 pub(super) struct Process {
     pub(super) child: Option<Child>,
-    pub(super) input: Option<ChildStdin>,
+    input: Option<ChildStdin>,
     pub(super) receiver: mpsc::Receiver<Result<Value>>,
     pub(super) reader: Option<JoinHandle<()>>,
-    pub(super) stop: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
     /// Wakes the reader for a stop; see [`stop_reader`].
-    pub(super) wake: PipeWriter,
+    wake: PipeWriter,
     /// When the group was asked to exit; its grace period ends 50 ms later.
-    pub(super) terminated: Option<Instant>,
+    terminated: Option<Instant>,
 }
 
 /// How often a stdio wait checks again for a cancel flag, which has no
@@ -42,7 +42,7 @@ pub(super) const STDIO_CLOSED: &str = "MCP stdio connection closed or the server
 /// Held while a server starts. macOS cannot create a pipe that is already
 /// closed on exec: a server started in between would hold this one's output
 /// open, and ev would wait for a server that has exited.
-pub(super) static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Process {
     pub(super) fn spawn(
@@ -168,7 +168,7 @@ impl Process {
 }
 
 /// Tell a stdio reader to stop.
-pub(super) fn stop_reader(stop: &AtomicBool, wake: &PipeWriter) {
+fn stop_reader(stop: &AtomicBool, wake: &PipeWriter) {
     stop.store(true, Ordering::Release);
     // the flag is the truth; the byte wakes a reader asleep on a quiet
     // server. the write can fail only once the reader is gone.
@@ -176,12 +176,12 @@ pub(super) fn stop_reader(stop: &AtomicBool, wake: &PipeWriter) {
 }
 
 /// The frame memory a quiet server keeps for its next message.
-pub(super) const KEPT_FRAME: usize = 1 << 20;
+const KEPT_FRAME: usize = 1 << 20;
 
 /// Read a stdio server's messages until its output ends, the receiver
 /// goes or [`stop_reader`] is called. Output and the wake end the reader's
 /// sleep, so a quiet server costs no wakeups.
-pub(super) fn read_stdio(
+fn read_stdio(
     mut output: std::process::ChildStdout,
     woken: &PipeReader,
     sender: &mpsc::SyncSender<Result<Value>>,
@@ -237,7 +237,7 @@ pub(super) fn read_stdio(
 }
 
 impl Process {
-    pub(super) fn group(child: &Child) -> Option<nix::unistd::Pid> {
+    fn group(child: &Child) -> Option<nix::unistd::Pid> {
         i32::try_from(child.id())
             .ok()
             .map(nix::unistd::Pid::from_raw)

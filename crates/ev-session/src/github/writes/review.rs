@@ -169,7 +169,6 @@ impl Service {
     }
 }
 
-/// What GitHub accepted, kept even if the item is edited again later.
 pub(super) fn review_state(event: Option<&str>) -> Option<&'static str> {
     match event? {
         "COMMENT" => Some("COMMENTED"),
@@ -200,7 +199,7 @@ pub(in crate::github) fn more_reviews(
     Ok(next.is_some())
 }
 
-pub(super) fn review_pages(
+fn review_pages(
     headers: &reqwest::header::HeaderMap,
 ) -> std::result::Result<(Option<u32>, Option<u32>), ()> {
     let mut next = None;

@@ -2,6 +2,7 @@
 //! child's result reaches its parent when the child records it, and no
 //! fence, failed launch, slow parent, or panic holds other children back.
 use super::*;
+use crate::background::{BackgroundConfig, RolePolicy};
 use crate::delegation::faults;
 
 /// What the fake computer tool observed: the posts it landed, whether the

@@ -4,7 +4,7 @@ use crate::{ErrorCode, Manager, Path, PathBuf, Result, SessionError, Value, fs, 
 use std::os::unix::ffi::OsStrExt as _;
 
 /// Whether a session with these `links` may work in the workspace at `path`.
-pub(super) fn works_in(links: &Value, path: &Path) -> bool {
+fn works_in(links: &Value, path: &Path) -> bool {
     let cwd = Path::new(text(links, "cwd"));
     if !cwd.is_absolute() || cwd.starts_with(path) {
         return true;
@@ -20,7 +20,7 @@ pub(super) fn works_in(links: &Value, path: &Path) -> bool {
 
 /// Whether the header of a retired journal shows a session that could not
 /// work in the workspace at `path`.
-pub(super) fn retired_outside(header: &Value, path: &Path) -> bool {
+fn retired_outside(header: &Value, path: &Path) -> bool {
     !crate::lifecycle::retired_header_may_use(header, path)
         && !Path::new(text(header, "cwd"))
             .canonicalize()
@@ -65,7 +65,7 @@ pub(super) fn missing_cwd_disjoint(cwd: &Path, workspace: &Path) -> bool {
 // A retired workspace can be absent before its receipt is durable. Resolve
 // only normal missing components under a verified existing directory; the
 // store still verifies the exact creation generation before retirement.
-pub(super) fn canonical_workspace_location(path: &Path) -> Option<PathBuf> {
+fn canonical_workspace_location(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     if !path.is_absolute()
         || path
@@ -94,7 +94,7 @@ pub(super) fn canonical_workspace_location(path: &Path) -> Option<PathBuf> {
 
 /// A failed checkout and its neighbors share the same existing ancestor,
 /// `live`. Only exempt an unpublished sibling with independent sources.
-pub(super) fn prepares_beside(links: &Value, workspace: &Path) -> bool {
+fn prepares_beside(links: &Value, workspace: &Path) -> bool {
     let volume = &links["volume"];
     let handle = text(volume, "handle");
     let Some(own) = workspace.parent() else {
@@ -147,7 +147,7 @@ pub(super) fn prepares_beside(links: &Value, workspace: &Path) -> bool {
         })
 }
 
-pub(super) fn source_may_overlap(source: &Path, workspace: &Path, resolved: &Path) -> bool {
+fn source_may_overlap(source: &Path, workspace: &Path, resolved: &Path) -> bool {
     if source.starts_with(workspace) || workspace.starts_with(source) {
         return true;
     }
@@ -224,7 +224,7 @@ impl Manager {
     }
 
     /// Whether the session `id` is active and may work in `path`.
-    pub(super) fn may_use(&self, id: &str, path: &Path) -> Result<bool> {
+    fn may_use(&self, id: &str, path: &Path) -> Result<bool> {
         if let Some(session) = self.loaded(id) {
             let owner = lock(&session.inner);
             if owner.broken.is_some() || session.inner.is_poisoned() {

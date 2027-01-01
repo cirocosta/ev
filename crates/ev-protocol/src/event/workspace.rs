@@ -18,7 +18,7 @@ pub struct SessionVolume {
 }
 
 /// Refuse retired ownership rather than projecting it as an ordinary directory.
-pub(super) fn refuse_retired<'de, D: serde::Deserializer<'de>>(
+fn refuse_retired<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
     error: &'static str,
 ) -> Result<(), D::Error> {
@@ -47,9 +47,7 @@ pub(super) fn refuse_retired_workspace_base<'de, D: serde::Deserializer<'de>>(
 }
 
 // A valid volume readiness record never names an old managed checkout.
-pub(super) fn refuse_retired_readiness<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<(), D::Error> {
+fn refuse_retired_readiness<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
     if !String::deserialize(d)?.is_empty() {
         return Err(serde::de::Error::custom(
             "workspace readiness does not match the session volume",

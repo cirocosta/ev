@@ -69,7 +69,7 @@ pub(super) async fn refused(
     }
 }
 
-pub(super) async fn read_http_error_body(
+async fn read_http_error_body(
     status: reqwest::StatusCode,
     response: &mut reqwest::Response,
     id: u64,
@@ -93,7 +93,7 @@ pub(super) async fn read_http_error_body(
 }
 
 /// Distinguish an unreadable body from a complete body with no matching reply.
-pub(super) async fn rpc_error_body(
+async fn rpc_error_body(
     response: &mut reqwest::Response,
     id: u64,
 ) -> std::result::Result<Option<Value>, ()> {
@@ -118,7 +118,7 @@ pub(super) async fn rpc_error_body(
 }
 
 /// Read the reply to request `id`, from an event stream or a whole body.
-pub(super) async fn read_reply(
+async fn read_reply(
     response: &mut reqwest::Response,
     id: u64,
     timeout: Duration,
@@ -267,13 +267,13 @@ impl Drop for Http {
 }
 
 #[derive(Default)]
-pub(super) struct EventDecoder {
-    pub(super) buffer: Vec<u8>,
-    pub(super) scan: usize,
+struct EventDecoder {
+    buffer: Vec<u8>,
+    scan: usize,
 }
 
 impl EventDecoder {
-    pub(super) fn push(&mut self, bytes: &[u8], id: u64) -> Result<Option<Value>> {
+    fn push(&mut self, bytes: &[u8], id: u64) -> Result<Option<Value>> {
         if self.buffer.len() + bytes.len() > MAX_MESSAGE {
             return Err(err(format!("MCP event exceeds {} MiB", MAX_MESSAGE >> 20)));
         }

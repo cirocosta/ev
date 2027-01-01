@@ -13,7 +13,7 @@ pub(super) const BATCH_BYTES: usize = 24_000;
 
 pub(super) const CONTEXT_BYTES: usize = 64_000;
 
-pub(super) const COMPANION_INSTRUCTIONS: &str = include_str!("../../prompts/companion.md");
+const COMPANION_INSTRUCTIONS: &str = include_str!("../../prompts/companion.md");
 
 /// The briefing of a label whose batch ends before a finished turn's
 /// answer: the two facts the host holds, in place of the model's reading.
@@ -88,7 +88,7 @@ pub(super) fn lifecycle(owner: &Inner) -> Lifecycle {
     }
 }
 
-pub(super) fn observation_eligible(owner: &Inner) -> Result<()> {
+fn observation_eligible(owner: &Inner) -> Result<()> {
     let s = &owner.state;
     if owner.stopping || s.closed {
         return Err(SessionError::closed());
@@ -301,7 +301,7 @@ pub(super) fn source_kind(kind: &str) -> bool {
     )
 }
 
-pub(super) fn acknowledgements(label: Option<&Label>) -> Vec<Value> {
+fn acknowledgements(label: Option<&Label>) -> Vec<Value> {
     label.map_or_else(Vec::new, |l| {
         l.timeline
             .iter()
@@ -374,20 +374,20 @@ pub(super) fn companion_request(state: &AuthoritativeState, input: &str) -> Requ
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Proposal {
-    pub(super) label: Label,
+struct Proposal {
+    label: Label,
     #[serde(default)]
-    pub(super) milestones: Vec<ProposedMilestone>,
+    milestones: Vec<ProposedMilestone>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ProposedMilestone {
+struct ProposedMilestone {
     #[serde(default)]
-    pub(super) id: String,
-    pub(super) seq: u64,
-    pub(super) title: String,
-    pub(super) detail: String,
+    id: String,
+    seq: u64,
+    title: String,
+    detail: String,
 }
 
 pub(super) fn proposal(root: &Session, batch: &Batch, text_value: &str) -> Result<Value> {

@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// The longest title and body the server sends.
-pub(super) const MAX_TITLE: usize = 256;
+const MAX_TITLE: usize = 256;
 
-pub(super) const MAX_BODY: usize = 60_000;
+const MAX_BODY: usize = 60_000;
 
 /// A write a client asks for. Fields not used by its kind must be absent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -327,7 +327,7 @@ pub(in crate::github) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNa
     Ok(fields)
 }
 
-pub(super) fn check_review_summary(r: &OperationRequest) -> Result<()> {
+fn check_review_summary(r: &OperationRequest) -> Result<()> {
     if r.kind == "review.create"
         && r.event.as_deref() != Some("APPROVE")
         && r.body.as_deref().is_none_or(|body| body.trim().is_empty())
@@ -338,7 +338,7 @@ pub(super) fn check_review_summary(r: &OperationRequest) -> Result<()> {
 }
 
 #[allow(clippy::too_many_lines)] // one line per field, in one table
-pub(super) fn validate_fields(r: &OperationRequest) -> Result<()> {
+fn validate_fields(r: &OperationRequest) -> Result<()> {
     let (takes, needs) = write_fields(&r.kind)?;
     if r.expected_login
         .as_ref()

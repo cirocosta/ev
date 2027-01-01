@@ -80,7 +80,7 @@ impl Record {
 
     /// Record how a label step ended. A step that did not apply ends the
     /// ones after it, and the last one ends the write.
-    pub(super) fn finish_label_step(&mut self, index: usize, phase: LabelPhase, error: Value) {
+    fn finish_label_step(&mut self, index: usize, phase: LabelPhase, error: Value) {
         self.label_steps[index].phase = phase;
         self.label_steps[index].error = error.clone();
         if phase != LabelPhase::Applied {
@@ -219,7 +219,7 @@ impl Service {
         Ok(record)
     }
 
-    pub(super) async fn label_access(&self, record: &Record, number: u64) -> Result<Access> {
+    async fn label_access(&self, record: &Record, number: u64) -> Result<Access> {
         let (owner, name) = record.repository.split_once('/').unwrap_or_default();
         let access = self.access(owner, name).await?;
         if access.credential != record.credential {
@@ -299,8 +299,7 @@ impl Service {
     }
 }
 
-/// What a client sees of an operation.
-pub(super) fn label_membership_confirmed(step: &LabelStep, body: &Value) -> bool {
+fn label_membership_confirmed(step: &LabelStep, body: &Value) -> bool {
     let Some(rows) = body.as_array() else {
         return false;
     };

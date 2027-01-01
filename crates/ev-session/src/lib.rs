@@ -100,7 +100,7 @@ mod voice;
 mod volumes;
 mod work_cancel;
 pub(crate) use background::AuditBudget;
-pub use background::{Background, BackgroundConfig, RolePolicy};
+pub use background::Background;
 pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};

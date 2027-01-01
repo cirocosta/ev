@@ -32,7 +32,7 @@ const CATCH_UP_PASSES: usize = 4;
 
 /// What the owner's settings allow one background provider role.
 #[derive(Clone, Copy)]
-pub struct RolePolicy {
+pub(crate) struct RolePolicy {
     pub enabled: bool,
     /// The most runs in an hour.
     pub budget: usize,
@@ -41,7 +41,7 @@ type Policy = Arc<dyn Fn(&str) -> Result<RolePolicy> + Send + Sync>;
 type Clock = Arc<dyn Fn() -> Time + Send + Sync>;
 
 #[derive(Clone)]
-pub struct BackgroundConfig {
+pub(crate) struct BackgroundConfig {
     /// The longest the worker waits between passes; it draws each wait
     /// from the second half of this.
     pub every: Duration,
@@ -90,7 +90,7 @@ impl Background {
     pub fn new(manager: Arc<Manager>, results: Arc<Store>) -> Arc<Self> {
         Self::with_config(manager, results, BackgroundConfig::default())
     }
-    pub fn with_config(
+    pub(crate) fn with_config(
         manager: Arc<Manager>,
         results: Arc<Store>,
         config: BackgroundConfig,

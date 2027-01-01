@@ -1153,6 +1153,7 @@ pub(super) fn positive_number(body: &Value) -> Option<u64> {
     body["number"].as_u64().filter(|number| *number > 0)
 }
 
+/// What a client sees of an operation.
 fn status(record: &Record) -> Value {
     let mut receipt = record.receipt.clone();
     if !record.label_steps.is_empty() {
@@ -1203,6 +1204,7 @@ fn definitive(answer: &Answer, access: &Access, path: &str) -> bool {
         .is_some_and(|id| !id.starts_with(['0', '+']) && id.parse::<u64>().is_ok())
 }
 
+/// What GitHub accepted, kept even if the item is edited again later.
 fn receipt(body: &Value) -> Value {
     json!({
         "id": body["id"],

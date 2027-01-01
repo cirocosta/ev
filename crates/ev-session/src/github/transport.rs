@@ -139,7 +139,7 @@ impl Service {
             .map(RawAnswer::decode)
     }
 
-    pub(super) async fn send_github(
+    async fn send_github(
         mut request: reqwest::RequestBuilder,
         body: Option<&Value>,
         read: bool,
