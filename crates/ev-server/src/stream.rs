@@ -269,63 +269,68 @@ pub(crate) fn values(app: &App, mut subscription: ev_store::notify::Subscription
     response.extensions_mut().insert(crate::gzip::ReplayStream);
     response
 }
+/// What a follower does once its wait on an attachment ended.
+enum Ended {
+    /// Attach again from the cursor.
+    Reattach,
+    /// End the stream: the client left, the server stops or a frame failed.
+    Stop,
+}
 /// The client end of a followed session's stream.
-struct Client {
+struct Follower {
     sender: tokio::sync::mpsc::Sender<Result<Bytes, Infallible>>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     heartbeat: tokio::time::Interval,
 }
-impl Client {
+impl Follower {
     /// Forward a loaded session's frames, moving `next` past each record,
     /// until the subscription ends or a record does not follow `next`.
-    /// Whether to attach again: not if the client left or the server stops.
     async fn forward_live(
         &mut self,
         subscription: &ev_session::Subscription,
         next: &mut u64,
         view: EventView,
-    ) -> bool {
+    ) -> Ended {
         loop {
             let frame = tokio::select! {
-                () = self.sender.closed() => return false,
-                _ = self.shutdown.changed() => return false,
+                () = self.sender.closed() => return Ended::Stop,
+                _ = self.shutdown.changed() => return Ended::Stop,
                 _ = self.heartbeat.tick() => None,
                 frame = subscription.receiver.recv_async() => match frame {
                     Ok(frame) => Some(frame),
-                    Err(_) => return true,
+                    Err(_) => return Ended::Reattach,
                 },
             };
             let (bytes, in_order) = match frame {
                 None => match line(&crate::ping()) {
                     Ok(bytes) => (Bytes::from(bytes), true),
-                    Err(_) => return false,
+                    Err(_) => return Ended::Stop,
                 },
                 Some(frame) => forward(subscription, frame, next, view),
             };
             if !bytes.is_empty() && !send_bytes(&self.sender, bytes).await {
-                return false;
+                return Ended::Stop;
             }
             if !in_order {
-                return true;
+                return Ended::Reattach;
             }
         }
     }
-    /// Wait for an unloaded session to load, take mail, or go. Whether to
-    /// attach again, as for `forward_live`.
-    async fn wait_dormant(&mut self, dormant: &ev_session::Dormant) -> bool {
+    /// Wait for an unloaded session to load, take mail, or go.
+    async fn wait_dormant(&mut self, dormant: &ev_session::Dormant) -> Ended {
         loop {
             tokio::select! {
-                () = self.sender.closed() => return false,
-                _ = self.shutdown.changed() => return false,
+                () = self.sender.closed() => return Ended::Stop,
+                _ = self.shutdown.changed() => return Ended::Stop,
                 _ = self.heartbeat.tick() => {
                     let Ok(bytes) = line(&crate::ping()) else {
-                        return false;
+                        return Ended::Stop;
                     };
                     if !send(&self.sender, bytes).await {
-                        return false;
+                        return Ended::Stop;
                     }
                 }
-                _ = dormant.changed.recv_async() => return true,
+                _ = dormant.changed.recv_async() => return Ended::Reattach,
             }
         }
     }
@@ -344,7 +349,7 @@ fn follow(
     let lineage = header.clone();
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
-        let mut client = Client {
+        let mut follower = Follower {
             sender,
             shutdown: app.shutdown.subscribe(),
             heartbeat: heartbeat(&mut Jitter::new()),
@@ -371,26 +376,26 @@ fn follow(
                 // the cursor belongs to another history. Let the client reconnect.
                 return;
             }
-            if !send_replay(&client.sender, replay, live).await {
+            if !send_replay(&follower.sender, replay, live).await {
                 return;
             }
             // the first replay's end flushes a compressed stream.
-            if std::mem::replace(&mut first, false) && !send(&client.sender, Vec::new()).await {
+            if std::mem::replace(&mut first, false) && !send(&follower.sender, Vec::new()).await {
                 return;
             }
             // a shutdown before this task subscribed changes nothing later.
-            if *client.shutdown.borrow() {
+            if *follower.shutdown.borrow() {
                 return;
             }
             let mut next = next;
             let started = tokio::time::Instant::now();
-            let attach_again = match &attached {
+            let ended = match &attached {
                 ev_session::Attached::Live(subscription) => {
-                    client.forward_live(subscription, &mut next, view).await
+                    follower.forward_live(subscription, &mut next, view).await
                 }
-                ev_session::Attached::Dormant(dormant) => client.wait_dormant(dormant).await,
+                ev_session::Attached::Dormant(dormant) => follower.wait_dormant(dormant).await,
             };
-            if !attach_again {
+            if matches!(ended, Ended::Stop) {
                 return;
             }
             // a subscriber removed for a full queue has forwarded what the
@@ -401,7 +406,7 @@ fn follow(
                 let Ok(bytes) = slow(missed).and_then(|ping| line(&ping)) else {
                     return;
                 };
-                if !send(&client.sender, bytes).await {
+                if !send(&follower.sender, bytes).await {
                     return;
                 }
             }
