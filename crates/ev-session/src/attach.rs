@@ -404,10 +404,13 @@ impl Manager {
             _watch: watch,
         }))
     }
-    /// Whether the journal of `id` ends in a message. A turn writes its
-    /// messages before its end, so such a session needs the load, which is
-    /// right for a settled one too. A record's keys are sorted, so its type
-    /// ends the line; any other end is left to the fold.
+    /// Whether the journal of `id` ends in a message, and so has an open turn:
+    /// `State` refuses a message outside one, and a turn's end is a record.
+    ///
+    /// `encode` sorts a record's keys, and no key of a message's record sorts
+    /// after its type. In valid JSON those last bytes can only be the
+    /// record's own type, so another writer's order or a torn tail can hide a
+    /// message, which costs the fold, but not invent one.
     fn ends_in_message(&self, id: &str) -> bool {
         use std::os::unix::fs::FileExt as _;
         const END: &[u8] = b",\"type\":\"message\"}\n";

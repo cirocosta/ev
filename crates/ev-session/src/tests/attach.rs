@@ -188,38 +188,82 @@ fn an_unsettled_session_loads_and_recovers_on_attach() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn a_turn_left_open_at_a_message_loads_without_a_first_fold() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
+/// A first attach, after a restart, to a journal that got `records` and then
+/// the bytes `torn`: whether it loaded, the types replayed after the header,
+/// and how many times the catalog folded the journal.
+fn first_attach(records: &[(&str, &str, Value)], torn: &[u8]) -> (bool, Vec<String>, u64) {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();
     {
         let mut owner = lock(&session.inner);
-        for (kind, key, payload) in [
-            ("turn.start", "turn_start", json!({"id":"unfinished"})),
-            ("message", "message", json!({"role":"user","text":"hello"})),
-        ] {
+        for (kind, key, payload) in records {
             session
-                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .append(&mut owner, kind, key, payload.clone(), AppendClass::Normal)
                 .unwrap();
         }
     }
-    let crashed = root.join("crashed");
-    fs::create_dir(&crashed).unwrap();
-    fs::copy(manager.path(&id), crashed.join(format!("{id}.jsonl"))).unwrap();
-    let restarted = Manager::open(private_config(crashed)).unwrap();
+    let stopped = root.join("stopped");
+    fs::create_dir(&stopped).unwrap();
+    let mut journal = fs::read(manager.path(&id)).unwrap();
+    let whole = lines(&journal).len() as u64;
+    journal.extend(torn);
+    fs::write(stopped.join(format!("{id}.jsonl")), journal).unwrap();
+    let restarted = Manager::open(private_config(stopped)).unwrap();
     let before = restarted.catalog.stats().folds;
-    let Attached::Live(live) = restarted.attach(&id, 0).unwrap() else {
-        panic!("an unsettled session attached dormant");
+    let attached = restarted.attach(&id, 0).unwrap();
+    let folds = restarted.catalog.stats().folds - before;
+    let (live, replay, next) = match &attached {
+        Attached::Live(live) => (true, live.replay.concat(), live.next),
+        Attached::Dormant(dormant) => (false, dormant.replay.concat(), dormant.next),
     };
-    assert_eq!(restarted.catalog.stats().folds, before);
-    let replay = live.replay.concat();
-    let last: Value = serde_json::from_slice(lines(&replay).last().unwrap()).unwrap();
-    assert_eq!(last["type"], "turn.end");
-    drop(live);
+    let replayed: Vec<Value> = lines(&replay)
+        .iter()
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    let seqs: Vec<_> = replayed
+        .iter()
+        .filter_map(|event| event["seq"].as_u64())
+        .collect();
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
+    assert!(seqs.len() as u64 >= whole, "a whole record was lost");
+    assert_eq!(next, seqs.len() as u64);
+    drop(attached);
     restarted.shutdown().unwrap();
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+    let kinds = replayed[1..]
+        .iter()
+        .map(|event| text(event, "type").to_owned());
+    (live, kinds.collect(), folds)
+}
+
+#[test]
+fn a_first_attach_folds_only_a_journal_that_does_not_end_in_a_message() {
+    let start = ("turn.start", "turn_start", json!({"id":"unfinished"}));
+    let message = ("message", "message", json!({"role":"user","text":"hello"}));
+    let end = (
+        "turn.end",
+        "turn_end",
+        json!({"id":"unfinished","status":"completed"}),
+    );
+    let open = [start.clone(), message.clone()];
+    let recovered = ["turn.start", "message", "turn.end"].map(String::from);
+    assert_eq!(first_attach(&open, b""), (true, recovered.to_vec(), 0));
+    // the torn record was never acknowledged; the load drops it.
+    assert_eq!(
+        first_attach(&open, b"{\"message\":{\"role\""),
+        (true, recovered.to_vec(), 1)
+    );
+    let (live, kinds, folds) = first_attach(std::slice::from_ref(&start), b"");
+    assert_eq!(
+        (live, kinds.last().unwrap().as_str(), folds),
+        (true, "turn.end", 1)
+    );
+    assert_eq!(
+        first_attach(&[start, message, end], b""),
+        (false, recovered.to_vec(), 1)
+    );
+    assert_eq!(first_attach(&[], b""), (false, Vec::new(), 1));
 }
 
 /// Sets its flag when dropped, as a panic unwinds too.
