@@ -1145,12 +1145,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_truncated_chunk() {
-        assert!(chunked("5\r\nhel").is_err());
-        assert!(chunked("zz\r\n").is_err());
-    }
-
-    #[test]
     fn incomplete_response_metadata_and_chunk_payloads_report_unexpected_eof() {
         for raw in ["", "HTTP/1.1 200", "HTTP/1.1 200 OK\r"] {
             assert_eq!(

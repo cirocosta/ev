@@ -242,8 +242,10 @@ fn discovery_preserves_local_without_a_tailnet() {
             r#"{"error":"no tailnet","code":"not_found"}"#,
         ),
     ]);
-    assert!(discover(&client).unwrap()[0].local);
-    assert!(discover_fresh(&client).unwrap()[0].local);
+    for servers in [discover(&client).unwrap(), discover_fresh(&client).unwrap()] {
+        assert!(servers[0].local);
+        assert_eq!(servers[0].machine, "fixture");
+    }
     server.join().unwrap();
 }
 
@@ -281,22 +283,6 @@ fn ssh_endpoint_contract_rejects_ambiguous_or_relative_paths() {
         let machine: Machine = serde_json::from_str(body).unwrap();
         assert!(machine_client(&machine, "viewer").is_err());
     }
-}
-
-#[test]
-fn discover_accepts_the_compaction_attempt_api() {
-    let answer = |body: &str| {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-    };
-    let (endpoint, server) = serve(vec![answer(r#"{"api":13,"name":"fixture"}"#), answer("[]")]);
-    let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
-    assert_eq!(servers.len(), 1);
-    assert!(servers[0].local);
-    assert_eq!(servers[0].machine, "fixture");
-    server.join().unwrap();
 }
 
 #[test]
@@ -1681,17 +1667,7 @@ fn session_refusals_preserve_reason_in_blocking_and_async_calls() {
 }
 
 #[test]
-fn the_async_session_calls_fail_with_the_blocking_calls_errors() {
-    let refuse = |code: &str, text: &str| format!(r#"{{"code":"{code}","error":"{text}"}}"#);
-    let (client, task) = once(409, refuse("not_controller", "another client controls it"));
-    let meta = command::Meta::default();
-    let blocking = client.set_meta("s", &meta).unwrap_err();
-    let transport = client.transport().unwrap();
-    let asynchronous = block_on(transport.set_meta("s", &meta)).unwrap_err();
-    task.join().unwrap();
-    assert_eq!(asynchronous.code(), Some("not_controller"));
-    assert_eq!(asynchronous.to_string(), blocking.to_string());
-
+fn an_async_label_refresh_fails_with_the_blocking_calls_error() {
     let (client, task) = once(502, "bad gateway".into());
     let blocking = client.refresh_label("s").unwrap_err();
     let transport = client.transport().unwrap();

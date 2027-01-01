@@ -284,50 +284,34 @@ mod tests {
     }
 
     #[test]
-    fn jira_inputs_keep_their_type() {
-        let mut request = volume_request();
-        request.inputs.push(
-            VolumeInput::parse("ticket=jira:https://acme.atlassian.net/browse/PAY-1").unwrap(),
-        );
-        let frame = serde_json::json!({"type":"error","message":"Jira issue is unavailable","code":"invalid","status":400});
-        let (client, task) = crate::tests::server(vec![format!("{frame}\n")]);
-        let error = client
-            .create_volume_session(&request, |_| ControlFlow::Continue(()))
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("Jira issue is unavailable"),
-            "{error}"
-        );
-        let requests = task.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0].1["inputs"][0],
-            serde_json::json!({"name":"ticket","jira":"https://acme.atlassian.net/browse/PAY-1"})
-        );
-    }
-
-    #[test]
-    fn github_issue_inputs_keep_their_type() {
-        let mut request = volume_request();
-        let url = "https://github.com/owner/repo/issues/42";
-        request
-            .inputs
-            .push(VolumeInput::parse(&format!("issue=github-issue:{url}")).unwrap());
-        let frame = serde_json::json!({"type":"error","message":"GitHub issue is unavailable","code":"invalid","status":400});
-        let (client, task) = crate::tests::server(vec![format!("{frame}\n")]);
-        let error = client
-            .create_volume_session(&request, |_| ControlFlow::Continue(()))
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("GitHub issue is unavailable"),
-            "{error}"
-        );
-        let requests = task.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0].1["inputs"][0],
-            serde_json::json!({"name":"issue","github_issue":url})
-        );
+    fn issue_inputs_keep_their_type() {
+        for (kind, key, url) in [
+            ("jira", "jira", "https://acme.atlassian.net/browse/PAY-1"),
+            (
+                "github-issue",
+                "github_issue",
+                "https://github.com/owner/repo/issues/42",
+            ),
+        ] {
+            let mut request = volume_request();
+            let input = VolumeInput::parse(&format!("issue={kind}:{url}")).unwrap();
+            request.inputs.push(input);
+            let frame = serde_json::json!({"type":"error","message":"issue is unavailable","code":"invalid","status":400});
+            let (client, task) = crate::tests::server(vec![format!("{frame}\n")]);
+            let error = client
+                .create_volume_session(&request, |_| ControlFlow::Continue(()))
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("issue is unavailable"),
+                "{error}"
+            );
+            let requests = task.join().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].1["inputs"][0],
+                serde_json::json!({"name":"issue",key:url})
+            );
+        }
     }
 
     fn volume_request() -> VolumeSessionCreate {

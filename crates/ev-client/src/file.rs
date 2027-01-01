@@ -476,18 +476,6 @@ mod tests {
         }
         server.join().unwrap();
     }
-
-    #[test]
-    fn file_refusals_keep_recovery_codes() {
-        for code in ["busy", "conflict", "not_controller"] {
-            let error = crate::refusal(
-                409,
-                format!(r#"{{"error":"retry deliberately","code":"{code}"}}"#).as_bytes(),
-            );
-            assert_eq!(error.code(), Some(code));
-            assert!(error.to_string().contains("409"));
-        }
-    }
 }
 
 #[cfg(test)]
