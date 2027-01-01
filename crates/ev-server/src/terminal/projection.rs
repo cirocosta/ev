@@ -279,6 +279,27 @@ fn inks(attr: fux_vt::Attributes) -> (u32, u32) {
         (true, true) => (fg, fg),
     }
 }
+/// Add a cell to a run. A run lists its glyphs only from its first one that
+/// is not a single ASCII byte one column wide.
+fn extend(run: &mut wire::Run, text: &str, width: u16) {
+    let end = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX);
+    let plain = width == 1 && text.len() == 1 && text.is_ascii();
+    if !plain && run.glyphs.is_empty() {
+        let before = (1..=run.text.len()).map(|bytes| wire::Glyph {
+            end: end(bytes),
+            width: 1,
+        });
+        run.glyphs.extend(before);
+    }
+    run.text.push_str(text);
+    run.width += width;
+    if !plain || !run.glyphs.is_empty() {
+        run.glyphs.push(wire::Glyph {
+            end: end(run.text.len()),
+            width,
+        });
+    }
+}
 fn project(row: Row<'_>, id: u64) -> wire::Row {
     let mut runs: Vec<wire::Run> = Vec::new();
     let mut copy_width = 0;
@@ -297,7 +318,6 @@ fn project(row: Row<'_>, id: u64) -> wire::Row {
             | (u8::from(attr.inverse()) * wire::INVERSE);
         let (fg, bg) = inks(attr);
         let width = if c.is_wide() { 2 } else { 1 };
-        let text = c.shown();
         match runs.last_mut() {
             Some(run)
                 if run.fg == fg
@@ -305,38 +325,21 @@ fn project(row: Row<'_>, id: u64) -> wire::Row {
                     && run.flags == flags
                     && usize::from(run.x + run.width) == x =>
             {
-                if !run.glyphs.is_empty() || text.len() != 1 || !text.is_ascii() || width != 1 {
-                    if run.glyphs.is_empty() {
-                        run.glyphs
-                            .extend((1..=run.text.len()).map(|end| wire::Glyph {
-                                end: u32::try_from(end).unwrap_or(u32::MAX),
-                                width: 1,
-                            }));
-                    }
-                    run.glyphs.push(wire::Glyph {
-                        end: u32::try_from(run.text.len() + text.len()).unwrap_or(u32::MAX),
-                        width,
-                    });
-                }
-                run.text.push_str(text);
-                run.width += width;
+                extend(run, c.shown(), width);
             }
-            _ => runs.push(wire::Run {
-                x: u16::try_from(x).unwrap_or(u16::MAX),
-                width,
-                text: text.to_owned(),
-                fg,
-                bg,
-                flags,
-                glyphs: if text.len() == 1 && text.is_ascii() && width == 1 {
-                    Vec::new()
-                } else {
-                    vec![wire::Glyph {
-                        end: u32::try_from(text.len()).unwrap_or(u32::MAX),
-                        width,
-                    }]
-                },
-            }),
+            _ => {
+                let mut run = wire::Run {
+                    x: u16::try_from(x).unwrap_or(u16::MAX),
+                    width: 0,
+                    text: String::new(),
+                    fg,
+                    bg,
+                    flags,
+                    glyphs: Vec::new(),
+                };
+                extend(&mut run, c.shown(), width);
+                runs.push(run);
+            }
         }
     }
     wire::Row {
