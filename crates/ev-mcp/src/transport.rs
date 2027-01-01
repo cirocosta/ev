@@ -769,6 +769,10 @@ fn rpc_result(mut value: Value) -> Result<Value> {
 const CANCEL_RECHECK: Duration = Duration::from_millis(25);
 /// Where a stdio server's reason for exiting can be read.
 const STDIO_CLOSED: &str = "MCP stdio connection closed or the server exited; its stderr goes to the ev server's stderr (server.log when ev started it)";
+/// Held while a server starts. macOS cannot create a pipe that is already
+/// closed on exec: a server started in between would hold this one's output
+/// open, and ev would wait for a server that has exited.
+static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl Process {
     fn spawn(
         entry: &Entry,
@@ -790,10 +794,14 @@ impl Process {
             .stderr(Stdio::inherit());
         #[cfg(unix)]
         cmd.process_group(0);
+        let spawning = SPAWNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (woken, wake) = std::io::pipe()?;
         let child = cmd
             .spawn()
             .map_err(|_| err("MCP command could not be started"))?;
+        drop(spawning);
         let (sender, receiver) = mpsc::sync_channel(16);
         let mut process = Self {
             child: Some(child),
