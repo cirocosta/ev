@@ -5,12 +5,10 @@
 //! the resolved spec, then composes the volume and records readiness. A retry
 //! with the same id and inputs finds the recorded spec and only finishes what
 //! is missing; it never follows a newer commit or resets a ready volume.
-use self::capture::{
-    ISSUE_FILE, IssueSource, publish_capture, run_source_read, verified_issue_bytes,
-};
+use self::capture::{IssueSource, publish_capture, run_source_read};
+use self::sources::Copier;
 use crate::catalog::FileKey;
 use crate::error::dirty_as_conflict;
-use crate::github;
 use crate::journal::AppendClass;
 use crate::lifecycle::{run_project, validate_history};
 use crate::{
@@ -18,7 +16,7 @@ use crate::{
     SessionError, Settings, Value, fs, json, lock, now, text, valid_id, validate_id,
 };
 use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
-use ev_store::project::{Definition, cached_version, normalize_repository, switch_branch};
+use ev_store::project::{Definition, normalize_repository};
 use ev_store::volume::{Reader, Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -334,7 +332,6 @@ impl Manager {
         self.create_volumes_with(raw, environment, cancellation, progress, Some(recorded))
     }
 
-    #[allow(clippy::too_many_lines)] // keep admission, retry identity and publication in order.
     fn create_volumes_with(
         &self,
         raw: Value,
@@ -356,70 +353,18 @@ impl Manager {
             session
         } else {
             let early = recorded.is_some() && request.inputs.iter().any(needs_network);
-            let inputs = (|| {
-                if early {
-                    check_requests(&request.inputs)?;
-                    // what is on this server is checked now: a path that is
-                    // wrong should not leave a failed session behind.
-                    let local: Vec<_> = request
-                        .inputs
-                        .iter()
-                        .filter(|input| !needs_network(input))
-                        .cloned()
-                        .collect();
-                    self.resolve_inputs(&local, cancellation, &|_| {})?;
-                    return Ok(Vec::new());
-                }
+            let inputs = if early {
+                self.check_local_inputs(&request.inputs, cancellation)
+                    .map(|()| Vec::new())
+            } else {
                 self.resolve_inputs(&request.inputs, cancellation, progress)
-            })()
+            }
             .map_err(before_volume_journal)?;
-            let hash = request.identity_hash()?;
             let _operation = self.operation();
             if let Some(session) = self.existing_volumes(&request)? {
                 session
             } else {
-                self.check_issue_captures(&inputs)
-                    .map_err(before_volume_journal)?;
-                let handle = Volumes::new_handle()
-                    .map_err(dirty_as_conflict)
-                    .map_err(before_volume_journal)?;
-                let cwd = self
-                    .volume_store()
-                    .map_err(before_volume_journal)?
-                    .path(&handle);
-                let settings = self
-                    .project_settings(&request.settings)
-                    .map_err(before_volume_journal)?;
-                // repository metadata does not imply organizational placement.
-                let repository = match inputs.as_slice() {
-                    [input] if input.name == "." && !input.repository.is_empty() => {
-                        Some(normalize_repository(&input.repository))
-                    }
-                    _ => None,
-                };
-                let volume = SessionVolume {
-                    handle,
-                    request_hash: hash,
-                    requested: if early {
-                        request.inputs.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    inputs,
-                };
-                let mut description =
-                    json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
-                if let Some(labels) = &request.labels {
-                    description["labels"] = json!(labels);
-                }
-                if let Some(repository) = repository {
-                    description["repository"] = json!(repository);
-                }
-                // reject a header the authority would refuse before creating
-                // its journal.
-                validate_history(&[
-                    json!({"seq":1,"time":now(),"type":"session","session":description}),
-                ])?;
+                let description = self.describe_volumes(&request, inputs, early)?;
                 if cancellation.is_cancelled() {
                     return Err(before_volume_journal(SessionError::unavailable(
                         "workspace preparation cancelled",
@@ -442,6 +387,76 @@ impl Manager {
                 error.code = ErrorCode::Unavailable;
                 error
             })
+    }
+
+    /// Check what is on this server before recording a session that resolves
+    /// its sources later: a path that is wrong should not leave a failed
+    /// session behind.
+    fn check_local_inputs(
+        &self,
+        inputs: &[VolumeInput],
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        check_requests(inputs)?;
+        let local: Vec<_> = inputs
+            .iter()
+            .filter(|input| !needs_network(input))
+            .cloned()
+            .collect();
+        self.resolve_inputs(&local, cancellation, &|_| {})?;
+        Ok(())
+    }
+
+    /// The header of a new session whose volume `request` describes; `early`
+    /// when its sources are resolved only after it is recorded.
+    fn describe_volumes(
+        &self,
+        request: &Request,
+        inputs: Vec<VolumeInput>,
+        early: bool,
+    ) -> Result<Value> {
+        let request_hash = request.identity_hash()?;
+        self.check_issue_captures(&inputs)
+            .map_err(before_volume_journal)?;
+        let handle = Volumes::new_handle()
+            .map_err(dirty_as_conflict)
+            .map_err(before_volume_journal)?;
+        let cwd = self
+            .volume_store()
+            .map_err(before_volume_journal)?
+            .path(&handle);
+        let settings = self
+            .project_settings(&request.settings)
+            .map_err(before_volume_journal)?;
+        // repository metadata does not imply organizational placement.
+        let repository = match inputs.as_slice() {
+            [input] if input.name == "." && !input.repository.is_empty() => {
+                Some(normalize_repository(&input.repository))
+            }
+            _ => None,
+        };
+        let volume = SessionVolume {
+            handle,
+            request_hash,
+            requested: if early {
+                request.inputs.clone()
+            } else {
+                Vec::new()
+            },
+            inputs,
+        };
+        let mut description =
+            json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
+        if let Some(labels) = &request.labels {
+            description["labels"] = json!(labels);
+        }
+        if let Some(repository) = repository {
+            description["repository"] = json!(repository);
+        }
+        // reject a header the authority would refuse before creating
+        // its journal.
+        validate_history(&[json!({"seq":1,"time":now(),"type":"session","session":description})])?;
+        Ok(description)
     }
 
     /// Prepare the workspace of a recorded session, or wait for the attempt
@@ -646,155 +661,6 @@ impl Manager {
         Ok(())
     }
 
-    /// Pull every resource version the request names.
-    #[allow(clippy::too_many_lines)] // one arm per kind of source, in order.
-    fn resolve_inputs(
-        &self,
-        requests: &[VolumeInput],
-        cancellation: &CancellationToken,
-        progress: &(dyn Fn(&str) + Sync),
-    ) -> Result<Vec<VolumeInput>> {
-        check_requests(requests)?;
-        let provisioner = self.provisioner()?;
-        let volumes = self.volume_store()?;
-        let github = requests
-            .iter()
-            .any(|input| !input.github_issue.is_empty())
-            .then(|| {
-                Ok::<_, SessionError>(github::Service::new(
-                    self.config.config_directory.join(github::SETTINGS_FILE),
-                    self.state_directory()?.join("github"),
-                ))
-            })
-            .transpose()?;
-        let mut inputs = Vec::new();
-        for request in requests {
-            if cancellation.is_cancelled() {
-                return Err(SessionError::unavailable("volume composition cancelled"));
-            }
-            let action = if !request.repository.is_empty() {
-                "Resolving Git source"
-            } else if !request.pull_request.is_empty() || IssueSource::for_input(request).is_some()
-            {
-                "Resolving capture"
-            } else {
-                "Checking source"
-            };
-            progress(&format!("{action} {}", request.name));
-            if !request.directory.is_empty() {
-                self.check_directory(&request.directory)?;
-                // record the directory as it resolves now, without .. or
-                // links, so a retry copies the same place.
-                let directory = Path::new(&request.directory)
-                    .canonicalize()
-                    .ok()
-                    .filter(|path| path.is_absolute() && path.is_dir())
-                    .ok_or_else(|| {
-                        SessionError::invalid(format!(
-                            "{} is not a directory on the server",
-                            request.directory
-                        ))
-                    })?;
-                inputs.push(VolumeInput {
-                    name: request.name.clone(),
-                    directory: directory.to_string_lossy().into_owned(),
-                    ..VolumeInput::default()
-                });
-                continue;
-            }
-            if !request.jira.is_empty() {
-                inputs.push(self.resolve_jira(request, &volumes, cancellation)?);
-                continue;
-            }
-            if let Some(service) = github.as_ref().filter(|_| !request.github_issue.is_empty()) {
-                inputs.push(Self::resolve_github_issue(
-                    service,
-                    request,
-                    &volumes,
-                    cancellation,
-                )?);
-                continue;
-            }
-            if !request.pull_request.is_empty() {
-                inputs.push(self.resolve_pull_request(request, &volumes, cancellation)?);
-                continue;
-            }
-            if request.repository.is_empty() {
-                let reader = self.settled_reader(&volumes, &request.volume)?;
-                reader
-                    .directory(Path::new(&request.path))
-                    .map_err(dirty_as_conflict)?;
-                inputs.push(VolumeInput {
-                    name: request.name.clone(),
-                    volume: request.volume.clone(),
-                    path: request.path.clone(),
-                    ..VolumeInput::default()
-                });
-                continue;
-            }
-            let (base_branch, tip) = if request.branch.is_empty() {
-                run_project(provisioner.default_branch(&request.repository, cancellation))?
-            } else {
-                (request.branch.clone(), None)
-            };
-            let definition = Definition {
-                repository: request.repository.clone(),
-                base_branch,
-            };
-            definition.validate_source().map_err(dirty_as_conflict)?;
-            // a pinned commit already pulled needs no fetch, and neither does
-            // the tip that the remote just named for its default branch.
-            let known = if request.commit.is_empty() {
-                tip
-            } else {
-                Some(request.commit.clone())
-            };
-            let cached = match known {
-                Some(commit) => cached_version(&volumes, &definition, &commit)
-                    .map_err(dirty_as_conflict)?
-                    .map(|_| commit),
-                None => None,
-            };
-            let (commit, reused) = if let Some(commit) = cached {
-                (commit, false)
-            } else {
-                run_project(async {
-                    if request.commit.is_empty()
-                        && !request.branch.is_empty()
-                        && let Some(tip) = provisioner
-                            .prefetched_tip(&volumes, &definition, cancellation)
-                            .await?
-                    {
-                        return Ok((tip, true));
-                    }
-                    let tip = provisioner.resolve(&definition, cancellation).await?;
-                    let commit = if request.commit.is_empty() {
-                        tip
-                    } else {
-                        request.commit.clone()
-                    };
-                    Ok((commit, false))
-                })?
-            };
-            if !reused {
-                run_project(provisioner.version_volume(
-                    &volumes,
-                    &definition,
-                    &commit,
-                    cancellation,
-                ))?;
-            }
-            inputs.push(VolumeInput {
-                name: request.name.clone(),
-                repository: definition.repository,
-                commit,
-                branch: definition.base_branch,
-                ..VolumeInput::default()
-            });
-        }
-        Ok(inputs)
-    }
-
     fn settled_reader(&self, volumes: &Volumes, handle: &str) -> Result<Reader> {
         // load persisted workspace links before taking the volume lease.
         self.catalog.load_cache();
@@ -976,7 +842,6 @@ impl Manager {
         result
     }
 
-    #[allow(clippy::too_many_lines)] // each kind of input is copied in place, in order.
     fn fill(
         &self,
         session: &Session,
@@ -989,7 +854,6 @@ impl Manager {
         let cwd = PathBuf::from(text(description, "cwd"));
         let volumes = self.volume_store()?;
         let provisioner = self.provisioner()?;
-        let cancelled = || cancellation.is_cancelled() || lock(&session.inner).stopping;
         progress("Creating workspace");
         let stage = volumes
             .stage(&Spec {
@@ -999,101 +863,15 @@ impl Manager {
             .map_err(dirty_as_conflict)?;
         let mut ownership = None;
         if let Stage::Staged(mut staged) = stage {
-            for input in &spec.inputs {
-                let to = Path::new(if input.name == "." { "" } else { &input.name });
-                let action = if !input.repository.is_empty() {
-                    "Preparing checkout"
-                } else if !input.volume.is_empty() && IssueSource::for_input(input).is_none() {
-                    "Copying volume"
-                } else {
-                    "Copying source"
-                };
-                progress(&format!("{action} {}", input.name));
-                if !input.directory.is_empty() {
-                    let directory = Path::new(&input.directory);
-                    // Use the job's cancellation, not a timeout that drops the
-                    // future before it can reap Git.
-                    let ignored = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?
-                        .block_on(ev_store::volume::git_ignored_cancellable(
-                            directory,
-                            cancellation,
-                        ))
-                        .map_err(dirty_as_conflict)?;
-                    staged
-                        .copy_dir(directory, to, &ignored, &cancelled)
-                        .map_err(dirty_as_conflict)?;
-                    continue;
-                }
-                if !input.pull_request.is_empty() {
-                    // the captured discussion, then the head's checkout in it.
-                    let reader = volumes.reader(&input.volume).map_err(dirty_as_conflict)?;
-                    staged
-                        .copy_in(&reader, Path::new(""), to, &cancelled)
-                        .map_err(dirty_as_conflict)?;
-                    let definition = Definition {
-                        repository: input.repository.clone(),
-                        base_branch: input.branch.clone(),
-                    };
-                    let version = run_project(provisioner.version_volume(
-                        &volumes,
-                        &definition,
-                        &input.commit,
-                        cancellation,
-                    ))?;
-                    let reader = volumes.reader(&version.handle).map_err(dirty_as_conflict)?;
-                    let checkout = to.join("checkout");
-                    staged
-                        .copy_in(&reader, Path::new(""), &checkout, &cancelled)
-                        .map_err(dirty_as_conflict)?;
-                    run_project(switch_branch(
-                        &staged.data().join(&checkout),
-                        &format!("ev/task/{id}"),
-                        &input.commit,
-                        cancellation,
-                    ))?;
-                    continue;
-                }
-                if let Some(source) = IssueSource::for_input(input) {
-                    let reader = volumes.reader(&input.volume).map_err(dirty_as_conflict)?;
-                    let bytes = verified_issue_bytes(reader.volume(), &input.volume, source)?;
-                    let destination = staged.data().join(to);
-                    fs::create_dir(&destination)?;
-                    fs::write(destination.join(ISSUE_FILE), bytes)?;
-                    continue;
-                }
-                if input.repository.is_empty() {
-                    let reader = self.settled_reader(&volumes, &input.volume)?;
-                    staged
-                        .copy_in(&reader, Path::new(&input.path), to, &cancelled)
-                        .map_err(dirty_as_conflict)?;
-                    continue;
-                }
-                let definition = Definition {
-                    repository: input.repository.clone(),
-                    base_branch: input.branch.clone(),
-                };
-                let version = run_project(provisioner.version_volume(
-                    &volumes,
-                    &definition,
-                    &input.commit,
-                    cancellation,
-                ))?;
-                let reader = volumes.reader(&version.handle).map_err(dirty_as_conflict)?;
-                staged
-                    .copy_in(&reader, Path::new(""), to, &cancelled)
-                    .map_err(dirty_as_conflict)?;
-                run_project(switch_branch(
-                    &staged.data().join(to),
-                    &format!("ev/task/{id}"),
-                    &input.commit,
-                    cancellation,
-                ))?;
+            Copier {
+                manager: self,
+                session,
+                volumes: &volumes,
+                provisioner: &provisioner,
+                branch: format!("ev/task/{id}"),
+                cancellation,
             }
-            if cancelled() {
-                return Err(SessionError::unavailable("volume composition cancelled"));
-            }
+            .copy(&mut staged, &spec.inputs, progress)?;
             #[cfg(test)]
             tests::BEFORE_PUBLISH.with(|hook| {
                 if let Some(hook) = hook.take() {
@@ -1563,6 +1341,7 @@ impl Manager {
 
 mod capture;
 mod pull;
+mod sources;
 #[cfg(test)]
 mod tests;
 

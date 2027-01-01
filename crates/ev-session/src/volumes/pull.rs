@@ -9,7 +9,6 @@
 //! volume and the cached checkout, without GitHub.
 use super::{publish_capture, run_source_read};
 use crate::error::dirty_as_conflict;
-use crate::github;
 use crate::lifecycle::run_project;
 use crate::{Manager, Result, SessionError};
 use ev_protocol::VolumeInput;
@@ -29,10 +28,7 @@ impl Manager {
         cancellation: &CancellationToken,
     ) -> Result<VolumeInput> {
         let url = request.pull_request.trim();
-        let service = github::Service::new(
-            self.config.config_directory.join(github::SETTINGS_FILE),
-            self.state_directory()?.join("github"),
-        );
+        let service = self.github_captures()?;
         let provisioner = self.provisioner()?;
         for _ in 0..CAPTURES {
             let captured = run_source_read(service.capture(url), cancellation)?;
