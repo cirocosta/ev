@@ -1152,6 +1152,15 @@ impl<'a> Stream<'a> {
         Ok(())
     }
     fn finish_arguments(&self) -> Result<Vec<Value>, Error> {
+        // Gemini's reason, which its compatible endpoint puts a prefix before.
+        if self.finish.contains("MALFORMED_FUNCTION_CALL") {
+            return Err(Error::Provider {
+                status: 0,
+                code: crate::BROKEN_CALL.into(),
+                message: "the model wrote a tool call that the provider could not read".into(),
+                retry_after: None,
+            });
+        }
         let invalid = match self.finish.as_str() {
             // Gemini stops after calls too; one with its arguments is whole.
             "stop" if self.calls.values().any(|c| c.arguments.trim().is_empty()) => {
