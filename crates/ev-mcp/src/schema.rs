@@ -1,6 +1,7 @@
 //! The form of an MCP tool's schema that model providers accept.
 use crate::ToolDefinition;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 /// Keywords that providers refuse at the top level of a tool's schema.
 const REFUSED: [&str; 5] = ["oneOf", "anyOf", "allOf", "enum", "not"];
@@ -14,7 +15,7 @@ const MAX_RULE: usize = 4 << 10;
 /// are offered together, and the description says how they combine.
 pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     let mut tool = tool.clone();
-    let Some(mut root) = follow(&tool.parameters, &tool.parameters) else {
+    let Some((mut root, mut wrapped)) = follow(&tool.parameters, &tool.parameters) else {
         return tool;
     };
     let mut rule = Map::new();
@@ -32,10 +33,10 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         let every = name == "allOf";
         let mut common: Option<Vec<Value>> = None;
         for part in parts.as_array().into_iter().flatten() {
-            let Some(part) = follow(part, &tool.parameters) else {
+            let Some((part, _)) = follow(part, &tool.parameters) else {
                 continue;
             };
-            offer(&mut root, &part);
+            offer(&mut root, &part, &mut wrapped);
             let required = required(&part);
             common = Some(match common {
                 None => required,
@@ -56,22 +57,25 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         root.insert("properties".into(), json!({}));
     }
     tool.parameters = Value::Object(root);
-    if !rule.is_empty() {
-        let mut rule = Value::Object(rule);
+    let has_rule = !rule.is_empty();
+    let mut rule = Value::Object(rule);
+    if has_rule {
         let description = rule.to_string();
         if description.len() <= MAX_RULE {
             tool.description
                 .push_str("\n\nThe arguments must also match this JSON schema: ");
             tool.description.push_str(&description);
         }
+    }
+    if has_rule || !wrapped.is_empty() {
         // keep a removed branch reachable only if an offered schema refers
         // to it. moving the rule once also works for recursive definitions.
         let mut name = String::from("evRule");
         while tool.parameters["$defs"].get(&name).is_some() {
             name.push('_');
         }
-        if redirect(&mut tool.parameters, &name) {
-            redirect(&mut rule, &name);
+        if redirect(&mut tool.parameters, &name, &wrapped) && has_rule {
+            redirect(&mut rule, &name, &wrapped);
             if !tool.parameters["$defs"].is_object() {
                 tool.parameters["$defs"] = json!({});
             }
@@ -80,35 +84,42 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     }
     tool
 }
-/// Redirects local references into the removed top-level keywords.
-fn redirect(value: &mut Value, name: &str) -> bool {
-    let mut changed = false;
+/// Redirects local references and reports whether the removed rule is needed.
+fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
+    let mut keep_rule = false;
     match value {
         Value::Object(fields) => {
             if let Some(Value::String(reference)) = fields.get_mut("$ref")
                 && let Some(path) = reference.strip_prefix("#/")
-                && REFUSED.contains(&path.split('/').next().unwrap_or_default())
             {
-                *reference = format!("#/$defs/{name}/{path}");
-                changed = true;
+                if REFUSED.contains(&path.split('/').next().unwrap_or_default()) {
+                    *reference = format!("#/$defs/{name}/{path}");
+                    keep_rule = true;
+                } else if let Some(path) = reference.strip_prefix("#/properties/")
+                    && let Some(key) = path.split('/').next()
+                    && wrapped.contains(key)
+                {
+                    reference.insert_str("#/properties/".len() + key.len(), "/anyOf/0");
+                }
             }
             for child in fields.values_mut() {
-                changed |= redirect(child, name);
+                keep_rule |= redirect(child, name, wrapped);
             }
         }
         Value::Array(items) => {
             for child in items {
-                changed |= redirect(child, name);
+                keep_rule |= redirect(child, name, wrapped);
             }
         }
         _ => {}
     }
-    changed
+    keep_rule
 }
 /// The fields of a schema, with those of the definition it refers to.
-fn follow(schema: &Value, document: &Value) -> Option<Map<String, Value>> {
+fn follow(schema: &Value, document: &Value) -> Option<(Map<String, Value>, BTreeSet<String>)> {
+    let mut wrapped = BTreeSet::new();
     if schema == true {
-        return Some(Map::new());
+        return Some((Map::new(), wrapped));
     }
     let mut fields = schema.as_object()?.clone();
     for _ in 0..8 {
@@ -121,7 +132,7 @@ fn follow(schema: &Value, document: &Value) -> Option<Map<String, Value>> {
         let Some(target) = target.and_then(Value::as_object) else {
             break;
         };
-        offer(&mut fields, target);
+        offer(&mut fields, target, &mut wrapped);
         require(&mut fields, required(target));
         for (name, value) in target {
             if !fields.contains_key(name) {
@@ -131,10 +142,10 @@ fn follow(schema: &Value, document: &Value) -> Option<Map<String, Value>> {
     }
     // the last target can point back into a cycle at the depth limit.
     fields.remove("$ref");
-    Some(fields)
+    Some((fields, wrapped))
 }
 /// Adds the properties of `part`; one with two forms may take either.
-fn offer(root: &mut Map<String, Value>, part: &Map<String, Value>) {
+fn offer(root: &mut Map<String, Value>, part: &Map<String, Value>, wrapped: &mut BTreeSet<String>) {
     let Some(added) = part.get("properties").and_then(Value::as_object) else {
         return;
     };
@@ -149,11 +160,19 @@ fn offer(root: &mut Map<String, Value>, part: &Map<String, Value>) {
             }
             Some(known) if known == schema => {}
             Some(known) => {
+                // keep the original schema intact as choice zero, even if it
+                // already had choices. only extend an `anyOf` we added.
+                let key = name.replace('~', "~0").replace('/', "~1");
                 let choices = known.as_object_mut().filter(|known| known.len() == 1);
                 match choices.and_then(|known| known.get_mut("anyOf")) {
                     Some(Value::Array(choices)) if choices.contains(schema) => {}
-                    Some(Value::Array(choices)) => choices.push(schema.clone()),
-                    _ => *known = json!({"anyOf":[known.take(), schema]}),
+                    Some(Value::Array(choices)) if wrapped.contains(&key) => {
+                        choices.push(schema.clone());
+                    }
+                    _ => {
+                        wrapped.insert(key);
+                        *known = json!({"anyOf":[known.take(), schema]});
+                    }
                 }
             }
         }
@@ -241,6 +260,54 @@ mod tests {
                 )
             );
         }
+    }
+    #[test]
+    fn a_reference_into_a_property_survives_a_root_reference() {
+        let schema = offer_of(json!({
+            "type":"object", "$ref":"#/$defs/more",
+            "$defs":{"more":{"properties":{"location":{"required":["id"]}}}},
+            "properties":{
+                "location":{"type":"object","properties":{
+                    "id":{"type":"string"},
+                    "parent":{"$ref":"#/properties/location"}
+                }},
+                "copy":{"$ref":"#/properties/location/properties/id"}
+            }
+        }))
+        .parameters;
+        let reference = schema["properties"]["copy"]["$ref"].as_str().unwrap();
+        assert_eq!(
+            schema.pointer(reference.strip_prefix('#').unwrap()),
+            Some(&json!({"type":"string"})),
+            "{schema}"
+        );
+        let location = &schema["properties"]["location"]["anyOf"][0];
+        let parent = location["properties"]["parent"]["$ref"].as_str().unwrap();
+        assert_eq!(
+            schema.pointer(parent.strip_prefix('#').unwrap()),
+            Some(location)
+        );
+    }
+    #[test]
+    fn a_retained_rule_can_refer_to_a_property_with_its_own_choices() {
+        let original = json!({"anyOf":[{"type":"string"},{"type":"number"}]});
+        let schema = offer_of(json!({
+            "type":"object",
+            "properties":{"a/b~":original,"alias":{"$ref":"#/oneOf/0/properties/copy"}},
+            "oneOf":[{"properties":{
+                "a/b~":{"type":"boolean"},
+                "copy":{"$ref":"#/properties/a~1b~0"}
+            }}]
+        }))
+        .parameters;
+        let alias = schema["properties"]["alias"]["$ref"].as_str().unwrap();
+        let copy = schema.pointer(alias.strip_prefix('#').unwrap()).unwrap();
+        let reference = copy["$ref"].as_str().unwrap();
+        assert_eq!(
+            schema.pointer(reference.strip_prefix('#').unwrap()),
+            Some(&original),
+            "{schema}"
+        );
     }
     #[test]
     fn a_property_can_refer_to_a_removed_branch() {
