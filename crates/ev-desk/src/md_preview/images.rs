@@ -462,7 +462,7 @@ impl PreviewPrepare {
                     ImageState::Failed(why) => Some(why),
                     state => {
                         if let Some(size) = state.size() {
-                            let (w, h) = fitted(room, size);
+                            let (w, h) = fitted(room, pictures.document_size(*key, size));
                             if w <= 0.0 {
                                 return Self::finish(cx, h + 2.0 * space::S8);
                             }
@@ -523,9 +523,7 @@ impl PreviewPrepare {
     }
 }
 
-pub(crate) fn fitted(room: f32, (w, h): (u32, u32)) -> (f32, f32) {
-    #[allow(clippy::cast_precision_loss)] // the decoder bounds both sides
-    let (w, h) = (w as f32, h as f32);
+pub(crate) fn fitted(room: f32, (w, h): (f32, f32)) -> (f32, f32) {
     let scale = (room / w).min(IMAGE_HEIGHT / h).min(1.0);
     (w * scale, h * scale)
 }

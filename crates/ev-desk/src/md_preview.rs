@@ -294,7 +294,11 @@ impl Prepare for PreviewPrepare {
             PreviewRow::Raster(_, paint) => {
                 let room = Self::raster_width(width).1;
                 let size = match paint {
-                    RasterPaint::Stored(key) => self.feed.pictures.store().size(*key),
+                    RasterPaint::Stored(key) => {
+                        let pictures = &self.feed.pictures;
+                        let pixels = pictures.store().size(*key);
+                        pixels.map(|pixels| pictures.document_size(*key, pixels))
+                    }
                     _ => None,
                 };
                 2.0 * space::S8
