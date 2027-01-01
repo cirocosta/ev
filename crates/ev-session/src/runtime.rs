@@ -931,9 +931,7 @@ impl Session {
                 .ok_or_else(|| SessionError::conflict("compaction needs an active turn"))?;
             let attempt = owner
                 .journal
-                .records(0)
-                .rev()
-                .take_while(|event| text(event, "type") != "turn.start")
+                .turn_mentioning("\"compact.attempt\"")
                 .filter(|event| {
                     text(event, "type") == "compact.attempt"
                         && text(&event["compact_attempt"], "phase") == "started"

@@ -710,6 +710,40 @@ impl Journal {
             .iter()
             .map(|line| decode(line))
     }
+    /// The line of the record numbered `seq`.
+    pub(crate) fn line(&self, seq: u64) -> Option<&Bytes> {
+        self.lines.get(usize::try_from(seq.checked_sub(1)?).ok()?)
+    }
+    /// The record numbered `seq`.
+    pub(crate) fn record(&self, seq: u64) -> Option<Value> {
+        self.line(seq).map(|line| decode(line))
+    }
+    /// The lines after the last `turn.start`, or all without one.
+    fn turn_lines(&self) -> &[Bytes] {
+        let finder = memchr::memmem::Finder::new(b"\"turn.start\"");
+        let start = self
+            .lines
+            .iter()
+            .rposition(|line| finder.find(line).is_some() && decode(line)["type"] == "turn.start");
+        &self.lines[start.map_or(0, |index| index + 1)..]
+    }
+    /// The last turn's records after its start, newest first, decoded when
+    /// read.
+    pub(crate) fn turn_records(&self) -> impl Iterator<Item = Value> + '_ {
+        self.turn_lines().iter().rev().map(|line| decode(line))
+    }
+    /// Those of `turn_records` whose lines contain `needle`.
+    pub(crate) fn turn_mentioning<'a>(
+        &'a self,
+        needle: &'a str,
+    ) -> impl Iterator<Item = Value> + 'a {
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
+        self.turn_lines()
+            .iter()
+            .rev()
+            .filter(move |line| finder.find(line).is_some())
+            .map(|line| decode(line))
+    }
     /// The records whose lines contain `needle`, decoded when read: a cheap
     /// superset test for a quoted record type, key, or id.
     pub(crate) fn mentioning<'a>(
@@ -1232,6 +1266,30 @@ mod tests {
         assert_eq!(journal.size, MAX_LOG_BYTES);
         assert_eq!(journal.len(), 1);
         assert_eq!(*bytes.lock().unwrap(), before);
+    }
+    #[test]
+    fn a_turns_records_follow_its_start_newest_first() {
+        let mut journal = memory_journal(0, FaultFile::default());
+        let mut append = |kind: &str, text: &str| {
+            let event = serde_json::json!({"seq":journal.len() + 1,"type":kind,"text":text});
+            journal.append(&event, AppendClass::Normal).unwrap();
+        };
+        append("session", "");
+        append("turn.start", "");
+        append("message", "a message that quotes \"turn.start\"");
+        append("turn.start", "");
+        append("message", "turn.start");
+        append("goal", "");
+        let seqs = |records: Vec<Value>| -> Vec<_> {
+            records
+                .iter()
+                .filter_map(|record| record["seq"].as_u64())
+                .collect()
+        };
+        assert_eq!(seqs(journal.turn_records().collect()), [6, 5]);
+        assert_eq!(seqs(journal.turn_mentioning("\"message\"").collect()), [5]);
+        assert_eq!(journal.record(6).unwrap()["type"], "goal");
+        assert!(journal.record(0).is_none() && journal.record(7).is_none());
     }
     #[test]
     fn encoded_write_and_sync_failures_retry_exact_owned_bytes() {

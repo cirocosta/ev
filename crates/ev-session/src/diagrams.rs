@@ -48,9 +48,7 @@ impl Session {
                 let mut stopped = None;
                 for event in owner
                     .journal
-                    .records(0)
-                    .rev()
-                    .take_while(|event| text(event, "type") != "turn.start")
+                    .turn_mentioning("\"diagram.repair\"")
                     .filter(|event| {
                         text(event, "type") == "diagram.repair"
                             && text(&event["diagram_repair"], "turn") == turn

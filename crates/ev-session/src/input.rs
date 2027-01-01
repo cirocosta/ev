@@ -486,10 +486,7 @@ pub(crate) fn recorded(
     let Some(seq) = owner.state.view.input_source(&input.id) else {
         return Ok(None);
     };
-    let recorded = usize::try_from(seq - 1)
-        .ok()
-        .and_then(|index| owner.journal.records(index).next())
-        .unwrap_or_default();
+    let recorded = owner.journal.record(seq).unwrap_or_default();
     check_resubmitted_input(&recorded["input"], input, lineage.is_some())?;
     Ok(Some(Admission {
         seq,

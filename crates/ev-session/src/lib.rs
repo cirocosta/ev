@@ -734,8 +734,7 @@ impl Session {
     }
     /// One durable record, decoded outside the session's lock.
     pub fn event(&self, seq: u64) -> Option<Value> {
-        let index = usize::try_from(seq.checked_sub(1)?).ok()?;
-        let line = lock(&self.inner).journal.lines().get(index)?.clone();
+        let line = lock(&self.inner).journal.line(seq)?.clone();
         Some(journal::decode(&line))
     }
     /// The durable records, decoded outside the session's lock.
@@ -870,12 +869,7 @@ impl Session {
 /// in flight when the server stopped recorded nothing.
 fn recorded_usage(owner: &Inner) -> ev_protocol::model::Usage {
     let mut spent = ev_protocol::model::Usage::default();
-    for event in owner
-        .journal
-        .records(0)
-        .rev()
-        .take_while(|event| text(event, "type") != "turn.start")
-    {
+    for event in owner.journal.turn_mentioning("\"usage\"") {
         let call = match text(&event, "type") {
             "message" => &event["message"]["call"],
             "compact.attempt" => &event["compact_attempt"]["call"],

@@ -239,17 +239,12 @@ impl Session {
                 }
                 Err(_) => continue,
             };
-            let needle = format!("\"{}\"", child.child);
-            let Some(mut record) = owner.journal.mentioning(&needle).find(|record| {
-                text(record, "type") == "delegation"
-                    && text(&record["delegation"], "action") == "start"
-                    && text(&record["delegation"], "child") == child.child
-            }) else {
+            let Some(intent) = start_intent(&owner, &child.child) else {
                 continue;
             };
             jobs.push(launch::Job {
                 session: Arc::downgrade(self),
-                intent: record["delegation"].take(),
+                intent,
                 stopped: lock(&self.recovered_remote_stops).contains(&child.child),
                 claim,
             });
@@ -633,17 +628,7 @@ impl Session {
         child: &str,
         machine: &str,
     ) -> Result<Option<crate::remote_children::RetiredObservation>> {
-        let needle = format!("\"{child}\"");
-        let intent = owner
-            .journal
-            .mentioning(&needle)
-            .find_map(|record| {
-                let d = &record["delegation"];
-                (text(&record, "type") == "delegation"
-                    && text(d, "action") == "start"
-                    && text(d, "child") == child)
-                    .then(|| d.clone())
-            })
+        let intent = start_intent(owner, child)
             .ok_or_else(|| SessionError::unavailable("remote child has no durable start intent"))?;
         let binding = json!({"session":owner.state.session["id"],"call":intent["call"],"machine":intent["source_machine"]});
         let input = Input {
@@ -926,29 +911,17 @@ impl Session {
         }
     }
     pub(crate) fn resume_delegations(self: &Arc<Self>) {
-        let mut intents = Vec::new();
-        {
+        let intents: Vec<_> = {
             let owner = lock(&self.inner);
             if owner.ending() {
                 return;
             }
-            for record in owner.journal.mentioning("\"delegation\"") {
-                let intent = &record["delegation"];
-                if text(&record, "type") != "delegation" || text(intent, "action") != "start" {
-                    continue;
-                }
-                let child = text(intent, "child");
-                if owner
-                    .state
-                    .view
-                    .delegations()
-                    .iter()
-                    .any(|d| d.child == child && !d.terminal() && d.machine.is_empty())
-                {
-                    intents.push(intent.clone());
-                }
-            }
-        }
+            let delegations = owner.state.view.delegations().iter();
+            delegations
+                .filter(|d| !d.terminal() && d.machine.is_empty())
+                .filter_map(|d| start_intent(&owner, &d.child))
+                .collect()
+        };
         for intent in intents {
             self.follow_delegation(intent);
         }
@@ -1016,6 +989,18 @@ impl Session {
         )
         .is_ok()
     }
+}
+/// What the parent's journal recorded when it started `child`, which can hold
+/// more than the view keeps.
+fn start_intent(owner: &Inner, child: &str) -> Option<Value> {
+    let needle = format!("\"{child}\"");
+    owner.journal.mentioning(&needle).find_map(|mut record| {
+        let change = &record["delegation"];
+        (text(&record, "type") == "delegation"
+            && text(change, "action") == "start"
+            && text(change, "child") == child)
+            .then(|| record["delegation"].take())
+    })
 }
 /// The `key` list of a new task's scope, each item trimmed: none when
 /// absent, else at most `SCOPE_ITEMS` one-line items of 1 to

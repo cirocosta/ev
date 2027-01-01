@@ -228,12 +228,7 @@ impl Session {
                 // a crash can leave only the first record of the group.
                 // only the adjacent input proves the continuation was recorded.
                 let seq = event["seq"].as_u64().expect("journal sequence");
-                let index = usize::try_from(seq).map_err(|_| conflict())?;
-                let input = owner
-                    .journal
-                    .lines()
-                    .get(index)
-                    .map(|line| crate::journal::decode(line));
+                let input = owner.journal.record(seq + 1);
                 if !input.is_some_and(|event| {
                     text(&event, "type") == "input"
                         && text(&event["input"], "id") == key
@@ -536,17 +531,10 @@ impl Session {
     pub(crate) fn is_goal_continuation(&self) -> bool {
         let owner = lock(&self.inner);
         owner.turn_goal.is_some()
-            && owner
-                .journal
-                .lines()
-                .iter()
-                .rev()
-                .map(|line| crate::journal::decode(line))
-                .take_while(|event| text(event, "type") != "turn.start")
-                .any(|event| {
-                    text(&event["message"], "role") == "user"
-                        && text(&event["message"], "from") == ev_protocol::INPUT_FROM_GOAL
-                })
+            && owner.journal.turn_mentioning("\"goal\"").any(|event| {
+                text(&event["message"], "role") == "user"
+                    && text(&event["message"], "from") == ev_protocol::INPUT_FROM_GOAL
+            })
     }
 
     pub(crate) fn limit_goal_tokens(&self, usage: Usage) -> Result<bool> {
@@ -622,15 +610,8 @@ fn turn_stall(owner: &Inner) -> Option<&'static str> {
     let mut command_failed = false;
     let mut successes = std::collections::HashSet::new();
     let mut failures = std::collections::HashSet::new();
-    for event in owner
-        .journal
-        .lines()
-        .iter()
-        .rev()
-        .map(|line| crate::journal::decode(line))
-    {
+    for event in owner.journal.turn_records() {
         match text(&event, "type") {
-            "turn.start" => break,
             "codemode.result" => {
                 let result = &event["codemode_result"];
                 command_failed |= failed_command(result);
@@ -859,9 +840,7 @@ fn set_receipt(owner: &Inner, change: &Value) -> Result<Option<String>> {
     let input_id = text(&original["goal"], "initial_input");
     let input = original["seq"]
         .as_u64()
-        .and_then(|seq| usize::try_from(seq).ok())
-        .and_then(|index| owner.journal.lines().get(index))
-        .map(|line| crate::journal::decode(line));
+        .and_then(|seq| owner.journal.record(seq + 1));
     if crate::valid_id(input_id)
         && input.is_some_and(|event| {
             text(&event, "type") == "input"
