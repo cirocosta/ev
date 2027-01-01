@@ -9,27 +9,41 @@ use tokio::sync::Notify;
 const REFRESH: Duration = Duration::from_secs(300);
 /// How many origins are kept before those no longer listed are dropped.
 const KEEP: usize = 1024;
+/// The most directories one refresh reads.
+const AT_ONCE: usize = 16;
 /// The most origins kept, whatever is listed.
 const LIMIT: usize = 1 << 16;
 
 #[derive(Default)]
-pub(crate) struct Cache(
-    Mutex<Kept>,
+pub(crate) struct Cache {
+    origins: Mutex<Kept>,
     // directories never read whose first read is running: their readers
     // wait for it rather than each starting a git of their own. each
     // read has its own signal, for the readers that wait holding no
     // thread: the end of one read wakes only those waiting on it.
-    Mutex<HashMap<String, Arc<Notify>>>,
+    cold: Mutex<HashMap<String, Arc<Notify>>>,
     // the same release, for readers that wait on a thread.
-    Condvar,
-);
+    released: Condvar,
+}
 /// The first read of a directory. Dropping it, once the origin is in or
 /// the read unwound, lets that directory's readers go.
-struct Claim<'a>(&'a Cache, String);
+struct Claim<'a> {
+    cache: &'a Cache,
+    cwd: String,
+}
+/// The directories one refresh reads, and those it leaves.
+struct Due<'a, 'c> {
+    /// What this refresh reads, with a claim on each read for the first time.
+    claimed: Vec<(&'a str, Option<Claim<'c>>)>,
+    /// What another refresh is reading for the first time.
+    awaited: Vec<&'a str>,
+    /// Whether more were due than one refresh reads.
+    deferred: bool,
+}
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        let signal = self.0.cold().remove(&self.1);
-        self.0.2.notify_all();
+        let signal = self.cache.cold().remove(&self.cwd);
+        self.cache.released.notify_all();
         if let Some(signal) = signal {
             signal.notify_waiters();
         }
@@ -53,11 +67,11 @@ impl Cache {
 
     /// The origins as cached now, for one listing to read under one lock.
     pub fn origins(&self) -> Origins<'_> {
-        Origins(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        Origins(self.origins.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn cold(&self) -> MutexGuard<'_, HashMap<String, Arc<Notify>>> {
-        self.1.lock().unwrap_or_else(PoisonError::into_inner)
+        self.cold.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads the origins of the infos' cwds that are due, at most 16 at
@@ -107,68 +121,12 @@ impl Cache {
         read: impl Fn(&str) -> String + Sync,
         wait: bool,
     ) -> Result<Option<Instant>, &'a str> {
-        let mut cache = self.origins().0;
-        // borrowed: tens of thousands of sessions share a few cwds.
-        let mut unique = HashSet::new();
-        let due = infos
-            .clone()
-            .filter(|info| !info["workspace"].is_object())
-            .filter_map(|info| info["cwd"].as_str())
-            .filter(|cwd| !cwd.is_empty())
-            .filter(|cwd| unique.insert(*cwd))
-            .filter(|cwd| {
-                cache
-                    .get(*cwd)
-                    .is_none_or(|(at, _)| at.elapsed() >= REFRESH)
-            })
-            .take(17)
-            .collect::<Vec<_>>();
-        let deferred = due.len() > 16;
-        // git runs unlocked: a slow one must not hold up the readers of
-        // other sessions' origins. a due origin counts as read from here,
-        // so the readers that arrive meanwhile show it as it was rather
-        // than each starting a git of their own; a directory never read
-        // is claimed, and its readers wait for that one read.
-        let claimed = Instant::now();
-        let mut cold = self.cold();
-        let mut awaited = Vec::new();
-        let due = due
-            .into_iter()
-            .take(16)
-            .filter_map(|cwd| {
-                if let Some((at, _)) = cache.get_mut(cwd) {
-                    *at = claimed;
-                    Some((cwd, None))
-                } else if cold.contains_key(cwd) {
-                    awaited.push(cwd);
-                    None
-                } else {
-                    cold.insert(cwd.to_owned(), Arc::default());
-                    Some((cwd, Some(Claim(self, cwd.to_owned()))))
-                }
-            })
-            .collect::<Vec<_>>();
-        drop(cold);
-        drop(cache);
-        // each read publishes its own origin: a reader waiting on a fast
-        // directory must not wait out a slow one's timeout as well.
-        std::thread::scope(|scope| {
-            let workers = due
-                .into_iter()
-                .map(|(cwd, claim)| {
-                    let read = &read;
-                    scope.spawn(move || {
-                        let repo = read(cwd);
-                        self.publish(cwd, repo);
-                        drop(claim);
-                    })
-                })
-                .collect::<Vec<_>>();
-            for worker in workers {
-                // a read that panicked publishes nothing; its claim is gone.
-                let _ = worker.join();
-            }
-        });
+        let Due {
+            claimed,
+            awaited,
+            deferred,
+        } = self.claim_due(infos.clone());
+        self.read_origins(claimed, read);
         if !wait && let Some(cwd) = awaited.first() {
             return Err(cwd);
         }
@@ -176,7 +134,7 @@ impl Cache {
         // refreshes claiming each other's directories cannot deadlock.
         let cold = self.cold();
         drop(
-            self.2
+            self.released
                 .wait_while(cold, |cold| {
                     awaited.iter().any(|cwd| cold.contains_key(*cwd))
                 })
@@ -203,6 +161,81 @@ impl Cache {
             }
         }
         Ok(next)
+    }
+
+    /// Take the directories of `infos` whose origins are due, so that no
+    /// other refresh reads them as well.
+    fn claim_due<'a, 'c>(&'c self, infos: impl Iterator<Item = &'a Value>) -> Due<'a, 'c> {
+        let mut cache = self.origins().0;
+        // borrowed: tens of thousands of sessions share a few cwds.
+        let mut unique = HashSet::new();
+        let due = infos
+            .filter_map(directory)
+            .filter(|cwd| unique.insert(*cwd))
+            .filter(|cwd| {
+                cache
+                    .get(*cwd)
+                    .is_none_or(|(at, _)| at.elapsed() >= REFRESH)
+            })
+            .take(AT_ONCE + 1)
+            .collect::<Vec<_>>();
+        let deferred = due.len() > AT_ONCE;
+        // git runs unlocked: a slow one must not hold up the readers of
+        // other sessions' origins. a due origin counts as read from here,
+        // so the readers that arrive meanwhile show it as it was rather
+        // than each starting a git of their own; a directory never read
+        // is claimed, and its readers wait for that one read.
+        let now = Instant::now();
+        let mut cold = self.cold();
+        let mut claimed = Vec::new();
+        let mut awaited = Vec::new();
+        for cwd in due.into_iter().take(AT_ONCE) {
+            if let Some((at, _)) = cache.get_mut(cwd) {
+                *at = now;
+                claimed.push((cwd, None));
+            } else if cold.contains_key(cwd) {
+                awaited.push(cwd);
+            } else {
+                cold.insert(cwd.to_owned(), Arc::default());
+                let claim = Claim {
+                    cache: self,
+                    cwd: cwd.to_owned(),
+                };
+                claimed.push((cwd, Some(claim)));
+            }
+        }
+        Due {
+            claimed,
+            awaited,
+            deferred,
+        }
+    }
+
+    /// Read each claimed directory's origin with `read`, all at once.
+    fn read_origins(
+        &self,
+        claimed: Vec<(&str, Option<Claim<'_>>)>,
+        read: impl Fn(&str) -> String + Sync,
+    ) {
+        // each read publishes its own origin: a reader waiting on a fast
+        // directory must not wait out a slow one's timeout as well.
+        std::thread::scope(|scope| {
+            let workers = claimed
+                .into_iter()
+                .map(|(cwd, claim)| {
+                    let read = &read;
+                    scope.spawn(move || {
+                        let repo = read(cwd);
+                        self.publish(cwd, repo);
+                        drop(claim);
+                    })
+                })
+                .collect::<Vec<_>>();
+            for worker in workers {
+                // a read that panicked publishes nothing; its claim is gone.
+                let _ = worker.join();
+            }
+        });
     }
 
     fn publish(&self, cwd: &str, repo: String) {
@@ -319,11 +352,16 @@ mod tests {
                 .status
                 .success()
         );
-        cache.0.lock().unwrap().values_mut().for_each(|(at, _)| {
-            *at = Instant::now()
-                .checked_sub(Duration::from_secs(301))
-                .unwrap();
-        });
+        cache
+            .origins
+            .lock()
+            .unwrap()
+            .values_mut()
+            .for_each(|(at, _)| {
+                *at = Instant::now()
+                    .checked_sub(Duration::from_secs(301))
+                    .unwrap();
+            });
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -344,7 +382,10 @@ impl Cache {
     fn hold(&self, cwd: &str) -> Claim<'_> {
         let held = self.cold().insert(cwd.to_owned(), Arc::default());
         assert!(held.is_none(), "{cwd} is already being read");
-        Claim(self, cwd.to_owned())
+        Claim {
+            cache: self,
+            cwd: cwd.to_owned(),
+        }
     }
 
     /// How many callers [`Self::settled`] has enrolled on the read of
@@ -587,7 +628,7 @@ mod rows {
         }
         // the one read of each runs, as far as the rows can tell.
         let cache = app.repositories.clone();
-        cache.0.lock().unwrap().clear();
+        cache.origins.lock().unwrap().clear();
         let [read, second_read] = [&held, &second].map(|cwd| cache.hold(cwd));
         let rows: Vec<_> = (0..4).map(|index| show(&app, index)).collect();
         let second_rows: Vec<_> = (4..6).map(|index| show(&app, index)).collect();
