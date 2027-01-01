@@ -634,63 +634,68 @@ impl Session {
             Request::ResumeBinding { child, call } => Ok(Response::Binding(
                 self.direct_delegation_binding(&child, &call)?,
             )),
-            Request::Reserve { mut request } => {
-                request.parent = coordinator.normalize(request.parent)?;
-                request.child = coordinator.normalize(request.child)?;
-                coordinator.require_root(&request.parent)?;
-                coordinator.validate_intent(&request, false)?;
-                self.import_historical_direct_subagents(cancel, coordinator.deadline)?;
-                coordinator.check()?;
-                // historical imports retain raw direct routes for strict replay.
-                // compare normalized identities, then retry the exact stored ledger key.
-                let mut stored = request.clone();
-                if let Some(previous) = self.subagent_reservation(&request.child.session)?
-                    && coordinator.normalize(previous.parent.clone())? == request.parent
-                    && coordinator.normalize(previous.child.clone())? == request.child
-                    && previous.call == request.call
-                    && previous.max_active_subagents == request.max_active_subagents
-                {
-                    stored.parent = previous.parent;
-                    stored.child = previous.child;
-                }
-                let result = match self.settled_subagent(&stored)? {
-                    crate::root_ledger::AdmissionProbe::Reservation(reservation) => {
-                        Some(reservation)
-                    }
-                    crate::root_ledger::AdmissionProbe::Closed => None,
-                    crate::root_ledger::AdmissionProbe::Open => {
-                        // refresh is opportunistic: unreachable slots retain capacity, but
-                        // must not consume the caller's entire remote hop budget.
-                        let refresh = Coordinator {
-                            session: self,
-                            cancel,
-                            deadline: coordinator
-                                .deadline
-                                .min(Instant::now() + RESERVE_REFRESH_TIMEOUT),
-                            machine: coordinator.machine.clone(),
-                        };
-                        if let Err(error) = refresh.reconcile() {
-                            coordinator.check()?;
-                            if Instant::now() < refresh.deadline {
-                                return Err(error);
-                            }
-                        }
-                        coordinator.check()?;
-                        self.admit_subagent(&stored)?
-                    }
-                };
-                let Some(mut reservation) = result else {
-                    return Ok(Response::AdmissionClosed(request));
-                };
-                reservation.parent = coordinator.normalize(reservation.parent)?;
-                reservation.child = coordinator.normalize(reservation.child)?;
-                Ok(Response::Reservation(reservation))
-            }
+            Request::Reserve { request } => self.reserve(&coordinator, request),
             Request::Status { member } => {
                 coordinator.require_root(&coordinator.normalize(member)?)?;
                 Ok(Response::Status(coordinator.status()?))
             }
         }
+    }
+    /// Reserve a place for a subagent in the tree that this session is the
+    /// root of, or return the one it already has.
+    fn reserve(
+        &self,
+        coordinator: &Coordinator<'_>,
+        mut request: ev_protocol::coordination::SubagentAdmission,
+    ) -> Result<Response> {
+        request.parent = coordinator.normalize(request.parent)?;
+        request.child = coordinator.normalize(request.child)?;
+        coordinator.require_root(&request.parent)?;
+        coordinator.validate_intent(&request, false)?;
+        self.import_historical_direct_subagents(coordinator.cancel, coordinator.deadline)?;
+        coordinator.check()?;
+        // historical imports retain raw direct routes for strict replay.
+        // compare normalized identities, then retry the exact stored ledger key.
+        let mut stored = request.clone();
+        if let Some(previous) = self.subagent_reservation(&request.child.session)?
+            && coordinator.normalize(previous.parent.clone())? == request.parent
+            && coordinator.normalize(previous.child.clone())? == request.child
+            && previous.call == request.call
+            && previous.max_active_subagents == request.max_active_subagents
+        {
+            stored.parent = previous.parent;
+            stored.child = previous.child;
+        }
+        let result = match self.settled_subagent(&stored)? {
+            crate::root_ledger::AdmissionProbe::Reservation(reservation) => Some(reservation),
+            crate::root_ledger::AdmissionProbe::Closed => None,
+            crate::root_ledger::AdmissionProbe::Open => {
+                // refresh is opportunistic: unreachable slots retain capacity, but
+                // must not consume the caller's entire remote hop budget.
+                let refresh = Coordinator {
+                    session: self,
+                    cancel: coordinator.cancel,
+                    deadline: coordinator
+                        .deadline
+                        .min(Instant::now() + RESERVE_REFRESH_TIMEOUT),
+                    machine: coordinator.machine.clone(),
+                };
+                if let Err(error) = refresh.reconcile() {
+                    coordinator.check()?;
+                    if Instant::now() < refresh.deadline {
+                        return Err(error);
+                    }
+                }
+                coordinator.check()?;
+                self.admit_subagent(&stored)?
+            }
+        };
+        let Some(mut reservation) = result else {
+            return Ok(Response::AdmissionClosed(request));
+        };
+        reservation.parent = coordinator.normalize(reservation.parent)?;
+        reservation.child = coordinator.normalize(reservation.child)?;
+        Ok(Response::Reservation(reservation))
     }
     /// Exact verified ancestry, member first and root last; routes relative to us.
     pub(crate) fn verified_subagent_ancestry(
