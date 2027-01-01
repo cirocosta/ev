@@ -2,6 +2,7 @@
 //! comments, pull requests, checks and logs, which can apply a write and
 //! then drop or hold its reply. Every test here is fixture evidence.
 use super::*;
+use reqwest::{Method, StatusCode, header::HeaderMap};
 
 mod formal_review;
 mod labels;
