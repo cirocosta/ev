@@ -259,14 +259,7 @@ impl Session {
         child: &PeerAddress,
         call: &str,
     ) -> Result<Option<DelegationBinding>> {
-        if !ev_protocol::peer::valid_session(&child.session)
-            || !ev_protocol::peer::valid_machine(&child.machine)
-            || call.is_empty()
-        {
-            return Err(SessionError::invalid(
-                "binding lookup needs a full child ID, route and call",
-            ));
-        }
+        check_binding_lookup(child, call)?;
         let machine = crate::peers::machine_name(&self.config);
         let owner = lock(&self.inner);
         crate::check_loaded(&owner)?;
@@ -280,14 +273,7 @@ impl Session {
     }
 }
 
-/// Shared exact lookup over committed state and journal lines; no owner loading.
-pub(crate) fn binding_from_journal(
-    state: &ev_protocol::State,
-    lines: &[bytes::Bytes],
-    machine: &str,
-    child: &PeerAddress,
-    call: &str,
-) -> Result<Option<DelegationBinding>> {
+fn check_binding_lookup(child: &PeerAddress, call: &str) -> Result<()> {
     if !ev_protocol::peer::valid_session(&child.session)
         || !ev_protocol::peer::valid_machine(&child.machine)
         || call.is_empty()
@@ -296,6 +282,18 @@ pub(crate) fn binding_from_journal(
             "binding lookup needs a full child ID, route and call",
         ));
     }
+    Ok(())
+}
+
+/// Shared exact lookup over committed state and journal lines; no owner loading.
+pub(crate) fn binding_from_journal(
+    state: &ev_protocol::State,
+    lines: &[bytes::Bytes],
+    machine: &str,
+    child: &PeerAddress,
+    call: &str,
+) -> Result<Option<DelegationBinding>> {
+    check_binding_lookup(child, call)?;
     let Some(binding) = state.delegation(&child.session).filter(|binding| {
         binding.call == call
             && crate::coordination::normalize_machine(&binding.machine, machine)
