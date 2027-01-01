@@ -445,3 +445,6 @@ fn colors(screen: &Screen, appearance: wire::Appearance) -> Vec<u32> {
     }));
     colors
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod perf;
