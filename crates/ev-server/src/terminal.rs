@@ -140,6 +140,57 @@ impl Manager {
                 "terminal requires a 32-character lowercase hex id and bounded size",
             ));
         }
+        if let Some(info) = self.reserve(&request, session)? {
+            return Ok(info);
+        }
+        let started = owner::spawn(
+            cwd.clone(),
+            request.session.clone(),
+            request.size,
+            appearance,
+            self.shell.clone(),
+        );
+        let mut registry = self.registry.lock().unwrap();
+        let (handle, task) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                self.release(&mut registry, &request.id);
+                return Err(error.into());
+            }
+        };
+        if registry.stopped || registry.closed.contains(&request.id) || session.is_closed() {
+            drop(registry);
+            handle.close();
+            let _ = task.join();
+            self.release(&mut self.registry.lock().unwrap(), &request.id);
+            return Err(ServerError::conflict("terminal closed during creation"));
+        }
+        registry.starting.remove(&request.id);
+        self.started.notify_all();
+        let info = wire::Info {
+            id: request.id.clone(),
+            session: request.session.clone(),
+            cwd,
+            exited: false,
+        };
+        registry.resources.insert(
+            request.id.clone(),
+            Resource {
+                create: request,
+                info: info.clone(),
+                handle,
+                task,
+            },
+        );
+        Ok(info)
+    }
+    /// Hold `request`'s id for `session` while its shell starts, or answer a
+    /// creation sent again with the terminal it made.
+    fn reserve(
+        &self,
+        request: &wire::Create,
+        session: &Arc<ev_session::Session>,
+    ) -> Result<Option<wire::Info>, ServerError> {
         loop {
             let mut registry = self.registry.lock().unwrap();
             // the same creation sent again waits for the first, and gets
@@ -156,14 +207,14 @@ impl Manager {
                 return Err(ev_session::SessionError::closed().into());
             }
             if let Some(resource) = registry.resources.get(&request.id) {
-                if resource.create != request
+                if resource.create != *request
                     || !Arc::ptr_eq(&registry.owners[&request.id], session)
                 {
                     return Err(ServerError::conflict(
                         "terminal id already has another creation request",
                     ));
                 }
-                return Ok(info(resource));
+                return Ok(Some(info(resource)));
             }
             if registry.closed.contains(&request.id) || registry.owners.contains_key(&request.id) {
                 return Err(ServerError::not_found(
@@ -185,53 +236,14 @@ impl Manager {
             }
             registry.owners.insert(request.id.clone(), session.clone());
             registry.starting.insert(request.id.clone());
-            break;
+            return Ok(None);
         }
-        let started = owner::spawn(
-            cwd.clone(),
-            request.session.clone(),
-            request.size,
-            appearance,
-            self.shell.clone(),
-        );
-        let mut registry = self.registry.lock().unwrap();
-        let (handle, task) = match started {
-            Ok(started) => started,
-            Err(error) => {
-                registry.starting.remove(&request.id);
-                registry.owners.remove(&request.id);
-                self.started.notify_all();
-                return Err(error.into());
-            }
-        };
-        if registry.stopped || registry.closed.contains(&request.id) || session.is_closed() {
-            drop(registry);
-            handle.close();
-            let _ = task.join();
-            let mut registry = self.registry.lock().unwrap();
-            registry.starting.remove(&request.id);
-            registry.owners.remove(&request.id);
-            self.started.notify_all();
-            return Err(ServerError::conflict("terminal closed during creation"));
-        }
-        registry.starting.remove(&request.id);
+    }
+    /// Give up the place that `reserve` held for a shell that did not start.
+    fn release(&self, registry: &mut Registry, id: &str) {
+        registry.starting.remove(id);
+        registry.owners.remove(id);
         self.started.notify_all();
-        let info = wire::Info {
-            id: request.id.clone(),
-            session: request.session.clone(),
-            cwd,
-            exited: false,
-        };
-        registry.resources.insert(
-            request.id.clone(),
-            Resource {
-                create: request,
-                info: info.clone(),
-                handle,
-                task,
-            },
-        );
-        Ok(info)
     }
     fn handle(&self, id: &str) -> Result<Arc<owner::Handle>, ServerError> {
         self.registry.lock().unwrap().resources.get(id).map(|r|r.handle.clone()).ok_or_else(||ServerError::not_found("terminal no longer exists; the server may have restarted; no replacement was created"))
