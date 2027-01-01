@@ -1494,6 +1494,114 @@ fn claude_compaction_stops_when_only_the_summary_and_unsent_input_remain() {
 }
 
 #[test]
+fn claude_compaction_keeps_the_question_of_a_turn_that_got_no_answer() {
+    for interrupted in [false, true] {
+        let (root, manager, session, log) = claude_fixture_with_skills(None, &["one", "two"]);
+        let words = "word ".repeat(3_500);
+        for turn in 1..=3 {
+            session.submit("client", input(&words)).unwrap();
+            ended(&session, turn);
+        }
+        // the summary fails, or the user stops the run before its answer.
+        let block = log.with_extension(if interrupted { "hold" } else { "broken" });
+        fs::write(&block, "").unwrap();
+        let before = kinds(&log).len();
+        let (mut question, _) = save_attachment::attached_input(&session, save_attachment::GIF);
+        question.text = format!("Use $one and $two to describe this chart. {words}");
+        session.submit("client", question).unwrap();
+        if interrupted {
+            wait(|| kinds(&log).len() > before);
+            session.interrupt("client", "").unwrap();
+        }
+        ended(&session, 4);
+        fs::remove_file(block).unwrap();
+        session.submit("client", input("try again")).unwrap();
+        ended(&session, 5);
+        let end = last_turn_end(&session);
+        let requests = kinds(&log);
+        let sent = fs::read_to_string(log).unwrap();
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(end["status"], "done", "{end}");
+        assert_eq!(requests[requests.len() - 2..], ["summary", "turn"]);
+        let last = sent.lines().last().unwrap();
+        assert_eq!(last.matches("describe this chart").count(), 1);
+        assert_eq!(last.matches(r#""type":"image""#).count(), 1);
+    }
+}
+
+#[test]
+fn claude_compaction_keeps_an_unanswered_question_that_fits() {
+    // the question alone is over the threshold, or earlier conversation that
+    // an assistant inherited can be summarized instead.
+    for (window, inherited, retry) in [(Some(16_000), false, 0), (None, true, 6_000)] {
+        let (root, manager, session, log) = claude_fixture_with_skills(window, &["one", "two"]);
+        if inherited {
+            let id = session.id();
+            let mut owner = lock(&session.inner);
+            let mut description = owner.state.session.clone();
+            description["assistant"] = json!({"chapter":2,"previous":id});
+            owner.state.session = description;
+            drop(owner);
+            let old = ["user", "assistant", "user"].map(|role| {
+                Arc::new(ev_protocol::model::Message {
+                    role: role.into(),
+                    text: "old ".repeat(2_000),
+                    ..Default::default()
+                })
+            });
+            session.assistant_history.set(old.to_vec()).unwrap();
+        }
+        let hold = log.with_extension("hold");
+        fs::write(&hold, "").unwrap();
+        let (mut question, _) = save_attachment::attached_input(&session, save_attachment::GIF);
+        let words = "word ".repeat(if inherited { 3_500 } else { 6_000 });
+        question.text = format!("Use $one and $two to describe this chart. {words}");
+        session.submit("client", question).unwrap();
+        wait(|| log.exists() && !kinds(&log).is_empty());
+        session.interrupt("client", "").unwrap();
+        ended(&session, 1);
+        fs::remove_file(hold).unwrap();
+        let again = format!("try again {}", "word ".repeat(retry));
+        session.submit("client", input(&again)).unwrap();
+        ended(&session, 2);
+        let end = last_turn_end(&session);
+        let sent = fs::read_to_string(log).unwrap();
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(end["status"], "done", "{end}");
+        let last = sent.lines().last().unwrap();
+        assert_eq!(last.matches("describe this chart").count(), 1);
+        assert_eq!(last.matches(r#""type":"image""#).count(), 1);
+    }
+}
+
+#[test]
+fn claude_compaction_can_summarize_one_message_before_several_unsent_ones() {
+    // the first turn never fits its model, or fits but leaves too little room.
+    for (window, words, expected) in [
+        (None, 13_000, ["turn", "turn", "summary", "turn"].as_slice()),
+        (Some(16_000), 7_000, &["turn", "summary", "turn"]),
+    ] {
+        let (root, manager, session, log) = claude_fixture_with_skills(window, &["one", "two"]);
+        session
+            .submit("client", input(&"word ".repeat(words)))
+            .unwrap();
+        ended(&session, 1);
+        session
+            .submit("client", input("Use $one and $two on the first part only"))
+            .unwrap();
+        ended(&session, 2);
+        let end = last_turn_end(&session);
+        let requests = kinds(&log);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(end["status"], "done", "{end}");
+        assert_eq!(requests, expected);
+    }
+}
+
+#[test]
 fn a_claude_session_that_cannot_be_compacted_says_so_and_tries_again() {
     let (root, manager, session, log) = claude_fixture(None);
     let broken = root.join("requests.broken");

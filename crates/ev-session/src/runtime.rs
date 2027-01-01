@@ -1378,6 +1378,20 @@ impl Session {
         self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":call,"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
         result.map(drop)
     }
+    /// How many messages of `request` an assistant's earlier session gave.
+    /// They are ordinary conversation for summarization, but no journal
+    /// offset can restore them in the retained suffix.
+    fn inherited(&self, request: &Request) -> usize {
+        self.assistant_history
+            .get()
+            .filter(|history| {
+                history
+                    .first()
+                    .zip(request.messages.first())
+                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            })
+            .map_or(0, Vec::len)
+    }
     fn compact_inner(
         &self,
         Compaction {
@@ -1393,29 +1407,24 @@ impl Session {
         cancel: &AtomicBool,
         turn_cancel: &AtomicBool,
     ) -> Result<ev_provider::Stats> {
-        // a summary alone cannot be compacted again.
-        if request.messages.len() < minimum_suffix + 2 {
+        if request.messages.len() < 4 {
             return Err(SessionError::conflict(
                 "the conversation is too long to compact further",
             ));
         }
         self.activity("compacting");
-        // inherited messages are ordinary conversation for summarization,
-        // but no journal offset can restore them in the retained suffix.
-        let inherited = self
-            .assistant_history
-            .get()
-            .filter(|history| {
-                history
-                    .first()
-                    .zip(request.messages.first())
-                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
-            })
-            .map_or(0, Vec::len);
+        let inherited = self.inherited(request);
         let suffix_start = keep_boundary(&request.messages, minimum_suffix).max(inherited);
         if suffix_start == 0 {
             return Err(SessionError::conflict(
                 "the latest tool exchange is too large to compact safely",
+            ));
+        }
+        // a larger suffix can leave only an earlier summary to summarize.
+        let earlier = request.messages.len() - inherited;
+        if summary_only && suffix_start + records.len() <= earlier {
+            return Err(SessionError::conflict(
+                "the conversation is too long to compact further",
             ));
         }
         let keep = request.messages.len() - suffix_start;
@@ -2313,7 +2322,7 @@ fn compaction_threshold(window: usize, requested: usize) -> usize {
 fn compaction_due(compaction: Compaction<'_>, request: &Request, threshold: usize) -> bool {
     threshold > 0
         && estimate(compaction.provider, request) >= threshold
-        && request.messages.len() > compaction.minimum_suffix + 2
+        && request.messages.len() > 4
         && compaction_frees(compaction, request, threshold)
 }
 /// Whether compacting `request` would free a useful share of `threshold`.
