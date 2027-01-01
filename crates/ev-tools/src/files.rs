@@ -402,12 +402,12 @@ pub(crate) fn write(
         if !fs::symlink_metadata(key).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             coordination::check(observations, key)?;
         }
-        write_inner(directory, a).inspect(|_| coordination::observed(observations, key))
+        replace_file(directory, a).inspect(|_| coordination::observed(observations, key))
     });
     naming(&given, &path, written.and_then(|written| written))
 }
 
-fn write_inner(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
+fn replace_file(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
     let path = resolve(directory, a.path);
     let before = read_text(&path);
     let created =
@@ -448,13 +448,13 @@ pub(crate) fn edit(
         .and_then(|target| {
             coordination::coordinate(&target, |key| {
                 coordination::check_edit(observations, key)?;
-                edit_inner(directory, key, a)
+                apply_hunks(directory, key, a)
             })?
         });
     naming(&a.path, &path, edited)
 }
 
-fn edit_inner(directory: &Path, target: &Path, a: &EditArgs) -> Result<ToolResult> {
+fn apply_hunks(directory: &Path, target: &Path, a: &EditArgs) -> Result<ToolResult> {
     let hunks = a.hunks()?;
     let path = resolve(directory, &a.path);
     let before = read_text(target)?;

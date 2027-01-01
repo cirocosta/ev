@@ -269,7 +269,7 @@ impl DecisionTools {
         response.validate(request)?;
         Ok(response)
     }
-    fn execute_inner(&self, call: &ToolCall, cancel: &AtomicBool) -> Result<ToolResult> {
+    fn answer(&self, call: &ToolCall, cancel: &AtomicBool) -> Result<ToolResult> {
         if serde_json::to_vec(&call.arguments)?.len() > 64 << 10 {
             return Err(invalid("supply one JSON object of at most 64 KiB"));
         }
@@ -354,7 +354,7 @@ impl ToolExtension for DecisionTools {
         ["decide", "verify_claim", "rank_evidence"]
             .contains(&call.name.as_str())
             .then(|| {
-                self.execute_inner(call, cancel)
+                self.answer(call, cancel)
                     .unwrap_or_else(ToolResult::failure)
             })
     }
