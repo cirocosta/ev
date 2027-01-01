@@ -485,7 +485,7 @@ impl VoiceHost for Host {
 fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error> {
     let mut subscription = session.subscribe(0)?;
     let replay = subscription.take_replay()?;
-    let mut after = replay
+    let after = replay
         .last()
         .and_then(|event| event["seq"].as_u64())
         .unwrap_or_default();
@@ -493,59 +493,10 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
     let cancel = Arc::new(AtomicBool::new(false));
     let stopped = cancel.clone();
     let thread = std::thread::spawn(move || {
-        loop {
-            if stopped.load(Ordering::Acquire) {
-                return;
-            }
-            match subscription
-                .receiver
-                .recv_timeout(Duration::from_millis(50))
-            {
-                Ok(event) => {
-                    let sequence = event["seq"].as_u64().unwrap_or_default();
-                    let closed = sequence > 0 && event["type"] == "close";
-                    if !send_local(&sender, event.event, &stopped) {
-                        return;
-                    }
-                    after = after.max(sequence);
-                    if closed {
-                        return;
-                    }
-                }
-                Err(_) if subscription.receiver.is_disconnected() => {
-                    drop(subscription);
-                    subscription = match session.subscribe(after) {
-                        Ok(subscription) => subscription,
-                        Err(error) => {
-                            let _ = sender.try_send(Arc::new(
-                                json!({"type":"voice.target.error","error":error.to_string()}),
-                            ));
-                            return;
-                        }
-                    };
-                    let replay = match subscription.take_replay() {
-                        Ok(replay) => replay,
-                        Err(error) => {
-                            let _ = sender.try_send(Arc::new(
-                                json!({"type":"voice.target.error","error":error.to_string()}),
-                            ));
-                            return;
-                        }
-                    };
-                    for event in replay {
-                        let sequence = event["seq"].as_u64().unwrap_or_default();
-                        let closed = sequence > 0 && event["type"] == "close";
-                        if !send_local(&sender, Arc::new(event), &stopped) {
-                            return;
-                        }
-                        after = after.max(sequence);
-                        if closed {
-                            return;
-                        }
-                    }
-                }
-                Err(_) => {}
-            }
+        if let Err(error) = forward_local(&session, subscription, after, &sender, &stopped) {
+            let _ = sender.try_send(Arc::new(
+                json!({"type":"voice.target.error","error":error.to_string()}),
+            ));
         }
     });
     Ok(TargetEvents {
@@ -556,6 +507,46 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
             thread: Some(thread),
         }),
     })
+}
+/// Send the events of `session` after `after`, subscribing again whenever it
+/// drops the subscription, until it closes, the receiver goes or `stopped`.
+fn forward_local(
+    session: &Arc<ev_session::Session>,
+    mut subscription: ev_session::Subscription,
+    mut after: u64,
+    sender: &mpsc::SyncSender<Arc<Value>>,
+    stopped: &AtomicBool,
+) -> ev_session::Result<()> {
+    // whether more can follow the event.
+    let send = |after: &mut u64, event: Arc<Value>| {
+        let sequence = event["seq"].as_u64().unwrap_or_default();
+        let closed = sequence > 0 && event["type"] == "close";
+        *after = (*after).max(sequence);
+        send_local(sender, event, stopped) && !closed
+    };
+    while !stopped.load(Ordering::Acquire) {
+        match subscription
+            .receiver
+            .recv_timeout(Duration::from_millis(50))
+        {
+            Ok(event) => {
+                if !send(&mut after, event.event) {
+                    return Ok(());
+                }
+            }
+            Err(_) if subscription.receiver.is_disconnected() => {
+                drop(subscription);
+                subscription = session.subscribe(after)?;
+                for event in subscription.take_replay()? {
+                    if !send(&mut after, Arc::new(event)) {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(())
 }
 fn send_local(
     sender: &mpsc::SyncSender<Arc<Value>>,
