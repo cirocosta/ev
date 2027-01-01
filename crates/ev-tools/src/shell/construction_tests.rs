@@ -681,11 +681,13 @@ fn waiter_start_failure_kills_and_reaps_provisional_group_and_joins_reader() {
     let root = tempfile::tempdir().unwrap();
     let pid_file = root.path().join("pid");
     let before = Instant::now();
-    let result = Process::spawn_with(
+    let result = Process::spawn_with_sink(
         "fixture".into(),
         "echo $$ > pid; sleep 30 & wait",
         root.path(),
         &std::env::vars().collect(),
+        Counts::default(),
+        None,
         |_job| {
             let until = Instant::now() + Duration::from_secs(2);
             // the redirection creates the file before echo writes it.

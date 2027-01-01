@@ -37,9 +37,6 @@ pub const GOAL_CLEARED: &str = "cleared";
 // unavailable when Jev could not audit the turn.
 pub const VERDICT_VERIFIED: &str = "verified";
 pub const VERDICT_NOT_DONE: &str = "not_done";
-pub const VERDICT_UNCERTAIN: &str = "uncertain";
-pub const VERDICT_CHECKING: &str = "checking";
-pub const VERDICT_UNAVAILABLE: &str = "unavailable";
 
 const GOAL_AUDITS: usize = 20;
 

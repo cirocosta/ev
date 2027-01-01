@@ -319,14 +319,11 @@ impl Conversation {
         messages.extend(self.records.iter().map(|r| Arc::new(r.message())));
         messages
     }
+
     /// [`Self::decode`], reusing the messages `decoded` holds for the
     /// leading records that are still the same records, and keeping there
-    /// those decoded now.
-    pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<Arc<model::Message>> {
-        self.decode_reusing_prefix(decoded).0
-    }
-
-    /// Also return the number of unchanged leading records. This excludes
+    /// those decoded now. Also return the number of unchanged leading
+    /// records. This excludes
     /// the synthetic checkpoint and summary, which are always rebuilt.
     pub fn decode_reusing_prefix(
         self,
@@ -677,12 +674,6 @@ impl AuthoritativeState {
 
     pub fn seen(&self, id: &str) -> bool {
         self.view.seen(id)
-    }
-
-    pub fn runnable(&self) -> bool {
-        self.delete.is_none()
-            && !text(&self.session, "id").is_empty()
-            && self.workspace.as_ref().is_none_or(|w| flag(w, "ready"))
     }
 
     /// Projects provider-compatible compaction while retaining the original log.

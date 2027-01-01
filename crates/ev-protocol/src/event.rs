@@ -144,9 +144,6 @@ pub const CODEMODE_TOOL: &str = "codemode";
 /// The tool that starts subagents.
 pub const SUBAGENT_TOOL: &str = "subagent";
 
-/// What a status says while its session compacts.
-pub const ACTIVITY_COMPACTING: &str = "compacting";
-
 pub const CODEMODE_MAX_RECIPES: u32 = 32;
 pub const CODEMODE_MAX_OPEN_READS: usize = 32;
 /// The tools that only read. Three policies share this list, so a change moves

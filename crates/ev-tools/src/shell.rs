@@ -818,28 +818,6 @@ impl Process {
                 .spawn(job)
         })
     }
-    #[cfg(test)]
-    fn spawn_with(
-        id: String,
-        command: &str,
-        directory: &Path,
-        environment: &BTreeMap<String, String>,
-        start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
-    ) -> Result<Self> {
-        let counts = Counts::default();
-        let process = Self::spawn_with_sink(
-            id,
-            command,
-            directory,
-            environment,
-            counts.clone(),
-            None,
-            start_waiter,
-        )?;
-        counts.update(1);
-        process.publication.release(true);
-        Ok(process)
-    }
     fn spawn_with_sink(
         id: String,
         command: &str,

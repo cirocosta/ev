@@ -359,11 +359,6 @@ impl Factory {
     ) -> Result<Box<dyn Provider>, Error> {
         self.provider_with_cancel(name, model, effort, &AtomicBool::new(false))
     }
-    /// Model selection for a new session turn, using provider configuration alone.
-    pub fn configured_session_model(&self, name: &str, model: &str) -> Option<(String, String)> {
-        self.configured_session_projection(name, model)
-            .map(|(provider, model, _)| (provider, model))
-    }
     /// Resolve the model and native replay capability from one configuration snapshot.
     pub fn configured_session_projection(
         &self,

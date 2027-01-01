@@ -949,7 +949,10 @@ fn reused_decodes_match_fresh_ones() {
             model: "m",
         };
         let fresh = s.conversation_records(target).decode();
-        let reused = s.conversation_records(target).decode_reusing(decoded);
+        let reused = s
+            .conversation_records(target)
+            .decode_reusing_prefix(decoded)
+            .0;
         let values = |messages: Vec<Arc<model::Message>>| {
             messages.iter().map(|m| json!(**m)).collect::<Vec<_>>()
         };
@@ -1343,7 +1346,7 @@ fn volume_sessions_are_fenced_until_their_volume_is_ready() {
 
     let mut s = AuthoritativeState::default();
     apply(&mut s, "session", "session", header(json!([api, docs])));
-    assert!(!s.runnable());
+    assert!(!s.workspace_ready());
     let input = event(
         &s,
         "input",
@@ -1372,7 +1375,7 @@ fn volume_sessions_are_fenced_until_their_volume_is_ready() {
         "workspace_ready",
         json!({"id":id,"path":cwd,"instructions":"found"}),
     );
-    assert!(s.runnable());
+    assert!(s.workspace_ready());
     assert_eq!(s.session["instructions"], "found");
     // Optional ownership is not interpreted by either readiness fold.
     let mut replay = before_ready;
@@ -1385,7 +1388,7 @@ fn volume_sessions_are_fenced_until_their_volume_is_ready() {
         }),
     );
     replay.apply(&raw).unwrap();
-    assert!(replay.runnable());
+    assert!(replay.workspace_ready());
     assert_eq!(replay.session, s.session);
 }
 
@@ -2403,7 +2406,7 @@ fn an_early_session_queues_input_but_runs_no_turn_before_its_sources() {
         json!({"id":"in","mode":"queue","text":"run"}),
     );
     assert_eq!(s.queue().len(), 1);
-    assert!(!s.runnable());
+    assert!(!s.workspace_ready());
     refused(&s, "turn.start", "turn_start", &json!({"id":"t"}));
     refused(&s, "workspace_ready", "workspace_ready", &ready);
     // a source that was not asked for, or none.
