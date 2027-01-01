@@ -79,6 +79,38 @@ pub(super) fn fold_source(
     Ok((state, original))
 }
 
+/// Whether an event is about the source session alone: its workspace, its
+/// delegations and companions, and what it planned or was asked.
+fn stays_with_source(kind: &str) -> bool {
+    matches!(
+        kind,
+        "project.association"
+            | ev_protocol::session_labels::EVENT
+            | ev_protocol::TYPE_FORK_CREATED
+            | ev_protocol::TYPE_FORK_ORIGIN
+            | "bug.report"
+            | "observation"
+            | "companion.exchange"
+            | "companion.boundary"
+            | "planning"
+            | "goal"
+            | "voice"
+            | "delegation.budget"
+            | "delegation"
+            | ev_protocol::TYPE_MAIL
+            | ev_protocol::TYPE_MAIL_SENT
+            | ev_protocol::async_question::EVENT
+            | "workspace_base"
+            | "workspace_ready"
+            | "workspace_error"
+            | ev_protocol::TYPE_WORKSPACE_SOURCES
+            | ev_protocol::TYPE_WORKSPACE_RETRY
+            | ev_protocol::TYPE_POD_RESTART
+            | "close"
+            | "delete"
+    )
+}
+
 /// Copy through the message at the inclusive, one-based source sequence,
 /// where the source's state was `original`. Settle open activity without
 /// transferring its authority to the fork. Return the branch and the source
@@ -106,33 +138,7 @@ pub(super) fn fork_events<'a>(
     let mut references = HashMap::new();
     for raw in &source[..boundary] {
         let kind = text(raw, "type");
-        if matches!(
-            kind,
-            "project.association"
-                | ev_protocol::session_labels::EVENT
-                | ev_protocol::TYPE_FORK_CREATED
-                | ev_protocol::TYPE_FORK_ORIGIN
-                | "bug.report"
-                | "observation"
-                | "companion.exchange"
-                | "companion.boundary"
-                | "planning"
-                | "goal"
-                | "voice"
-                | "delegation.budget"
-                | "delegation"
-                | ev_protocol::TYPE_MAIL
-                | ev_protocol::TYPE_MAIL_SENT
-                | ev_protocol::async_question::EVENT
-                | "workspace_base"
-                | "workspace_ready"
-                | "workspace_error"
-                | ev_protocol::TYPE_WORKSPACE_SOURCES
-                | ev_protocol::TYPE_WORKSPACE_RETRY
-                | ev_protocol::TYPE_POD_RESTART
-                | "close"
-                | "delete"
-        ) {
+        if stays_with_source(kind) {
             continue;
         }
         if kind == "approval" && !text(&raw["approval"], "delegation").is_empty() {
