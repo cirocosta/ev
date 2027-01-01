@@ -736,6 +736,52 @@ impl Drop for SpawnGuard {
         }
     }
 }
+/// Start `command` in a process group of its own, with both of its outputs
+/// going to `output`.
+fn start_bash(
+    command: &str,
+    directory: &Path,
+    environment: &BTreeMap<String, String>,
+    output: std::io::PipeWriter,
+) -> Result<Child> {
+    Command::new(program("bash", directory, environment))
+        .args(["-c", command])
+        .current_dir(directory)
+        .env_clear()
+        .envs(environment)
+        .stdin(std::process::Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(output)
+        .process_group(0)
+        .spawn()
+        // a bad directory reads like a missing bash otherwise. The reason
+        // comes first because a ledger line keeps only the start.
+        .map_err(|mut error| {
+            // macOS posix_spawn reports a cwd that is a file as ENOENT,
+            // which would name an existing file missing.
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::metadata(directory).is_ok_and(|m| !m.is_dir())
+            {
+                error = nix::errno::Errno::ENOTDIR.into();
+            }
+            ToolError(format!(
+                "cannot start bash: {error}, cwd {}",
+                directory.display()
+            ))
+        })
+}
+/// How a shell ended, as its session records it.
+fn end_phase(exit: &std::result::Result<i64, String>, ran: Duration) -> ShellPhase {
+    match exit {
+        Ok(code) => ShellPhase::Exited {
+            duration_ms: u64::try_from(ran.as_millis()).unwrap_or(u64::MAX),
+            exit_code: *code,
+        },
+        Err(reason) => ShellPhase::TrackingLost {
+            reason: reason.clone(),
+        },
+    }
+}
 impl Process {
     #[cfg(test)]
     fn spawn(
@@ -801,31 +847,7 @@ impl Process {
         let publication = Arc::new(Publication::default());
         let (reader, writer) = std::io::pipe()?;
         let (woken, wake) = std::io::pipe()?;
-        let child = Command::new(program("bash", directory, environment))
-            .args(["-c", command])
-            .current_dir(directory)
-            .env_clear()
-            .envs(environment)
-            .stdin(std::process::Stdio::null())
-            .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .process_group(0)
-            .spawn()
-            // a bad directory reads like a missing bash otherwise. The reason
-            // comes first because a ledger line keeps only the start.
-            .map_err(|mut error| {
-                // macOS posix_spawn reports a cwd that is a file as ENOENT,
-                // which would name an existing file missing.
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::metadata(directory).is_ok_and(|m| !m.is_dir())
-                {
-                    error = nix::errno::Errno::ENOTDIR.into();
-                }
-                ToolError(format!(
-                    "cannot start bash: {error}, cwd {}",
-                    directory.display()
-                ))
-            })?;
+        let child = start_bash(command, directory, environment, writer)?;
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("Unix PID fits in pid_t"));
         let state = Arc::new((
             Mutex::new(State {
@@ -862,23 +884,11 @@ impl Process {
             if gate.wait()
                 && let Some(sink) = sink
             {
-                let phase = match &exit {
-                    Ok(code) => ShellPhase::Exited {
-                        duration_ms: u64::try_from(
-                            ended.saturating_duration_since(started).as_millis(),
-                        )
-                        .unwrap_or(u64::MAX),
-                        exit_code: *code,
-                    },
-                    Err(reason) => ShellPhase::TrackingLost {
-                        reason: reason.clone(),
-                    },
-                };
                 // failure fences the session through its normal append path.
                 let _ = sink(ShellLifecycle {
                     id: exit_id,
                     time,
-                    phase,
+                    phase: end_phase(&exit, ended.saturating_duration_since(started)),
                 });
             }
             let mut state = lock(&exit_state.0);
