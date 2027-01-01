@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest as _, Sha256};
 
 fn event(state: &AuthoritativeState, kind: &str, payload_key: &str, payload: Value) -> Value {
     let mut raw = json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z","type":kind});
