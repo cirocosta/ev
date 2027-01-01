@@ -99,6 +99,24 @@ fn rendered(snap: &SessionSnap) -> Vec<RenderedRow> {
 }
 
 #[test]
+fn a_read_from_a_quoted_line_opens_at_that_line() {
+    for line in [json!(40), json!("40")] {
+        let mut feed = Feed::new();
+        feed.call(
+            "read",
+            "read_file",
+            json!({"path":"/work/a.rs","start_line":line}),
+        );
+        let snap = feed.snap();
+        let target = snap.rows.iter().find_map(|row| match &*row.body {
+            RowBody::Tool(tool) => tool.file_target.as_deref(),
+            _ => None,
+        });
+        assert_eq!(target.expect("recorded file").line, Some(40), "{line}");
+    }
+}
+
+#[test]
 fn feed_targets_keep_file_arguments_and_only_exact_owned_child_routes() {
     let mut feed = Feed::new();
     let child = ev_protocol::child_id("s", "call");

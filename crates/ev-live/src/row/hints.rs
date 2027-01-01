@@ -141,7 +141,9 @@ pub(super) fn path_hint_line(item: &ToolCallItem) -> Option<u64> {
 }
 
 fn read_start_line(call: &ToolCall) -> Option<u64> {
-    call.arguments.get("start_line")?.as_u64()
+    // the workspace runs a quoted number too, and the journal keeps it.
+    let line = call.arguments.get("start_line")?;
+    line.as_u64().or_else(|| line.as_str()?.parse().ok())
 }
 
 /// The line of the first change of a diff, not the context before it.
