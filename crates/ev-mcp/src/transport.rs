@@ -270,34 +270,7 @@ impl Connection {
                 }
                 Err(failure) => return Err(failure),
             };
-        let mut secrets = Vec::new();
-        if let Transport::Http(http) = &self.transport {
-            let header = |name: &str| {
-                http.headers
-                    .get(name)
-                    .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
-            };
-            if let Some(auth) = header("authorization") {
-                secrets.push(auth);
-                secrets.extend(
-                    auth.split_once(' ')
-                        .map(|(_, credential)| credential.trim()),
-                );
-            }
-            secrets.extend(
-                self.binding
-                    .entry
-                    .server
-                    .header_env
-                    .keys()
-                    .filter_map(|name| header(name)),
-            );
-            secrets.push(&self.binding.refresh_token);
-            secrets.extend(sent_session.as_deref());
-            secrets.retain(|secret| secret.chars().count() >= 8);
-            secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-            secrets.dedup();
-        }
+        let secrets = self.secrets(sent_session.as_deref());
         if let Some(error) = reply.get_mut("error").and_then(Value::as_object_mut) {
             for field in ["message", "data"] {
                 if let Some(value) = error.get_mut(field) {
@@ -310,21 +283,18 @@ impl Connection {
         let recovery = status_reason.as_ref().filter(|_| oauth_rejection);
         if let Some((code, reason)) = rpc_error(&reply, status, recovery) {
             let reason = err(reason);
+            if oauth_rejection {
+                return Err(Failure::Unauthorized {
+                    reason,
+                    recovery: status_reason.expect("HTTP status reason"),
+                });
+            }
             let server_error = status.is_some_and(|status| status.is_server_error());
-            // an unauthorized call never ran, whatever its code says.
-            return Err(if unauthorized {
-                if oauth_rejection {
-                    Failure::Unauthorized {
-                        reason,
-                        recovery: status_reason.expect("HTTP status reason"),
-                    }
-                } else {
-                    Failure::Refused(reason)
-                }
             // Some servers report output validation as InvalidParams after running the tool.
-            } else if !server_error
-                && (matches!(code, -32700 | -32601..=-32600) || (code == -32602 && !checks_output))
-            {
+            let refused =
+                matches!(code, -32700 | -32601..=-32600) || (code == -32602 && !checks_output);
+            // an unauthorized call never ran, whatever its code says.
+            return Err(if unauthorized || (refused && !server_error) {
                 Failure::Refused(reason)
             } else {
                 Failure::Reported {
@@ -348,6 +318,34 @@ impl Connection {
             }
         }
         Ok(result)
+    }
+    /// What a reply must not show of this connection, the longest first so
+    /// that none leaves a part of another.
+    fn secrets<'a>(&'a self, sent_session: Option<&'a str>) -> Vec<&'a str> {
+        let Transport::Http(http) = &self.transport else {
+            return Vec::new();
+        };
+        let header = |name: &str| {
+            http.headers
+                .get(name)
+                .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        };
+        let mut secrets = Vec::new();
+        if let Some(auth) = header("authorization") {
+            secrets.push(auth);
+            secrets.extend(
+                auth.split_once(' ')
+                    .map(|(_, credential)| credential.trim()),
+            );
+        }
+        let configured = self.binding.entry.server.header_env.keys();
+        secrets.extend(configured.filter_map(|name| header(name)));
+        secrets.push(&self.binding.refresh_token);
+        secrets.extend(sent_session);
+        secrets.retain(|secret| secret.chars().count() >= 8);
+        secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        secrets.dedup();
+        secrets
     }
     /// Send a request and return the whole reply bearing its id.
     fn exchange(
@@ -899,6 +897,9 @@ fn stop_reader(stop: &AtomicBool, wake: &PipeWriter) {
 }
 /// The frame memory a quiet server keeps for its next message.
 const KEPT_FRAME: usize = 1 << 20;
+fn oversized() -> crate::Error {
+    err(format!("MCP response exceeds {} MiB", MAX_MESSAGE >> 20))
+}
 /// Read a stdio server's messages until its output ends, the receiver
 /// goes or [`stop_reader`] is called. Output and the wake end the reader's
 /// sleep, so a quiet server costs no wakeups.
@@ -917,28 +918,26 @@ fn read_stdio(
                 break;
             }
             Ok(n) => {
-                for byte in &chunk[..n] {
-                    if *byte == b'\n' {
-                        let parsed = serde_json::from_slice::<Value>(&frame);
-                        frame.clear();
-                        // one large reply does not hold its memory for good.
-                        frame.shrink_to(KEPT_FRAME);
-                        // a stray line does not disturb the framing around it.
-                        let Ok(value) = parsed else { continue };
-                        // a full queue drains as calls read it; the
-                        // process drops the receiver before it joins.
-                        if sender.send(Ok(value)).is_err() {
-                            return;
-                        }
-                    } else {
-                        frame.push(*byte);
-                        if frame.len() > MAX_MESSAGE {
-                            let _ = sender.try_send(Err(err(format!(
-                                "MCP response exceeds {} MiB",
-                                MAX_MESSAGE >> 20
-                            ))));
-                            return;
-                        }
+                for piece in chunk[..n].split_inclusive(|byte| *byte == b'\n') {
+                    let end = piece.strip_suffix(b"\n");
+                    frame.extend_from_slice(end.unwrap_or(piece));
+                    if frame.len() > MAX_MESSAGE {
+                        let _ = sender.try_send(Err(oversized()));
+                        return;
+                    }
+                    if end.is_none() {
+                        break;
+                    }
+                    let parsed = serde_json::from_slice::<Value>(&frame);
+                    frame.clear();
+                    // one large reply does not hold its memory for good.
+                    frame.shrink_to(KEPT_FRAME);
+                    // a stray line does not disturb the framing around it.
+                    let Ok(value) = parsed else { continue };
+                    // a full queue drains as calls read it; the
+                    // process drops the receiver before it joins.
+                    if sender.send(Ok(value)).is_err() {
+                        return;
                     }
                 }
             }
@@ -1050,6 +1049,49 @@ pub(crate) fn resolve_command(
     }
     Err(err("MCP command not found on the session PATH"))
 }
+/// Read the reply to request `id`, from an event stream or a whole body.
+async fn read_reply(
+    response: &mut reqwest::Response,
+    id: u64,
+    timeout: Duration,
+) -> std::result::Result<Value, Failure> {
+    let sse = response
+        .headers()
+        .get("Content-Type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.starts_with("text/event-stream"));
+    let mut bytes = Vec::new();
+    let mut events = EventDecoder::default();
+    let mut received = 0usize;
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        if error.is_timeout() {
+            timed_out(timeout)
+        } else {
+            err("MCP HTTP response interrupted")
+        }
+    })? {
+        received += chunk.len();
+        if received > MAX_MESSAGE {
+            return Err(oversized().into());
+        }
+        if sse {
+            if let Some(value) = events.push(&chunk, id)? {
+                return Ok(value);
+            }
+        } else {
+            bytes.extend_from_slice(&chunk);
+        }
+    }
+    if sse {
+        return Err(err("MCP event stream ended without response").into());
+    }
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|_| err("invalid MCP HTTP response"))?;
+    if !replies_to(&value, id) {
+        return Err(err("MCP response ID mismatch").into());
+    }
+    Ok(value)
+}
 impl Http {
     fn send(
         &mut self,
@@ -1103,43 +1145,7 @@ impl Http {
                 let Some(id) = id else {
                     return Ok((None, session));
                 };
-                let sse = response
-                    .headers()
-                    .get("Content-Type")
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|s| s.starts_with("text/event-stream"));
-                let mut bytes = Vec::new();
-                let mut events = EventDecoder::default();
-                let mut received = 0usize;
-                while let Some(chunk) = response.chunk().await.map_err(|error| {
-                    if error.is_timeout() {
-                        timed_out(timeout)
-                    } else {
-                        err("MCP HTTP response interrupted")
-                    }
-                })? {
-                    received += chunk.len();
-                    if received > MAX_MESSAGE {
-                        return Err(
-                            err(format!("MCP response exceeds {} MiB", MAX_MESSAGE >> 20)).into(),
-                        );
-                    }
-                    if sse {
-                        if let Some(value) = events.push(&chunk, id)? {
-                            return Ok((Some(value), session));
-                        }
-                    } else {
-                        bytes.extend_from_slice(&chunk);
-                    }
-                }
-                if sse {
-                    return Err(err("MCP event stream ended without response").into());
-                }
-                let value: Value =
-                    serde_json::from_slice(&bytes).map_err(|_| err("invalid MCP HTTP response"))?;
-                if !replies_to(&value, id) {
-                    return Err(err("MCP response ID mismatch").into());
-                }
+                let value = read_reply(&mut response, id, timeout).await?;
                 Ok((Some(value), session))
             };
             tokio::pin!(operation);
