@@ -821,6 +821,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_cached_image_note_can_become_the_last_breakpoint() {
+        let mut config = crate::chat::Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/images".into(),
+            Arc::new(|| Ok(String::new())),
+        );
+        config.cache_control = true;
+        let chat = crate::chat::Chat::new(config).unwrap();
+        let images = Arc::new(Images::default());
+        let request = Request {
+            messages: vec![
+                Arc::new(Message {
+                    role: "user".into(),
+                    attachments: vec![Attachment {
+                        width: ANTHROPIC_SIDE + 1,
+                        ..image(1)
+                    }],
+                    ..Message::default()
+                }),
+                Arc::new(Message {
+                    role: "user".into(),
+                    text: "later".into(),
+                    ..Message::default()
+                }),
+            ],
+            blobs: Some(images.clone()),
+            ..Request::default()
+        };
+        let encode = |request: &Request| {
+            serde_json::from_slice::<Value>(&chat.encode(request, true).unwrap()).unwrap()
+        };
+        let first = encode(&request);
+        assert_eq!(
+            first["messages"][1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        let mut shorter = request.clone();
+        shorter.messages.pop();
+        let reused = encode(&shorter);
+        assert_eq!(encode(&request), first);
+        assert_eq!(*images.reads.lock().unwrap(), ["1"]);
+        let fresh = chat.body(&shorter).unwrap();
+        assert_eq!(
+            fresh["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(reused, fresh);
+    }
+
     type Encode = Box<dyn Fn(&Request) -> Vec<u8>>;
     fn chat(vision: Option<bool>) -> Encode {
         let mut config = crate::chat::Config::new(
