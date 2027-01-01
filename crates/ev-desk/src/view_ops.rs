@@ -700,13 +700,16 @@ impl Desk {
                 let Some(view) = self.views.get(serial) else {
                     return;
                 };
-                let copy_path = match &view.body {
-                    Body::File(tab) => tab
-                        .identity
-                        .absolute_path()
-                        .map_or(CopyPath::Unavailable, CopyPath::Available),
-                    _ => CopyPath::NotFile,
+                let identity = match &view.body {
+                    Body::File(tab) => Some(&tab.identity),
+                    Body::Preview(tab) => Some(&tab.identity),
+                    _ => None,
                 };
+                let copy_path = identity.map_or(CopyPath::NotFile, |identity| {
+                    identity
+                        .absolute_path()
+                        .map_or(CopyPath::Unavailable, CopyPath::Available)
+                });
                 (
                     view.label().to_owned(),
                     view.owner.machine.to_string(),
