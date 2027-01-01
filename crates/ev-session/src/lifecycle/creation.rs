@@ -529,20 +529,27 @@ impl Manager {
         private_directory(&general, folder)
     }
 
+    /// The instructions and skills that a directory the server made offers.
+    pub(crate) fn discover_managed(
+        &self,
+        cwd: &Path,
+    ) -> Result<(
+        ev_store::instructions::Discovery,
+        ev_tools::skills::Discovery,
+    )> {
+        let config = &self.config;
+        Ok((
+            ev_store::instructions::discover_managed(cwd, &config.config_directory)
+                .map_err(dirty_as_conflict)?,
+            ev_tools::skills::discover(cwd, &config.user_home, &config.config_directory, true),
+        ))
+    }
+
     /// The instructions and skills of a session in its own directory.
     pub(crate) fn discover_general(&self, description: &mut Value) -> Result<()> {
-        let cwd = PathBuf::from(text(description, "cwd"));
-        let discovery =
-            ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
-                .map_err(dirty_as_conflict)?;
-        let skills = ev_tools::skills::discover(
-            &cwd,
-            &self.config.user_home,
-            &self.config.config_directory,
-            true,
-        );
-        description["instructions"] = json!(discovery.instructions);
-        description["instruction_sources"] = json!(discovery.instruction_sources);
+        let (instructions, skills) = self.discover_managed(Path::new(text(description, "cwd")))?;
+        description["instructions"] = json!(instructions.instructions);
+        description["instruction_sources"] = json!(instructions.instruction_sources);
         description["skills"] = json!(skills.catalog);
         Ok(())
     }

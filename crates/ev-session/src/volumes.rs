@@ -905,15 +905,7 @@ impl Manager {
             return Err(SessionError::unavailable("interrupted after publish"));
         }
         progress("Finishing workspace setup");
-        let discovery =
-            ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
-                .map_err(dirty_as_conflict)?;
-        let skills = ev_tools::skills::discover(
-            &cwd,
-            &self.config.user_home,
-            &self.config.config_directory,
-            true,
-        );
+        let (discovery, skills) = self.discover_managed(&cwd)?;
         let mut owner = lock(&session.inner);
         session.append(
             &mut owner,
