@@ -116,16 +116,26 @@ impl Session {
             let Some(turn) = owner.state.turn.clone() else {
                 return Ok(());
             };
-            let session = &owner.state.session;
-            let catalog = session
-                .get("skills")
-                .map_or_else(|| Ok(Vec::new()), Vec::<Skill>::deserialize)?;
-            let provider = text(&session["settings"], "provider").to_owned();
             let Inner {
-                journal, requests, ..
+                journal,
+                requests,
+                state,
+                ..
             } = &mut *owner;
             requests.update(&turn, journal.lines());
-            (turn, catalog, requests.messages.clone(), provider)
+            let messages = requests.messages.clone();
+            // only an input that may name a skill needs the catalog, which
+            // takes longer to decode than the rest of this lock's work.
+            let may_name = messages.iter().any(|message| {
+                !text(&message.value, "input").is_empty()
+                    && text(&message.value, "text").contains('$')
+            });
+            let catalog = match state.session.get("skills") {
+                Some(skills) if may_name => Vec::<Skill>::deserialize(skills)?,
+                _ => Vec::new(),
+            };
+            let provider = text(&state.session["settings"], "provider").to_owned();
+            (turn, catalog, messages, provider)
         };
         let native_planning = self.native_planning(&provider);
         let input = messages
