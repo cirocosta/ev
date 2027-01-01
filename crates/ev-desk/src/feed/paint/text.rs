@@ -995,6 +995,7 @@ fn image(c: &mut Canvas, b: &TextBlock, body: &Body) -> f32 {
         && let Some(size) = c.pictures.store().peek(key).size()
     {
         let room = body.w.min(c.cx.width - body.x);
+        let size = c.pictures.document_size(key, size);
         let (w, h) = crate::md_preview::images::fitted(room.max(0.0), size);
         if w > 0.0 {
             let rect = Rect::new(body.x, body.y + 4.0, w, h);

@@ -1369,7 +1369,7 @@ fn a_workspace_svg_paints_and_zooms_without_another_read() {
         vec![("docs/plots/chart.svg", read)],
     );
     open_preview(&mut rig, &request);
-    let key = image(&mut rig, (100.0, 40.0), 255);
+    let key = image(&mut rig, (50.0, 20.0), 255);
     let point = {
         let surface = rig.desk().shown_preview().unwrap().view.surface();
         surface

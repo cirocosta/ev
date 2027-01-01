@@ -136,6 +136,9 @@ impl DocumentRasterError {
 struct DocumentBytes {
     bytes: Arc<[u8]>,
     svg: bool,
+    /// The size an SVG shows at, once decoded. Its raster has more pixels,
+    /// to stay sharp on a Retina display.
+    logical: OnceLock<(f32, f32)>,
     budget: Arc<Mutex<DocumentBudget>>,
 }
 
@@ -462,6 +465,7 @@ impl Pictures {
         let encoded = Arc::new(DocumentBytes {
             bytes,
             svg,
+            logical: OnceLock::new(),
             budget: Arc::clone(&self.document_budget),
         });
         self.document_rows
@@ -470,6 +474,7 @@ impl Pictures {
         self.store.register(key, None, move |_| {
             let raster = if encoded.svg {
                 let svg = prepare_document_svg(encoded.bytes())?;
+                let _ = encoded.logical.set(svg.logical_size());
                 let (width, height) = svg.limit();
                 svg.render(width, height)
             } else {
@@ -484,6 +489,14 @@ impl Pictures {
         });
         self.demand_metadata(key, None);
         Ok(())
+    }
+
+    /// The size a document image of `pixels` shows at, before fitting a column.
+    pub(crate) fn document_size(&self, key: ImageKey, pixels: (u32, u32)) -> (f32, f32) {
+        let rows = self.document_rows.lock();
+        let logical = rows.get(&key).and_then(|(_, row)| row.logical.get());
+        #[allow(clippy::cast_precision_loss)] // the decoder bounds both sides
+        logical.map_or((pixels.0 as f32, pixels.1 as f32), |size| *size)
     }
 
     pub(crate) fn document_release(&self) -> u64 {
