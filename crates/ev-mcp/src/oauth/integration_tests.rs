@@ -282,20 +282,15 @@ fn oauth_list_rejection_suggests_signing_in() {
     guard_dispatch(Change::RejectList);
 }
 #[test]
-fn refused_refresh_suggests_signing_in() {
-    guard_dispatch(Change::RefreshStatus(400));
-}
-#[test]
-fn timed_out_refresh_does_not_suggest_signing_in() {
-    guard_dispatch(Change::RefreshStatus(408));
-}
-#[test]
-fn rate_limited_refresh_does_not_suggest_signing_in() {
-    guard_dispatch(Change::RefreshStatus(429));
-}
-#[test]
-fn unreachable_refresh_does_not_suggest_signing_in() {
-    guard_dispatch(Change::RefreshUnreachable);
+fn only_a_refused_refresh_suggests_signing_in() {
+    for change in [
+        Change::RefreshStatus(400),
+        Change::RefreshStatus(408),
+        Change::RefreshStatus(429),
+        Change::RefreshUnreachable,
+    ] {
+        guard_dispatch(change);
+    }
 }
 #[expect(
     clippy::too_many_lines,
