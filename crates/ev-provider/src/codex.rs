@@ -1425,29 +1425,7 @@ impl<'a> Stream<'a> {
                     }
                 }
                 Some("function_call") => {
-                    let arguments = serde_json::from_str(&item.arguments).map_err(|_| {
-                        Error::Protocol("Codex function arguments are invalid JSON".into())
-                    })?;
-                    let id = value["call_id"].as_str().unwrap_or_default();
-                    let name = value["name"].as_str().unwrap_or_default();
-                    // replay finds a call's arguments by its id.
-                    if id.is_empty()
-                        || name.is_empty()
-                        || message.tool_calls.iter().any(|call| call.id == id)
-                    {
-                        return Err(Error::Protocol(
-                            "Codex tool calls require unique IDs and nonempty names".into(),
-                        ));
-                    }
-                    let call = ToolCall {
-                        id: id.into(),
-                        name: name.into(),
-                        arguments,
-                    };
-                    // only store arguments that replay cannot reconstruct exactly.
-                    if serde_json::to_string(&call.arguments)? != item.arguments {
-                        value["arguments"] = Value::String(std::mem::take(&mut item.arguments));
-                    }
+                    let call = tool_call(value, &mut item.arguments, &message.tool_calls)?;
                     message.tool_calls.push(call);
                 }
                 _ => {}
@@ -1484,6 +1462,34 @@ impl<'a> Stream<'a> {
             },
         })
     }
+}
+/// The call that the function item `value` makes with the streamed
+/// `arguments`, after the calls `before` it. The item keeps the arguments'
+/// own text only when replay could not reconstruct it exactly.
+fn tool_call(
+    value: &mut Value,
+    arguments: &mut String,
+    before: &[ToolCall],
+) -> Result<ToolCall, Error> {
+    let decoded = serde_json::from_str(arguments)
+        .map_err(|_| Error::Protocol("Codex function arguments are invalid JSON".into()))?;
+    let id = value["call_id"].as_str().unwrap_or_default();
+    let name = value["name"].as_str().unwrap_or_default();
+    // replay finds a call's arguments by its id.
+    if id.is_empty() || name.is_empty() || before.iter().any(|call| call.id == id) {
+        return Err(Error::Protocol(
+            "Codex tool calls require unique IDs and nonempty names".into(),
+        ));
+    }
+    let call = ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: decoded,
+    };
+    if serde_json::to_string(&call.arguments)? != *arguments {
+        value["arguments"] = Value::String(std::mem::take(arguments));
+    }
+    Ok(call)
 }
 /// The usage of a terminal event, and whether it counted the cache.
 fn usage(value: &Value) -> (Usage, CacheReported) {
