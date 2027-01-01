@@ -4,7 +4,7 @@ use cap_std::fs::OpenOptionsExt;
 use ev_protocol::authority::McpSelection;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read;
@@ -511,6 +511,102 @@ struct Select {
     tool: Option<String>,
     tools: Option<Vec<String>>,
 }
+fn search(
+    manager: &mut ev_mcp::Manager,
+    arguments: &Value,
+    cancelled: &AtomicBool,
+) -> Result<ToolResult> {
+    let args: Search = crate::read_arguments(arguments)?;
+    let items = manager
+        .search_in(&args.query, args.server.as_deref(), cancelled)
+        .map_err(|e| ToolError(e.to_string()))?;
+    let mut response =
+        json!({"items":items,"omitted_matches":manager.omitted(),"servers":manager.health()});
+    if let Some(problem) = manager.configuration_error() {
+        response["configuration_error"] = json!(crate::cap_at(problem, 1024));
+    }
+    Ok(ToolResult::text(serde_json::to_string(&response)?))
+}
+
+fn select(
+    manager: &mut ev_mcp::Manager,
+    arguments: &Value,
+    cancelled: &AtomicBool,
+) -> Result<ToolResult> {
+    let args = select_args(arguments)?;
+    let server = &args.server;
+    let refused = |tool: &str, error: ev_mcp::Error| {
+        format!(
+            "tool {tool:?} on server {server:?} was not selected: {error}. Use mcp_search with that server to find its exact name, then select only missing tools"
+        )
+    };
+    if let Some(tools) = args.tools {
+        let mut selected = Map::new();
+        let mut errors = Map::new();
+        for tool in tools {
+            match manager.select(server, &tool, cancelled) {
+                Ok(spec) => {
+                    selected.insert(tool, serde_json::to_value(spec)?);
+                }
+                Err(error) => {
+                    let error = refused(&tool, error);
+                    errors.insert(tool, json!(error));
+                }
+            }
+        }
+        return Ok(ToolResult {
+            text: batch_reply(&selected, &errors)?,
+            failed: selected.is_empty(),
+            ..ToolResult::default()
+        });
+    }
+    let tool = args.tool.expect("validated selection");
+    let selection = manager
+        .select(server, &tool, cancelled)
+        .map_err(|e| ToolError(refused(&tool, e)))?;
+    let text = serde_json::to_string(&selection)?;
+    if text.len() <= crate::MAX_OUTPUT {
+        return Ok(ToolResult::text(text));
+    }
+    // a reload restores from this reply, and the log keeps it capped.
+    Ok(ToolResult {
+        text: format!(
+            "selected {}, callable from the next model request; its {} byte definition is over the {} byte limit of this session's log, so a reload or fork of the session drops it: select it again then",
+            selection.name,
+            text.len(),
+            crate::MAX_OUTPUT
+        ),
+        data: Some(serde_json::to_value(&selection)?),
+        ..ToolResult::default()
+    })
+}
+
+/// What a batch selected and refused, within the journal's limit: whole
+/// definitions are kept before diagnostics, and names when neither fits.
+fn batch_reply(selected: &Map<String, Value>, errors: &Map<String, Value>) -> Result<String> {
+    let mut output = json!({"selected": selected, "errors": errors});
+    let mut text = serde_json::to_string(&output)?;
+    if text.len() > crate::MAX_OUTPUT && !selected.is_empty() && !errors.is_empty() {
+        output["errors"] = json!({});
+        text = serde_json::to_string(&output)?;
+        let mut summary = output.clone();
+        summary["omitted_errors"] = json!(errors.len());
+        let summarized = serde_json::to_string(&summary)?;
+        if summarized.len() <= crate::MAX_OUTPUT {
+            text = summarized;
+        }
+    }
+    if text.len() > crate::MAX_OUTPUT {
+        output["selected"] = json!({});
+        output["note"] = json!(
+            "Selected tools are callable next request but do not survive reload: reply exceeded the journal limit. Select in smaller batches to keep them on reload."
+        );
+        output["selected_names"] = json!(selected.keys().collect::<Vec<_>>());
+        text = serde_json::to_string(&output)?;
+    }
+    Ok(text)
+}
+
 fn select_args(value: &Value) -> Result<Select> {
     let args: Select = crate::read_arguments(value).map_err(|error| ToolError(format!(
         "{error}; no tools selected. Call mcp_select_tool with server and tool (a name) or tools (a list of names)"
@@ -602,86 +698,12 @@ impl ToolExtension for McpTools {
         {
             return None;
         }
-        Some(
-            (|| -> Result<ToolResult> {
-                match call.name.as_str() {
-                    "mcp_search" => {
-                        let args: Search = crate::read_arguments(&call.arguments)?;
-                        let items = manager
-                            .search_in(&args.query, args.server.as_deref(), cancelled)
-                            .map_err(|e| ToolError(e.to_string()))?;
-                        let mut response = json!({"items":items,"omitted_matches":manager.omitted(),"servers":manager.health()});
-                        if let Some(problem) = manager.configuration_error() {
-                            response["configuration_error"] = json!(crate::cap_at(problem, 1024));
-                        }
-                        Ok(ToolResult::text(serde_json::to_string(&response)?))
-                    }
-                    "mcp_select_tool" => {
-                        let args = select_args(&call.arguments)?;
-                        let select_error = |tool: &str, error: ev_mcp::Error| format!(
-                            "tool {tool:?} on server {:?} was not selected: {error}. Use mcp_search with that server to find its exact name, then select only missing tools", args.server
-                        );
-                        if let Some(tools) = args.tools {
-                            let mut selected = serde_json::Map::new();
-                            let mut errors = serde_json::Map::new();
-                            for tool in tools {
-                                match manager.select(&args.server, &tool, cancelled) {
-                                    Ok(spec) => { selected.insert(tool, serde_json::to_value(spec)?); }
-                                    Err(error) => { errors.insert(tool.clone(), json!(select_error(&tool, error))); }
-                                }
-                            }
-                            let mut output = json!({"selected": selected, "errors": errors});
-                            // Prefer whole definitions to diagnostics in the bounded journal reply.
-                            let mut text = serde_json::to_string(&output)?;
-                            if text.len() > crate::MAX_OUTPUT && !selected.is_empty() && !errors.is_empty() {
-                                output["errors"] = json!({});
-                                text = serde_json::to_string(&output)?;
-                                let mut summary = output.clone();
-                                summary["omitted_errors"] = json!(errors.len());
-                                let summarized = serde_json::to_string(&summary)?;
-                                if summarized.len() <= crate::MAX_OUTPUT {
-                                    text = summarized;
-                                }
-                            }
-                            if text.len() > crate::MAX_OUTPUT {
-                                output["selected"] = json!({});
-                                output["note"] = json!("Selected tools are callable next request but do not survive reload: reply exceeded the journal limit. Select in smaller batches to keep them on reload.");
-                                output["selected_names"] = json!(selected.keys().collect::<Vec<_>>());
-                                text = serde_json::to_string(&output)?;
-                            }
-                            return Ok(ToolResult {
-                                text,
-                                failed: selected.is_empty(),
-                                ..ToolResult::default()
-                            });
-                        }
-                        let tool = args.tool.expect("validated selection");
-                        let selection = manager
-                            .select(&args.server, &tool, cancelled)
-                            .map_err(|e| ToolError(select_error(&tool, e)))?;
-                        let text = serde_json::to_string(&selection)?;
-                        if text.len() <= crate::MAX_OUTPUT {
-                            return Ok(ToolResult::text(text));
-                        }
-                        // a reload restores from this reply, and the log keeps it capped.
-                        Ok(ToolResult {
-                            text: format!(
-                                "selected {}, callable from the next model request; its {} byte definition is over the {} byte limit of this session's log, so a reload or fork of the session drops it: select it again then",
-                                selection.name,
-                                text.len(),
-                                crate::MAX_OUTPUT
-                            ),
-                            data: Some(serde_json::to_value(&selection)?),
-                            ..ToolResult::default()
-                        })
-                    }
-                    _ => {
-                        Ok(self.result(manager.call(&call.name, &call.arguments, cancelled)))
-                    }
-                }
-            })()
-            .unwrap_or_else(ToolResult::failure),
-        )
+        let result = match call.name.as_str() {
+            "mcp_search" => search(&mut manager, &call.arguments, cancelled),
+            "mcp_select_tool" => select(&mut manager, &call.arguments, cancelled),
+            _ => Ok(self.result(manager.call(&call.name, &call.arguments, cancelled))),
+        };
+        Some(result.unwrap_or_else(ToolResult::failure))
     }
     fn begin_turn(&self) {
         if let Ok(mut manager) = self.manager.lock() {
