@@ -163,7 +163,7 @@ fn keep_boundary(messages: &[Arc<Message>], minimum: usize) -> usize {
 
 impl Session {
     /// Compact once, whatever the estimate, and end the turn without a
-    /// model request. The hard refusals of `compact_inner` still apply.
+    /// model request. The hard refusals of `compact_prefix` still apply.
     pub(super) fn compact_on_request(
         self: &Arc<Self>,
         compaction: Compaction<'_>,
@@ -249,7 +249,7 @@ impl Session {
             let operation = &operation_cancel;
             let watcher =
                 scope.spawn(move || cancel_at(clock + deadline, &running, cancel, operation));
-            let result = self.compact_inner(
+            let result = self.compact_prefix(
                 compaction,
                 request,
                 records,
@@ -291,7 +291,7 @@ impl Session {
             .map_or(0, Vec::len)
     }
 
-    fn compact_inner(
+    fn compact_prefix(
         &self,
         Compaction {
             provider,

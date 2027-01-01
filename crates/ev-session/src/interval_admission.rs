@@ -209,7 +209,7 @@ impl Session {
     /// Submit the immutable payload of a durable interval binding, only to an
     /// idle session.
     fn submit_interval_binding(self: &Arc<Self>, binding: &Binding) -> Result<Option<Admission>> {
-        self.submit_receipt_inner(
+        self.admit_input(
             "interval",
             self.interval_binding_input(binding)?,
             Some(binding.incarnation.as_str()).into(),

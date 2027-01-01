@@ -255,7 +255,7 @@ impl Session {
         ))
     }
     pub fn put_blob(&self, data: &[u8]) -> Result<Value> {
-        self.put_blob_inner(data, None)
+        self.store_blob(data, None)
     }
 
     /// Stores an attachment only for the selected session incarnation.
@@ -265,10 +265,10 @@ impl Session {
                 "expected incarnation must be nonempty",
             ));
         }
-        self.put_blob_inner(data, Some(expected))
+        self.store_blob(data, Some(expected))
     }
 
-    fn put_blob_inner(&self, data: &[u8], expected: Option<&str>) -> Result<Value> {
+    fn store_blob(&self, data: &[u8], expected: Option<&str>) -> Result<Value> {
         let _upload = lock(&self.blob_lock);
         {
             let owner = lock(&self.inner);

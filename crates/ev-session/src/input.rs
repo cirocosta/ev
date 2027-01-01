@@ -172,7 +172,7 @@ impl Session {
         if input.from == ev_protocol::INPUT_FROM_GITHUB_REVIEW {
             return Err(SessionError::invalid("review updates require a watch"));
         }
-        self.submit_receipt_inner(client, input, options.into(), false)
+        self.admit_input(client, input, options.into(), false)
     }
 
     /// The caller holds a live watch grant through admission. A review joins
@@ -184,7 +184,7 @@ impl Session {
         text: String,
     ) -> Result<Admission> {
         let input = review_input(id, text);
-        self.submit_receipt_inner("review-watch", input, Some(incarnation).into(), false)?
+        self.admit_input("review-watch", input, Some(incarnation).into(), false)?
             .ok_or_else(|| SessionError::invalid("empty review update"))
     }
 
@@ -230,7 +230,7 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn submit_receipt_inner(
+    pub(crate) fn admit_input(
         self: &Arc<Self>,
         client: &str,
         mut input: Input,

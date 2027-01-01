@@ -550,7 +550,7 @@ fn original_cancellation_prevents_checkpoint_before_watchdog_propagates() {
         let original = AtomicBool::new(false);
         let proxy = AtomicBool::new(false);
         let error = session
-            .compact_inner(
+            .compact_prefix(
                 Compaction::new(&CancelBeforeCheckpoint(&original), 128_000),
                 request,
                 0..request.messages.len(),
