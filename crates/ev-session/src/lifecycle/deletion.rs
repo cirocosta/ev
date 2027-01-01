@@ -32,23 +32,12 @@ impl Manager {
         if loaded.is_some() && !self.path(id).exists() {
             return Ok(());
         }
-        let loaded = loaded.clone();
-        let session = if let Some(session) = loaded {
-            session
-        } else {
-            let (journal, state) = match self.open_managed_journal(id) {
-                Ok(opened) => opened,
-                Err(_) if !self.path(id).exists() => return Ok(()),
-                Err(error) => return Err(error),
-            };
-            // The earlier lookup saw a tombstone. A later archive with
-            // the same ID is a different session, even if already closed.
-            if state.delete.is_none() || text(&state.session, "id") != id {
-                return Err(SessionError::conflict("session changed while deleting"));
-            }
-            let session = Session::new(self, journal, Vec::new());
-            lock(&session.inner).state = state;
-            session
+        let session = match &loaded {
+            Some(session) => session.clone(),
+            None => match self.recover_deleted(id)? {
+                Some(session) => session,
+                None => return Ok(()),
+            },
         };
         let description = deletion_description(&lock(&session.inner).state)?;
         // closed sessions use a fresh bounded coordination flag: their
@@ -57,27 +46,8 @@ impl Manager {
         session.preflight_subagent_delete()?;
         drain(&session);
         let operation = self.operation();
-        if lifecycle.is_some() {
-            if !self
-                .loaded(id)
-                .is_some_and(|current| Arc::ptr_eq(&current, &session))
-            {
-                return Ok(());
-            }
-        } else {
-            // a recovered tombstone has no map entry to identify its owner.
-            // another delete may have released its ID before this fence.
-            let file = lock(&session.inner).journal.file;
-            match fs::symlink_metadata(self.path(id)) {
-                Ok(metadata) if (metadata.dev(), metadata.ino()) == file => {}
-                Ok(_) => {
-                    return Err(SessionError::conflict(
-                        "session changed while deleting; refresh before retrying",
-                    ));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error.into()),
-            }
+        if !self.still_deletes(id, &session, lifecycle.is_some())? {
+            return Ok(());
         }
         self.check_dependents(id, &description)?;
         let volume = self.session_volume_for_delete(
@@ -123,6 +93,44 @@ impl Manager {
             retired.remove().map_err(dirty_as_conflict)?;
         }
         Ok(())
+    }
+
+    /// The closed session that the tombstone of `id` names; none once its
+    /// journal is gone.
+    fn recover_deleted(&self, id: &str) -> Result<Option<Arc<Session>>> {
+        let (journal, state) = match self.open_managed_journal(id) {
+            Ok(opened) => opened,
+            Err(_) if !self.path(id).exists() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // The earlier lookup saw a tombstone. A later archive with
+        // the same ID is a different session, even if already closed.
+        if state.delete.is_none() || text(&state.session, "id") != id {
+            return Err(SessionError::conflict("session changed while deleting"));
+        }
+        let session = Session::new(self, journal, Vec::new());
+        lock(&session.inner).state = state;
+        Ok(Some(session))
+    }
+
+    /// Whether `id` still names `session`, checked under the manager fence.
+    fn still_deletes(&self, id: &str, session: &Arc<Session>, loaded: bool) -> Result<bool> {
+        if loaded {
+            return Ok(self
+                .loaded(id)
+                .is_some_and(|current| Arc::ptr_eq(&current, session)));
+        }
+        // a recovered tombstone has no map entry to identify its owner.
+        // another delete may have released its ID before this fence.
+        let file = lock(&session.inner).journal.file;
+        match fs::symlink_metadata(self.path(id)) {
+            Ok(metadata) if (metadata.dev(), metadata.ino()) == file => Ok(true),
+            Ok(_) => Err(SessionError::conflict(
+                "session changed while deleting; refresh before retrying",
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Retire the local files and registry entry under the lifecycle fence.
