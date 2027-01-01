@@ -98,6 +98,27 @@ impl Session {
         self.start_turn_locked(&mut lock(&self.inner));
     }
 
+    /// A partial durable shell receipt is never delivered to a model, nor
+    /// assumed safe to start again after a failed opening.
+    fn discard_unstarted_shells(&self, owner: &mut Inner) -> Result<()> {
+        while let Some(input) = owner
+            .state
+            .queue()
+            .first()
+            .filter(|input| input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL)
+        {
+            let discard = json!({"input":input.id,"reason":ev_protocol::HUMAN_SHELL_UNSTARTED});
+            self.append(
+                owner,
+                "discard",
+                "discard",
+                discard,
+                AppendClass::Finalization,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn start_turn_locked(self: &Arc<Self>, owner: &mut Inner) {
         if owner.cancel.is_some()
             || owner.state.turn.is_some()
@@ -113,31 +134,10 @@ impl Session {
         {
             return;
         }
-        // A partial durable shell receipt is never delivered to a model, nor
-        // assumed safe to start again after a failed opening.
-        while let Some(input) = owner
-            .state
-            .queue()
-            .first()
-            .filter(|input| input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL)
+        // an append that fails leaves the turn to the repair of storage.
+        if self.discard_unstarted_shells(owner).is_err()
+            || (owner.state.queue().is_empty() && !Self::has_delegation_result(owner))
         {
-            let input = input.id.clone();
-            if self
-                .append(
-                    owner,
-                    "discard",
-                    "discard",
-                    json!({
-                        "input":input,"reason":ev_protocol::HUMAN_SHELL_UNSTARTED
-                    }),
-                    AppendClass::Finalization,
-                )
-                .is_err()
-            {
-                return;
-            }
-        }
-        if owner.state.queue().is_empty() && !Self::has_delegation_result(owner) {
             return;
         }
         // A queue receipt can name the opening turn before the worker starts it.
@@ -1563,20 +1563,8 @@ impl Session {
         );
         self.changed.notify_all();
     }
-    pub(crate) fn end_turn(
-        &self,
-        owner: &mut Inner,
-        usage: Usage,
-        error: Option<&str>,
-        interrupted: bool,
-    ) -> Result<()> {
-        let Some(id) = owner.state.turn.clone() else {
-            return Ok(());
-        };
-        // the request ends with its turn, even one ended before its worker
-        // ran; it must not carry over to the next.
-        owner.compact_turn = false;
-        self.finish_thinking_locked(owner, interrupted || error.is_some())?;
+    /// Record an outcome for each call that an ended turn left open.
+    fn close_calls(&self, owner: &mut Inner, interrupted: bool) -> Result<()> {
         // a nested call closes before the code-mode call that made it.
         for (call, parent) in owner.state.open_nested_calls() {
             let text = unknown_outcome(interrupted);
@@ -1608,6 +1596,23 @@ impl Session {
                 AppendClass::Finalization,
             )?;
         }
+        Ok(())
+    }
+    pub(crate) fn end_turn(
+        &self,
+        owner: &mut Inner,
+        usage: Usage,
+        error: Option<&str>,
+        interrupted: bool,
+    ) -> Result<()> {
+        let Some(id) = owner.state.turn.clone() else {
+            return Ok(());
+        };
+        // the request ends with its turn, even one ended before its worker
+        // ran; it must not carry over to the next.
+        owner.compact_turn = false;
+        self.finish_thinking_locked(owner, interrupted || error.is_some())?;
+        self.close_calls(owner, interrupted)?;
         if !owner.partial.is_empty() {
             let partial = std::mem::take(&mut owner.partial);
             self.append(owner,"message","message",json!({"role":"assistant","text":ev_tools::cap_at(&partial,64<<10),"interrupted":true}),AppendClass::Finalization)?;

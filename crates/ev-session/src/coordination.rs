@@ -544,20 +544,7 @@ impl crate::Manager {
             }
             Err(error) => return Err(error),
         };
-        let deadline = Instant::now() + REQUEST_TIMEOUT;
-        let mut state = ev_protocol::AuthoritativeState::default();
-        for line in &lines {
-            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return Err(SessionError::unavailable(
-                    "tree coordination cancelled or deadline exceeded",
-                ));
-            }
-            state.apply_text(
-                std::str::from_utf8(line)
-                    .map_err(|error| SessionError::invalid(error.to_string()))?,
-                line,
-            )?;
-        }
+        let state = fold_until(&lines, cancel, Instant::now() + REQUEST_TIMEOUT)?;
         let identity = CoordinationIdentity {
             address: PeerAddress {
                 session: state.view.session.id.clone(),
@@ -590,6 +577,28 @@ impl crate::Manager {
             _ => unreachable!("passive request classification"),
         }
     }
+}
+
+/// The state that the lines of a journal add up to, unless `cancel` is set
+/// or `deadline` passes first.
+fn fold_until(
+    lines: &[bytes::Bytes],
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<ev_protocol::AuthoritativeState> {
+    let mut state = ev_protocol::AuthoritativeState::default();
+    for line in lines {
+        if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err(SessionError::unavailable(
+                "tree coordination cancelled or deadline exceeded",
+            ));
+        }
+        state.apply_text(
+            std::str::from_utf8(line).map_err(|error| SessionError::invalid(error.to_string()))?,
+            line,
+        )?;
+    }
+    Ok(state)
 }
 
 impl Session {
