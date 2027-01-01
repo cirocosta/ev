@@ -784,7 +784,7 @@ fn observe(session: &Session, follow: &mut Follow) {
         .unobserved(lock(&follow.child.inner).journal.lines());
     follow.task.follow(end, &lines);
     for activity in follow.task.activities() {
-        session.child_activity(&follow.id, "", activity);
+        session.child_activity(&mut lock(&session.inner), &follow.id, "", activity);
     }
 }
 

@@ -1,45 +1,28 @@
 //! Durable local child intent and observations; detaching never cancels a child.
-use crate::ErrorCode;
 use crate::journal::AppendClass;
-use crate::remote_children::parent_client;
 mod follow;
 pub(crate) mod launch;
+mod remote;
 pub(crate) mod task;
 pub(crate) use follow::Followers;
 #[cfg(test)]
 pub(crate) use follow::{WORKERS as FOLLOW_WORKERS, faults};
+pub(crate) use remote::remote_handle;
+#[cfg(test)]
+pub(crate) use remote::{OBSERVER_PARKED, RECOVERED_STOP_GATE};
 
 use crate::{
-    Arc, AtomicBool, Duration, Inner, Input, Manager, Ordering, RemoteHandle, Result, Session,
-    SessionError, Value, json, lock, text,
+    Arc, AtomicBool, Duration, Inner, Input, Manager, Ordering, Result, Session, SessionError,
+    Value, json, lock, text,
 };
 use ev_protocol::model::ToolCall;
-use ev_protocol::{
-    DelegationReason, DelegationState, Facts, RemoteLaunch, SubagentFacts, TURN_FAILED,
-    TURN_INTERRUPTED,
-};
+use ev_protocol::{DelegationState, Facts, RemoteLaunch, SubagentFacts, TURN_INTERRUPTED};
 use sha2::{Digest as _, Sha256};
 use std::{borrow::Cow, fmt::Write as _, sync::Weak, thread, time::Instant};
 
 /// The longest pause between retries of a local child launch that failed
 /// for lack of a resource; the retries span under 4 s.
 const LAUNCH_RETRY: Duration = Duration::from_secs(2);
-/// How often a remote child's progress is asked for.
-const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
-#[cfg(test)]
-pub(crate) static OBSERVER_PARKED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<()>>>,
-> = std::sync::LazyLock::new(Default::default);
-#[cfg(test)]
-pub(crate) type RecoveredStopGate = (
-    std::sync::mpsc::Sender<()>,
-    std::sync::mpsc::Receiver<()>,
-    std::sync::mpsc::Sender<bool>,
-);
-#[cfg(test)]
-pub(crate) static RECOVERED_STOP_GATE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, RecoveredStopGate>>,
-> = std::sync::LazyLock::new(Default::default);
 /// How long a wait holds a turn before it reports that no child finished;
 /// the model may wait again.
 const WAIT_CAP: Duration = Duration::from_secs(3600);
@@ -154,9 +137,8 @@ fn run_remote_refill(manager: &Weak<crate::ManagerState>, launches: &Arc<launch:
                         && owner
                             .state
                             .view
-                            .delegations()
-                            .iter()
-                            .any(|d| d.child == text(&job.intent, "child") && !d.terminal()),
+                            .delegation(text(&job.intent, "child"))
+                            .is_some_and(|d| !d.terminal()),
                 ),
                 Err(_) => None,
             };
@@ -175,15 +157,13 @@ fn run_remote_refill(manager: &Weak<crate::ManagerState>, launches: &Arc<launch:
             }
             if !job.claim.try_run() {
                 waiting.push(job);
-            } else if session
-                .follow_remote(
-                    #[cfg(test)]
-                    launches,
-                    job.intent,
-                    job.stopped,
-                    job.claim,
-                )
-                .is_err()
+            } else if remote::spawn(
+                #[cfg(test)]
+                launches,
+                &session,
+                job,
+            )
+            .is_err()
             {
                 session.remote_refill.store(true, Ordering::Release);
                 deferred(&session, true);
@@ -1017,13 +997,7 @@ impl Session {
         if owner.stopping || owner.state.closed || owner.broken.is_some() {
             return false;
         }
-        let Some(delegation) = owner
-            .state
-            .view
-            .delegations()
-            .iter()
-            .find(|d| d.child == id)
-        else {
+        let Some(delegation) = owner.state.view.delegation(id) else {
             return false;
         };
         if delegation.terminal() || !allowed(delegation) {
@@ -1185,7 +1159,7 @@ fn waited_child(child: &DelegationState) -> ev_tools::ToolResult {
 fn multi_child_wait_keeps_discovery_busy_on_its_child() {
     let unreachable = ev_protocol::DelegationState {
         child: "unreachable-child".into(),
-        status: TURN_FAILED.into(),
+        status: ev_protocol::TURN_FAILED.into(),
         ..Default::default()
     };
     let mut busy = serde_json::to_value(&unreachable).unwrap();
@@ -1257,482 +1231,5 @@ impl Manager {
         let mut task = task::Task::new(derive(&format!("{child}/task")));
         task.follow(lines.len(), &lines);
         Ok(task.outcome.map(|outcome| outcome.text))
-    }
-}
-
-pub(crate) fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
-    RemoteHandle {
-        machine: machine.into(),
-        session: child.into(),
-        client: parent_client(child),
-    }
-}
-impl Session {
-    /// The parent lock decides between a pending cancellation and any admission.
-    fn advance_remote_pending(
-        self: &Arc<Self>,
-        id: &str,
-        preparation: Option<&SessionError>,
-    ) -> Result<bool> {
-        let mut owner = lock(&self.inner);
-        let Some(delegation) = owner
-            .state
-            .view
-            .delegations()
-            .iter()
-            .find(|d| d.child == id)
-        else {
-            return Ok(false);
-        };
-        if owner.ending() || delegation.terminal() {
-            return Ok(false);
-        }
-        if delegation.remote_launch != Some(RemoteLaunch::Pending)
-            || delegation.remote_reservation_ready
-        {
-            return Ok(true);
-        }
-        let update = if let Some(error) = preparation {
-            let detail = ev_tools::cap_at(&error.to_string(), REPORT_CAP);
-            let mut update =
-                json!({"action":"update","child":id,"status":TURN_FAILED,"text":detail});
-            let busy = DelegationReason::DiscoveryBusy;
-            if error.reason == Some(busy.as_str()) {
-                update["reason"] = json!(busy);
-            }
-            update
-        } else if owner.state.view.session.parent.is_none() {
-            // root close and admission share this journal's lock. A nested parent
-            // can be deleted after a separate root validates a late reservation.
-            json!({"action":"update","child":id,"status":delegation.status,"text":delegation.text,"remote_reservation_ready":true})
-        } else {
-            json!({"action":"update","child":id,"status":delegation.status,"text":delegation.text,"remote_launch":RemoteLaunch::Admitting})
-        };
-        self.append(
-            &mut owner,
-            "delegation",
-            "delegation",
-            update,
-            AppendClass::Normal,
-        )?;
-        if preparation.is_some() {
-            drop(owner);
-            self.start_turn();
-        }
-        Ok(preparation.is_none())
-    }
-
-    /// Persist the first possible send under the same lock as Stop, then release it before I/O.
-    fn claim_remote_dispatch(&self, id: &str) -> Result<bool> {
-        let mut owner = lock(&self.inner);
-        if owner.ending() || crate::check_loaded(&owner).is_err() {
-            return Ok(false);
-        }
-        let Some(delegation) = owner
-            .state
-            .view
-            .delegations()
-            .iter()
-            .find(|d| d.child == id && !d.terminal() && !d.stop_requested)
-        else {
-            return Ok(false);
-        };
-        if delegation.remote_launch == Some(RemoteLaunch::Pending) {
-            if !delegation.remote_reservation_ready {
-                return Ok(false);
-            }
-            let update = json!({"action":"update","child":id,"status":delegation.status,"text":delegation.text,"remote_launch":RemoteLaunch::Admitting});
-            self.append(
-                &mut owner,
-                "delegation",
-                "delegation",
-                update,
-                AppendClass::Normal,
-            )?;
-        }
-        Ok(true)
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one worker owns the complete remote launch and reconnect lifetime"
-    )]
-    fn follow_remote(
-        self: &Arc<Self>,
-        #[cfg(test)] launches: &launch::Launches,
-        intent: Value,
-        stopped: bool,
-        claim: launch::Claim,
-    ) -> std::io::Result<()> {
-        let weak = Arc::downgrade(self);
-        let remote = self.config.remote_children.clone();
-        let cancel = self.observer_cancel.clone();
-        let work = move || {
-            let Some(session) = weak.upgrade() else {
-                return;
-            };
-            let id = text(&intent, "child").to_owned();
-            let Some(remote) = remote else {
-                session.update_delegation(&id, "error", "remote transport is unavailable");
-                return;
-            };
-            let parent_id = text(&lock(&session.inner).state.session, "id").to_owned();
-            let machine = text(&intent, "source_machine");
-            if machine.trim().is_empty() {
-                session.update_delegation(
-                    &id,
-                    "error",
-                    "this machine has no reachable identity for remote delegation",
-                );
-                return;
-            }
-            let description = json!({"id":id,"cwd":text(&intent,"cwd"),"provider":text(&intent,"provider"),"model":text(&intent,"model"),"effort":text(&intent,"effort"),"parent":{"session":parent_id,"call":intent["call"],"machine":machine}});
-            let input = Input {
-                id: derive(&format!("{id}/task")),
-                text: text(&intent, "task").into(),
-                mode: "queue".into(),
-                ..Default::default()
-            };
-            drop(session);
-            let mut attempts = 0_u32;
-            let target = text(&intent, "machine");
-            let (handle, observe_stopped) = loop {
-                if cancel.is_set() || !claim.active() {
-                    return;
-                }
-                let Some(session) = weak.upgrade() else {
-                    return;
-                };
-                let pending = {
-                    let owner = lock(&session.inner);
-                    let Some(delegation) = owner
-                        .state
-                        .view
-                        .delegations()
-                        .iter()
-                        .find(|d| d.child == id)
-                    else {
-                        return;
-                    };
-                    if owner.ending() || owner.unloaded || delegation.terminal() {
-                        return;
-                    }
-                    if owner.broken.is_some() {
-                        drop(owner);
-                        drop(session);
-                        if cancel.wait(REMOTE_OBSERVE_EVERY) {
-                            return;
-                        }
-                        continue;
-                    }
-                    if delegation.stop_requested {
-                        break (remote_handle(target, &id), true);
-                    }
-                    delegation.remote_launch == Some(RemoteLaunch::Pending)
-                        && !delegation.remote_reservation_ready
-                };
-                let prepared = if pending {
-                    let launch = remote.prepare_launch(
-                        target,
-                        description.clone(),
-                        input.clone(),
-                        cancel.flag(),
-                    );
-                    if cancel.is_set()
-                        || !claim.active()
-                        || !matches!(
-                            session.advance_remote_pending(&id, launch.as_ref().err()),
-                            Ok(true)
-                        )
-                    {
-                        return;
-                    }
-                    let Ok(launch) = launch else {
-                        return;
-                    };
-                    Some(launch)
-                } else {
-                    None
-                };
-                if cancel.is_set() || !claim.active() {
-                    return;
-                }
-                let reservation = session.reserve_subagent_intent(
-                    ev_protocol::peer::PeerAddress {
-                        session: id.clone(),
-                        machine: target.into(),
-                    },
-                    text(&intent, "call"),
-                    cancel.flag(),
-                );
-                let reservation = match reservation {
-                    Ok(Some(reservation)) => reservation,
-                    Ok(None) => {
-                        session.update_delegation(&id, "error", CLOSED_TREE);
-                        return;
-                    }
-                    Err(error) => {
-                        session.update_delegation(
-                            &id,
-                            "unreachable",
-                            &format!("tree admission unavailable; reconnect and retry: {error}"),
-                        );
-                        drop(session);
-                        if cancel.wait(REMOTE_OBSERVE_EVERY) {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                if reservation.is_refused() {
-                    session.update_delegation(&id, "error", "shared tree capacity reached; wait for or stop an owned child, then start a new task or raise max_active_subagents");
-                    return;
-                }
-                if reservation.is_released() {
-                    drop(session);
-                    // a released retry may observe existing accepted work, but
-                    // must never create a child or submit another input.
-                    match remote.coordinate(
-                        target,
-                        &id,
-                        &ev_protocol::coordination::CoordinationRequest::Task {
-                            task: input.text.clone(),
-                        },
-                        Duration::from_secs(3),
-                        cancel.flag(),
-                    ) {
-                        Ok(ev_protocol::coordination::CoordinationResponse::Task(task))
-                            if task.accepted =>
-                        {
-                            break (remote_handle(target, &id), false);
-                        }
-                        _ => {
-                            if let Some(session) = weak.upgrade() {
-                                session.update_delegation(&id, "error", "reservation released; existing accepted task unavailable, no launch retried");
-                            }
-                            return;
-                        }
-                    }
-                }
-                let prepared = match prepared {
-                    Some(launch) => Ok(launch),
-                    None => remote.prepare_launch(
-                        target,
-                        description.clone(),
-                        input.clone(),
-                        cancel.flag(),
-                    ),
-                };
-                drop(session);
-                // claim each outbound mutation under the same lock as Stop.
-                // one already claimed may have been sent when Stop wins.
-                let claim_dispatch = || {
-                    if !claim.active() {
-                        return Ok(false);
-                    }
-                    weak.upgrade()
-                        .map_or(Ok(false), |session| session.claim_remote_dispatch(&id))
-                };
-                let result = prepared.and_then(|launch| launch(cancel.flag(), &claim_dispatch));
-                match result {
-                    Ok(Some(handle)) => break (handle, false),
-                    Ok(None) => {}
-                    Err(error) => {
-                        attempts = attempts.saturating_add(1);
-                        let fatal = matches!(
-                            error.code,
-                            ErrorCode::Invalid
-                                | ErrorCode::Conflict
-                                | ErrorCode::Forbidden
-                                | ErrorCode::Closed
-                        );
-                        let Some(session) = weak.upgrade() else {
-                            return;
-                        };
-                        let recorded = session.update_delegation_if(
-                            &id,
-                            if fatal { TURN_FAILED } else { "unreachable" },
-                            &error.to_string(),
-                            |d| !d.stop_requested,
-                        );
-                        drop(session);
-                        if fatal && recorded {
-                            return;
-                        }
-                        let backoff = if recorded {
-                            Duration::from_secs(1) * 2_u32.pow(attempts.min(5))
-                        } else {
-                            REMOTE_OBSERVE_EVERY
-                        };
-                        if cancel.wait(backoff) {
-                            return;
-                        }
-                    }
-                }
-            };
-            claim.observe();
-            // only replay can finish a stop automatically. a live graceful
-            // stop still owns its report window in `stop_child`.
-            let mut finish_stop = stopped;
-            while !cancel.is_set() {
-                let current = |owner: &Inner| {
-                    (!owner.ending() && !owner.unloaded && owner.broken.is_none())
-                        .then(|| {
-                            owner
-                                .state
-                                .view
-                                .delegations()
-                                .iter()
-                                .find(|d| d.child == id && !d.terminal())
-                                .map(|d| {
-                                    (
-                                        d.stop_requested,
-                                        owner
-                                            .remote_stop_generations
-                                            .get(&id)
-                                            .copied()
-                                            .unwrap_or_default(),
-                                    )
-                                })
-                        })
-                        .flatten()
-                };
-                let generation = {
-                    let Some(session) = weak.upgrade() else {
-                        return;
-                    };
-                    let owner = lock(&session.inner);
-                    if owner.broken.is_some() && !owner.ending() && !owner.unloaded {
-                        // retain the observing claim so repair cannot redispatch this child.
-                        #[cfg(test)]
-                        if let Some(parked) = lock(&OBSERVER_PARKED).remove(&id) {
-                            parked.send(()).unwrap();
-                        }
-                        drop(owner);
-                        drop(session);
-                        if cancel.wait(REMOTE_OBSERVE_EVERY) {
-                            return;
-                        }
-                        continue;
-                    }
-                    let Some(generation) = current(&owner) else {
-                        return;
-                    };
-                    generation
-                };
-                let fence = |action: &mut dyn FnMut()| {
-                    let Some(session) = weak.upgrade() else {
-                        return false;
-                    };
-                    let owner = lock(&session.inner);
-                    if current(&owner) != Some(generation) || cancel.is_set() {
-                        return false;
-                    }
-                    action();
-                    true
-                };
-                if let Some(mut evidence) = remote.observe_bound(
-                    &handle,
-                    &description["parent"],
-                    &input,
-                    observe_stopped,
-                    cancel.flag(),
-                    &fence,
-                ) {
-                    let recovered_fence = |action: &mut dyn FnMut()| {
-                        fence(&mut || {
-                            if weak.upgrade().is_some_and(|session| {
-                                lock(&session.recovered_remote_stops).contains(&id)
-                            }) {
-                                action();
-                            }
-                        })
-                    };
-                    if finish_stop && generation.0 {
-                        #[cfg(test)]
-                        let gate = lock(&RECOVERED_STOP_GATE).remove(&id);
-                        #[cfg(test)]
-                        if let Some((entered, release, _)) = &gate {
-                            entered.send(()).unwrap();
-                            release.recv_timeout(Duration::from_secs(5)).unwrap();
-                        }
-                        let sent =
-                            matches!(evidence.interrupt(&handle, &recovered_fence), Ok(true));
-                        #[cfg(test)]
-                        if let Some((_, _, done)) = gate {
-                            done.send(sent).unwrap();
-                        }
-                        #[cfg(test)]
-                        let sent = sent
-                            || matches!(
-                                remote.interrupt_fixture(&handle, cancel.flag(), &recovered_fence),
-                                Ok(true)
-                            );
-                        finish_stop = !sent;
-                    }
-                    let Some(session) = weak.upgrade() else {
-                        return;
-                    };
-                    let mut owner = lock(&session.inner);
-                    let mut updated = false;
-                    let mut terminal = false;
-                    if current(&owner) == Some(generation) && !cancel.is_set() {
-                        evidence.with_current(|observed| {
-                            let (status, body) = match observed {
-                                Ok(info) => {
-                                    for mut activity in info["activities"].as_array().into_iter().flatten().cloned() {
-                                        activity["child"] = json!(id);
-                                        activity["machine"] = json!(handle.machine);
-                                        session.broadcast(&mut owner, crate::frame("child.activity", "child_activity", activity));
-                                    }
-                                    terminal = info["ended"].is_object() && info["turn"].as_str().is_none_or(str::is_empty);
-                                    if terminal {
-                                        let status = text(&info["ended"], "status");
-                                        let error = text(&info["ended"], "error");
-                                        let answer = text(info, "text");
-                                        let body = if error.is_empty() { answer.to_owned() } else if answer.is_empty() { error.to_owned() } else { format!("{answer}\n\n{error}") };
-                                        (if status.is_empty() { "done" } else { status }, body)
-                                    } else if observe_stopped && info["turn"].as_str().is_none() {
-                                        ("unreachable", "stop recorded; the remote task has no confirmed turn or outcome yet".into())
-                                    } else {
-                                        ("running", String::new())
-                                    }
-                                }
-                                Err(error) => ("unreachable", error.to_string()),
-                            };
-                            updated = session.update_delegation_locked(&mut owner, &id, status, &body, |_| true);
-                        });
-                    }
-                    drop(owner);
-                    if updated {
-                        session.start_turn();
-                        if terminal {
-                            return;
-                        }
-                    }
-                }
-                // a close, unload, or shutdown sets the flag and wakes this.
-                if cancel.wait(REMOTE_OBSERVE_EVERY) {
-                    return;
-                }
-            }
-        };
-        launch::Launches::spawn(
-            #[cfg(test)]
-            launches,
-            work,
-        )
-    }
-    fn child_activity(&self, child: &str, machine: &str, mut activity: Value) {
-        let mut owner = lock(&self.inner);
-        if owner.stopping {
-            return;
-        }
-        activity["child"] = json!(child);
-        activity["machine"] = json!(machine);
-        self.broadcast(
-            &mut owner,
-            crate::frame("child.activity", "child_activity", activity),
-        );
     }
 }
