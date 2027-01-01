@@ -175,7 +175,7 @@ fn references(
             edit(reference, base);
         }
     }
-    subschemas(fields, |child| {
+    subschemas(fields, |child, _| {
         let Some(child) = child.as_object_mut() else {
             return;
         };
@@ -195,7 +195,7 @@ fn link_resources(fields: &mut Map<String, Value>, base: Option<&Url>) -> bool {
     // must not register the same name in the enclosing resource.
     let mut linked = fields.remove("$anchor").is_some();
     linked |= fields.remove("$dynamicAnchor").is_some();
-    subschemas(fields, |child| {
+    subschemas(fields, |child, _| {
         if let Some(id) = child["$id"].as_str() {
             let target = base.and_then(|base| base.join(id).ok());
             *child = json!({"$ref":target.as_ref().map_or(id, Url::as_str)});
@@ -206,16 +206,26 @@ fn link_resources(fields: &mut Map<String, Value>, base: Option<&Url>) -> bool {
     });
     linked
 }
-fn subschemas(fields: &mut Map<String, Value>, mut visit: impl FnMut(&mut Value)) {
+/// The path is only needed when a lifted field must point back to its source.
+fn subschemas(
+    fields: &mut Map<String, Value>,
+    mut visit: impl FnMut(&mut Value, &dyn Fn() -> String),
+) {
     for (key, child) in fields {
         match (key.as_str(), child) {
             (
                 "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas"
                 | "dependencies",
                 Value::Object(map),
-            ) => map.values_mut().for_each(&mut visit),
+            ) => {
+                for (name, value) in map {
+                    visit(value, &|| format!("/{key}/{}", token(name)));
+                }
+            }
             ("allOf" | "oneOf" | "anyOf" | "prefixItems" | "items", Value::Array(items)) => {
-                items.iter_mut().for_each(&mut visit);
+                for (i, value) in items.iter_mut().enumerate() {
+                    visit(value, &|| format!("/{key}/{i}"));
+                }
             }
             (
                 "additionalProperties"
@@ -231,10 +241,13 @@ fn subschemas(fields: &mut Map<String, Value>, mut visit: impl FnMut(&mut Value)
                 | "else"
                 | "contentSchema",
                 schema,
-            ) => visit(schema),
+            ) => visit(schema, &|| format!("/{key}")),
             _ => {}
         }
     }
+}
+fn token(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
 }
 /// The same pointer can have a different meaning under a branch's base URI.
 /// Keep its original target when lifting fields out of the branch.
@@ -296,6 +309,16 @@ fn projected<'a>(
         }
     });
     link_resources(&mut part, base.as_ref());
+    if base.is_none() {
+        // a relative identifier in an anonymous document has no absolute
+        // base. evaluate each lifted schema at its original location.
+        subschemas(&mut part, |child, suffix| {
+            if child.is_object() {
+                let source = format!("{path}{}", suffix());
+                *child = json!({"$ref":format!("#{}", utf8_percent_encode(&source, ESCAPE))});
+            }
+        });
+    }
     Cow::Owned(part)
 }
 /// The fields of a schema, with those of the definition it refers to.
@@ -354,7 +377,7 @@ fn offer(root: &mut Map<String, Value>, part: &Map<String, Value>, wrapped: &mut
             Some(known) => {
                 // keep the original schema intact as choice zero, even if it
                 // already had choices. only extend an `anyOf` we added.
-                let key = name.replace('~', "~0").replace('/', "~1");
+                let key = token(name);
                 let choices = known.as_object_mut().filter(|known| known.len() == 1);
                 match choices.and_then(|known| known.get_mut("anyOf")) {
                     Some(Value::Array(choices)) if choices.contains(schema) => {}
@@ -630,6 +653,20 @@ mod tests {
         .parameters;
         assert_eq!(schema["properties"]["copy"], json!({"type":"string"}));
         assert_eq!(schema["required"], json!(["copy"]));
+    }
+    #[test]
+    fn a_relative_branch_in_an_anonymous_document_keeps_its_anchors() {
+        for anchor in ["$anchor", "$dynamicAnchor"] {
+            let child = json!({
+                "$id":"sub/child",
+                "properties":{"x":{(anchor):"str","type":"string"},"a/b %":{"$ref":"#str"}}
+            });
+            let schema = offer_of(json!({"allOf":[child]})).parameters;
+            let alias = &schema["properties"]["a/b %"]["$ref"];
+            let path = pointer(alias.as_str().unwrap()).unwrap();
+            assert_eq!(schema.pointer(&path), Some(&json!({"$ref":"#str"})));
+            assert_eq!(schema["$defs"]["evRule"]["allOf"][0], child);
+        }
     }
     #[test]
     fn anchors_in_a_retained_branch_are_not_declared_twice() {
