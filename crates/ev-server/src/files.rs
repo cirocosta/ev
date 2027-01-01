@@ -744,64 +744,70 @@ pub(crate) fn git_with_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> Result<Vec<u8>, ServerError> {
+    tokio::runtime::Handle::current().block_on(git_output(root, args, timeout))
+}
+
+/// What a Git command that only reads prints, within `timeout`.
+pub(crate) async fn git_output(
+    root: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Vec<u8>, ServerError> {
     use tokio::io::AsyncReadExt;
     let root = PathBuf::from(root);
     #[cfg(test)]
     if let Some(count) = GIT_CALLS.lock().unwrap().get_mut(&root) {
         *count += 1;
     }
-    let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    tokio::runtime::Handle::current().block_on(async move {
-        let mut command = tokio::process::Command::new("git");
-        command
-            .arg("-C")
-            .arg(root)
-            .args(["-c", "core.fsmonitor=false"])
-            .args(args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        for (key, _) in
-            std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
-        {
-            command.env_remove(key);
+    let mut command = tokio::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    for (key, _) in
+        std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
+    {
+        command.env_remove(key);
+    }
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        // metadata reads must not invoke a promisor remote's transport.
+        // Git before 2.45 may not know the first of these, and every Git
+        // takes the second as a list of the transports it may use: none.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    let mut child = command.spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ServerError::internal("git stdout unavailable"))?;
+    let operation = async {
+        let mut bytes = Vec::new();
+        stdout.take((16 << 20) + 1).read_to_end(&mut bytes).await?;
+        if bytes.len() > 16 << 20 {
+            return Err(ServerError::invalid("git file listing exceeds 16 MiB"));
         }
-        command
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            // metadata reads must not invoke a promisor remote's transport.
-            // Git before 2.45 may not know the first of these, and every Git
-            // takes the second as a list of the transports it may use: none.
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "");
-        let mut child = command.spawn()?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ServerError::internal("git stdout unavailable"))?;
-        let operation = async {
-            let mut bytes = Vec::new();
-            stdout.take((16 << 20) + 1).read_to_end(&mut bytes).await?;
-            if bytes.len() > 16 << 20 {
-                return Err(ServerError::invalid("git file listing exceeds 16 MiB"));
-            }
-            let status = child.wait().await?;
-            if !status.success() {
-                return Err(ServerError::invalid(
-                    "directory is not a readable Git worktree",
-                ));
-            }
-            Ok(bytes)
-        };
-        tokio::time::timeout(timeout, operation)
-            .await
-            .map_err(|_| {
-                ServerError::new(
-                    axum::http::StatusCode::GATEWAY_TIMEOUT,
-                    "unavailable",
-                    "Git status timed out",
-                )
-            })?
-    })
+        let status = child.wait().await?;
+        if !status.success() {
+            return Err(ServerError::invalid(
+                "directory is not a readable Git worktree",
+            ));
+        }
+        Ok(bytes)
+    };
+    tokio::time::timeout(timeout, operation)
+        .await
+        .map_err(|_| {
+            ServerError::new(
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                "unavailable",
+                "Git status timed out",
+            )
+        })?
 }
 
 #[cfg(test)]

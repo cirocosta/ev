@@ -159,66 +159,31 @@ impl Git<'_> {
         flags: &[&str],
         path: Option<&str>,
     ) -> Result<Vec<u8>, ServerError> {
-        let mut args: Vec<_> = config.iter().map(String::as_str).collect();
-        args.extend([
-            "--literal-pathspecs",
-            "diff",
-            "--no-relative",
-            "--no-renames",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--ignore-submodules=dirty",
-            "--submodule=short",
-            "--diff-algorithm=myers",
-        ]);
-        if !flags.iter().any(|flag| flag.starts_with("--diff-filter=")) {
-            args.push("--diff-filter=ADMT");
-        }
-        if group == ChangeGroup::Staged {
-            args.push("--cached");
-        }
-        args.extend_from_slice(flags);
-        args.push("--");
-        args.extend(path);
-        self.bytes(&args)
+        self.bytes(&tracked_args(config, group, flags, path))
     }
 
     fn untracked(&self, path: Option<&str>) -> Result<Vec<u8>, ServerError> {
-        let mut args = vec![
-            "--literal-pathspecs",
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-        ];
-        args.extend(path);
-        self.bytes(&args)
+        self.bytes(&untracked_args(path))
     }
 
-    // Cached U names come from the index, once per path. Unstaged Git
-    // output can include an ordinary-looking M for the very same conflict.
     fn conflicts(&self, config: &[String], path: Option<&str>) -> Result<Vec<u8>, ServerError> {
-        self.tracked_diff(
-            config,
-            ChangeGroup::Staged,
-            &["--diff-filter=U", "--name-only", "-z"],
-            path,
-        )
+        self.bytes(&conflict_args(config, path))
     }
 
     pub(super) fn worktree_summary(
         &self,
     ) -> Result<ev_protocol::git_review::WorktreeSummary, ServerError> {
         let config = self.worktree_config()?;
-        // Read staged statuses and unresolved paths in one Git process.
-        let staged_bytes = self.tracked_diff(
-            &config,
-            ChangeGroup::Staged,
-            &["--diff-filter=ADMTU", "--name-status", "-z"],
-            None,
-        )?;
+        let tracked = |group, flags: &[&'static str]| tracked_args(&config, group, flags, None);
+        let [staged_bytes, unstaged, untracked] = self.together(&[
+            // Read staged statuses and unresolved paths in one Git process.
+            tracked(
+                ChangeGroup::Staged,
+                &["--diff-filter=ADMTU", "--name-status", "-z"],
+            ),
+            tracked(ChangeGroup::Unstaged, &["--name-only", "-z"]),
+            untracked_args(None),
+        ])?;
         let mut fields = nul_fields(&staged_bytes);
         let mut conflicts = BTreeSet::new();
         let mut staged = 0;
@@ -237,10 +202,8 @@ impl Git<'_> {
                 .filter(|path| !conflicts.contains(path))
                 .count()
         };
-        let unstaged =
-            self.tracked_diff(&config, ChangeGroup::Unstaged, &["--name-only", "-z"], None)?;
         Ok(ev_protocol::git_review::WorktreeSummary {
-            unstaged: count_rows(&unstaged) + count_rows(&self.untracked(None)?),
+            unstaged: count_rows(&unstaged) + count_rows(&untracked),
             staged,
             conflicted: conflicts.len(),
         })
@@ -248,11 +211,19 @@ impl Git<'_> {
 
     pub(super) fn worktree(&self) -> Result<Vec<WorktreeFile>, ServerError> {
         let config = self.worktree_config()?;
-        let conflict_bytes = self.conflicts(&config, None)?;
+        let tracked = |group| tracked_args(&config, group, &["--raw", "--numstat", "-z"], None);
+        let [conflict_bytes, unstaged, staged, untracked] = self.together(&[
+            conflict_args(&config, None),
+            tracked(ChangeGroup::Unstaged),
+            tracked(ChangeGroup::Staged),
+            untracked_args(None),
+        ])?;
         let conflicts: BTreeSet<_> = nul_fields(&conflict_bytes).collect();
         let mut changes = Vec::new();
-        for group in [ChangeGroup::Unstaged, ChangeGroup::Staged] {
-            let bytes = self.tracked_diff(&config, group, &["--raw", "--numstat", "-z"], None)?;
+        for (group, bytes) in [
+            (ChangeGroup::Unstaged, unstaged),
+            (ChangeGroup::Staged, staged),
+        ] {
             changes.extend(
                 parse_files_excluding(&bytes, &conflicts)?
                     .into_iter()
@@ -272,7 +243,7 @@ impl Git<'_> {
             },
         };
         changes.extend(
-            nul_fields(&self.untracked(None)?)
+            nul_fields(&untracked)
                 .filter(|path| !conflicts.contains(path))
                 .map(|path| row(path, ChangeGroup::Untracked, FileStatus::Added)),
         );
@@ -388,6 +359,57 @@ impl Git<'_> {
         }
         parse(&added(text), path)
     }
+}
+
+fn tracked_args<'a>(
+    config: &'a [String],
+    group: ChangeGroup,
+    flags: &[&'a str],
+    path: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut args: Vec<_> = config.iter().map(String::as_str).collect();
+    args.extend([
+        "--literal-pathspecs",
+        "diff",
+        "--no-relative",
+        "--no-renames",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=dirty",
+        "--submodule=short",
+        "--diff-algorithm=myers",
+    ]);
+    if !flags.iter().any(|flag| flag.starts_with("--diff-filter=")) {
+        args.push("--diff-filter=ADMT");
+    }
+    if group == ChangeGroup::Staged {
+        args.push("--cached");
+    }
+    args.extend_from_slice(flags);
+    args.push("--");
+    args.extend(path);
+    args
+}
+
+fn untracked_args(path: Option<&str>) -> Vec<&str> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ];
+    args.extend(path);
+    args
+}
+
+// Cached U names come from the index, once per path. Unstaged Git
+// output can include an ordinary-looking M for the very same conflict.
+fn conflict_args<'a>(config: &'a [String], path: Option<&'a str>) -> Vec<&'a str> {
+    let flags = ["--diff-filter=U", "--name-only", "-z"];
+    tracked_args(config, ChangeGroup::Staged, &flags, path)
 }
 
 /// The hunk that adds every line of `text`.

@@ -250,17 +250,36 @@ impl<'a> Git<'a> {
     }
 
     fn bytes(&self, args: &[&str]) -> Result<Vec<u8>, ServerError> {
+        tokio::runtime::Handle::current().block_on(self.output(args))
+    }
+
+    /// What independent commands print, each from a Git of its own at the
+    /// same time. The first that failed, in their order, is the error.
+    fn together<const N: usize>(
+        &self,
+        commands: &[Vec<&str>; N],
+    ) -> Result<[Vec<u8>; N], ServerError> {
+        let outputs = futures_util::future::join_all(commands.iter().map(|args| self.output(args)));
+        let outputs = tokio::runtime::Handle::current()
+            .block_on(outputs)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(outputs.try_into().expect("one output for each command"))
+    }
+
+    async fn output(&self, args: &[&str]) -> Result<Vec<u8>, ServerError> {
         let mut read_only = vec![
             "--no-replace-objects",
             "-c",
             "diff.suppressBlankEmpty=false",
         ];
         read_only.extend_from_slice(args);
-        crate::files::git_with_timeout(
+        crate::files::git_output(
             self.root,
             &read_only,
             self.deadline.saturating_duration_since(Instant::now()),
         )
+        .await
     }
 }
 
@@ -273,6 +292,25 @@ mod tests {
     use super::*;
     use ev_protocol::git_review::{FileStatus, HistoryScope, PatchUnavailable, Trees};
     use std::process::Command;
+
+    #[test]
+    fn commands_run_together_answer_in_order() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        let git = Git::new(root.to_str().unwrap()).unwrap();
+        let (top, head) = (["rev-parse", "--show-toplevel"], ["symbolic-ref", "HEAD"]);
+        let [root_line, branch] = git.together(&[top.to_vec(), head.to_vec()]).unwrap();
+        assert_eq!(root_line, format!("{}\n", root.display()).into_bytes());
+        assert_eq!(branch, b"refs/heads/main\n");
+        let missing = vec!["rev-parse", "--verify", "-q", "missing"];
+        assert!(git.together(&[head.to_vec(), missing]).is_err());
+    }
 
     #[test]
     fn checkout_suggestions_include_named_repositories_and_worktrees() {
