@@ -283,6 +283,12 @@ fn shell_wait_reports_a_failed_inherited_process_on_the_wait() {
 
 #[test]
 fn shell_wait_updates_all_earlier_processes_like_cold_replay() {
+    for ids in [json!(["sh1", "sh2"]), json!(r#"["sh1","sh2"]"#)] {
+        check_wait_replay(&ids);
+    }
+}
+
+fn check_wait_replay(ids: &Value) {
     let mut journal = Journal::new();
     journal.turn("t1");
     for id in ["sh1", "sh2"] {
@@ -296,7 +302,7 @@ fn shell_wait_updates_all_earlier_processes_like_cold_replay() {
             .iter()
             .all(|(_, line)| line.process == Some(ProcessStatus::Running))
     );
-    journal.call("join", &json!({"action":"wait","ids":["sh1","sh2"]}));
+    journal.call("join", &json!({"action":"wait","ids":ids}));
     journal.push(
         "message",
         json!({"role":"tool","tool_call_id":"join","text":json!({

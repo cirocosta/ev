@@ -50,6 +50,12 @@ fn running(id: &str, output: &str) -> Value {
 
 #[test]
 fn shell_wait_indexes_each_matching_tail_once_without_a_single_lookup() {
+    for quoted in [false, true] {
+        check_wait_tails(quoted);
+    }
+}
+
+fn check_wait_tails(quoted: bool) {
     let mut tools = Tools::new(true);
     let mut recent = Recent::default();
     let state = State::default();
@@ -65,11 +71,9 @@ fn shell_wait_indexes_each_matching_tail_once_without_a_single_lookup() {
         ));
     }
     for first in ["sh3", "sh1"] {
-        start(
-            &mut tools,
-            "parent",
-            json!({"action":"wait","ids":[first,"sh2"]}),
-        );
+        let ids = json!([first, "sh2"]);
+        let ids = if quoted { json!(ids.to_string()) } else { ids };
+        start(&mut tools, "parent", json!({"action":"wait","ids":ids}));
         let text = json!({"complete":true,"results":[
             {"id":"sh1","running":false,"exit_code":0,"output":"ial"},
             {"id":"sh2","running":false,"exit_code":7,"output":" two"}
@@ -95,6 +99,23 @@ fn shell_wait_indexes_each_matching_tail_once_without_a_single_lookup() {
     }
     let view = recent.display("sh2", &state, false);
     assert!(view.contains("exit 7"), "{view}");
+}
+
+#[test]
+fn a_null_action_with_a_command_still_records_output() {
+    let mut tools = Tools::new(true);
+    let mut recent = Recent::default();
+    let state = State::default();
+    start(&mut tools, "", json!({"action":null,"command":"run"}));
+    assert!(record(
+        &mut recent,
+        &mut tools,
+        "",
+        "sh1",
+        &running("sh1", "hello"),
+        &state
+    ));
+    assert!(recent.display("sh1", &state, false).contains("hello"));
 }
 
 #[test]
