@@ -77,8 +77,19 @@ fn bench_server_terminal_projection() {
             }
         }),
     ];
-    for (name, cell) in cases {
+    // the runs of a whole screen: a row that wrapped or stayed blank would
+    // have fewer, and look fast.
+    let runs = [1, 20, 120, 1, 20, 60].map(|row| row * usize::from(ROWS));
+    for ((name, cell), runs) in cases.into_iter().zip(runs) {
         let (parser, written) = screen(cell);
+        let rows: Vec<_> = parser.screen().rows().map(|row| project(row, 1)).collect();
+        assert_eq!(rows.len(), usize::from(ROWS), "{name}");
+        assert!(rows.iter().all(|row| row.copy_width == COLUMNS), "{name}");
+        assert_eq!(
+            rows.iter().map(|row| row.runs.len()).sum::<usize>(),
+            runs,
+            "{name}"
+        );
         let samples = perf::repeat(50, 2000, Duration::from_secs(1), || {
             let timer = Timer::start();
             let rows: Vec<_> = parser
