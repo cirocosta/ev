@@ -883,7 +883,8 @@ impl Drop for ProcessGroup {
 pub(crate) enum GitConfig {
     /// Only the repository's own, so its result is the same on every machine.
     Isolated,
-    /// The user's too, which holds the credentials and rewrites of a remote.
+    /// The user's too, which holds the credentials and rewrites of a remote
+    /// and the files that they always ignore.
     User,
 }
 
