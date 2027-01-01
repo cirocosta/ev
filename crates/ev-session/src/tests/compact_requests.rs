@@ -728,6 +728,9 @@ fn fallback_compaction_replays_raw_history_when_checkpoint_is_unsupported() {
     // A chat adapter with the same identity cannot consume the opaque replay.
     converse_from(&session, 3, 3);
     let normal = script.requests().last().unwrap().clone();
+    let sent: Vec<_> = normal.messages.iter().map(|m| m.text.as_str()).collect();
+    assert!(sent.iter().any(|text| text.contains("question 1")));
+    assert!(!sent.iter().any(|text| text.contains("checkpoint-marker")));
     let chat = ev_provider::chat::Chat::new(ev_provider::chat::Config::new(
         "codex".into(),
         "test-model".into(),
@@ -1285,6 +1288,11 @@ fn claude_fixture_with_skills(
         .unwrap();
     (root, manager, session, log)
 }
+/// The requests logged in full. A turn interrupted while its line is being
+/// written leaves half of it, and the next request joins that line.
+fn sent(log: &Path) -> usize {
+    fs::read(log).map_or(0, |log| memchr::memchr_iter(b'\n', &log).count())
+}
 fn kinds(log: &Path) -> Vec<String> {
     fs::read_to_string(log)
         .unwrap()
@@ -1471,7 +1479,7 @@ fn claude_compaction_keeps_the_question_of_a_turn_that_got_no_answer() {
         question.text = format!("Use $one and $two to describe this chart. {words}");
         session.submit("client", question).unwrap();
         if interrupted {
-            wait(|| kinds(&log).len() > before);
+            wait(|| sent(&log) > before);
             session.interrupt("client", "").unwrap();
         }
         ended(&session, 4);
@@ -1519,7 +1527,7 @@ fn claude_compaction_keeps_an_unanswered_question_that_fits() {
         let words = "word ".repeat(if inherited { 3_500 } else { 6_000 });
         question.text = format!("Use $one and $two to describe this chart. {words}");
         session.submit("client", question).unwrap();
-        wait(|| log.exists() && !kinds(&log).is_empty());
+        wait(|| sent(&log) > 0);
         session.interrupt("client", "").unwrap();
         ended(&session, 1);
         fs::remove_file(hold).unwrap();
