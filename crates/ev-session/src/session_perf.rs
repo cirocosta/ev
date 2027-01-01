@@ -654,6 +654,7 @@ fn subscriber_drop(
         SAMPLES,
         "too few walk observations at {watchers} watchers; run on at least two available CPUs"
     );
+    assert_eq!(idle.len(), SAMPLES, "each observed walk keeps one control");
 }
 
 fn sample_subscriber_drops(
