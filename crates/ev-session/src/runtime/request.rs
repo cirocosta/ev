@@ -158,8 +158,8 @@ fn question_spec() -> ToolSpec {
 }
 
 impl Session {
-    /// The request a provider call with `tools` sends; the turn loop builds
-    /// its own, with the record count beside it.
+    /// The request a provider call with `tools` sends. The turn loop makes
+    /// its own from what it captured under the lock.
     #[cfg(test)]
     pub(crate) fn request(
         self: &Arc<Self>,
