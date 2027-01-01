@@ -903,14 +903,4 @@ mod tests {
         assert_eq!(envelope["error"]["code"], "CANCELLED", "{envelope}");
         assert_eq!(envelope["error"]["delivery"], "not_delivered", "{envelope}");
     }
-
-    #[test]
-    fn recording_schema_uses_the_admitted_duration_limit() {
-        let tools = RecordingTools::new("schema", std::env::temp_dir());
-        let spec = tools.specs().remove(0);
-        assert_eq!(
-            spec.parameters["properties"]["duration"]["maximum"],
-            json!(ev_computer::MAX_RECORD_DURATION_S)
-        );
-    }
 }

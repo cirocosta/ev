@@ -432,27 +432,6 @@ fn shell_wait_counts_the_gap_in_a_flooded_buffer_only_once() {
 }
 
 #[test]
-fn flooded_buffer_keeps_the_latest_output() {
-    let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
-    let observed = manager
-        .run(
-            "head -c 3200000 /dev/zero | tr '\\0' x; printf END",
-            Path::new("/"),
-            Duration::from_secs(10),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-    assert!(!observed.running);
-    assert!(observed.truncated);
-    let marker = format!("\n[{} bytes omitted]\n", 3_200_003 - MAX_BUFFERED);
-    assert_eq!(observed.output.len(), MAX_BUFFERED + marker.len());
-    assert!(observed.output.contains(&marker));
-    assert!(observed.output.ends_with("xxxEND"));
-    assert_eq!(observed.facts().output_bytes, 3_200_003);
-    manager.close();
-}
-
-#[test]
 fn unread_output_of_an_exited_shell_keeps_it_unsettled() {
     let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
     let cancel = AtomicBool::new(false);

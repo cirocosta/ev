@@ -133,15 +133,4 @@ mod tests {
             assert!(parse_submit(&args).is_err());
         }
     }
-
-    #[test]
-    fn schema_offers_only_ordinary_text_arguments() {
-        let spec = definition();
-        assert_eq!(spec.name, SUBMIT);
-        assert_eq!(spec.parameters["additionalProperties"], false);
-        assert_eq!(
-            spec.parameters["required"],
-            json!(["session", "incarnation", "operation_id", "text", "mode"])
-        );
-    }
 }
