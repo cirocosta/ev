@@ -367,105 +367,113 @@ impl Observation {
         let activities = std::mem::take(&mut state.activities);
         json!({"id":state.state.session.id,"cwd":state.state.session.cwd,"parent":state.state.session.parent,"status":if state.state.closed{"closed"}else if task_running{"running"}else{"idle"},"closed":state.state.closed,"turn":if task_running{state.task_turn.clone()}else{None},"current_turn":state.state.turn,"ended":state.ended,"text":state.text,"updated":state.updated,"seq":state.state.last_seq,"controller":state.controller,"activities":activities})
     }
-    fn apply(&mut self, handle: &RemoteHandle, events: Vec<Value>) -> Result<()> {
+    fn apply(&mut self, handle: &RemoteHandle, events: &[Value]) -> Result<()> {
         // validate the complete batch before advancing the reconnect cursor.
         let mut candidate = self.clone();
         if candidate.task.is_empty() {
             candidate.task = task_id(&handle.session);
         }
         for raw in events {
-            if raw["type"] == "live" {
-                candidate.controller = raw["live"]["controller"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into();
-                continue;
-            }
-            let seq = raw["seq"].as_u64().unwrap_or_default();
-            if seq == 0 || seq <= candidate.state.last_seq {
-                continue;
-            }
-            let event = Event::deserialize(&raw)
-                .map_err(|e| SessionError::invalid(format!("invalid remote child event: {e}")))?;
-            if event.kind == "input"
-                && raw["input"]["id"] == candidate.task
-                && candidate.expected_text.as_ref().is_some_and(|expected| {
-                    raw["input"]["text"] != *expected || raw["input"]["mode"] != "queue"
-                })
-            {
-                return Err(SessionError::conflict(
-                    "remote child already accepted a different task",
-                ));
-            }
-            candidate
-                .state
-                .apply(&event)
-                .map_err(|e| SessionError::invalid(format!("invalid remote child history: {e}")))?;
-            // identity is fixed by the single session event at seq 1.
-            if event.kind == ev_protocol::TYPE_SESSION {
-                if candidate.state.session.id != handle.session {
-                    return Err(SessionError::invalid(
-                        "remote child journal identity changed",
-                    ));
-                }
-                if !candidate.parent.is_null()
-                    && (candidate.state.session.companion.is_some()
-                        || serde_json::to_value(&candidate.state.session.parent)
-                            .map_err(|e| SessionError::invalid(e.to_string()))?
-                            != candidate.parent)
-                {
-                    return Err(SessionError::conflict(
-                        "remote child journal belongs to another parent",
-                    ));
-                }
-            }
-            if event.kind == "message" {
-                // folding a message leaves the active turn unchanged.
-                let message = &raw["message"];
-                if message["input"] == candidate.task {
-                    candidate.task_turn.clone_from(&candidate.state.turn);
-                }
-                if candidate.task_turn.is_some() && candidate.state.turn == candidate.task_turn {
-                    candidate.activity(handle, message);
-                    if message["role"] == "assistant"
-                        && message["tool_calls"].as_array().is_none_or(Vec::is_empty)
-                    {
-                        candidate.text = ev_tools::cap_at(
-                            message["text"].as_str().unwrap_or_default(),
-                            TEXT_LIMIT,
-                        );
-                    }
-                }
-            }
-            // the fold verifies the end names the active turn before clearing it.
-            if event.kind == "turn.end"
-                && event
-                    .turn_end
-                    .as_ref()
-                    .is_some_and(|end| candidate.task_turn.as_deref() == Some(end.id.as_str()))
-            {
-                candidate.ended = raw["turn_end"].clone();
-            }
-            if event.kind == "discard" && raw["discard"]["input"] == candidate.task {
-                candidate.ended = json!({
-                    "status":"interrupted",
-                    "error":format!(
-                        "delegated input was discarded before execution: {}",
-                        raw["discard"]["reason"].as_str().unwrap_or_default()
-                    )
-                });
-            }
-            if event.kind == "close" && candidate.ended.is_null() {
-                candidate.ended =
-                    json!({"status":"interrupted","error":"child closed before task completion"});
-            }
-            if event.kind == "control" {
-                candidate.controller = raw["control"]["client"].as_str().unwrap_or_default().into();
-            }
-            candidate.updated = raw["time"].clone();
+            candidate.apply_event(handle, raw)?;
         }
         *self = candidate;
         Ok(())
+    }
+    fn apply_event(&mut self, handle: &RemoteHandle, raw: &Value) -> Result<()> {
+        if raw["type"] == "live" {
+            self.controller = raw["live"]["controller"]
+                .as_str()
+                .unwrap_or_default()
+                .into();
+            return Ok(());
+        }
+        let seq = raw["seq"].as_u64().unwrap_or_default();
+        if seq == 0 || seq <= self.state.last_seq {
+            return Ok(());
+        }
+        let event = Event::deserialize(raw)
+            .map_err(|e| SessionError::invalid(format!("invalid remote child event: {e}")))?;
+        if event.kind == "input"
+            && raw["input"]["id"] == self.task
+            && self.expected_text.as_ref().is_some_and(|expected| {
+                raw["input"]["text"] != *expected || raw["input"]["mode"] != "queue"
+            })
+        {
+            return Err(SessionError::conflict(
+                "remote child already accepted a different task",
+            ));
+        }
+        self.state
+            .apply(&event)
+            .map_err(|e| SessionError::invalid(format!("invalid remote child history: {e}")))?;
+        // identity is fixed by the single session event at seq 1.
+        if event.kind == ev_protocol::TYPE_SESSION {
+            self.check_identity(handle)?;
+        }
+        if event.kind == "message" {
+            self.message(handle, &raw["message"]);
+        }
+        // the fold verifies the end names the active turn before clearing it.
+        if event.kind == "turn.end"
+            && event
+                .turn_end
+                .as_ref()
+                .is_some_and(|end| self.task_turn.as_deref() == Some(end.id.as_str()))
+        {
+            self.ended = raw["turn_end"].clone();
+        }
+        if event.kind == "discard" && raw["discard"]["input"] == self.task {
+            self.ended = json!({
+                "status":"interrupted",
+                "error":format!(
+                    "delegated input was discarded before execution: {}",
+                    raw["discard"]["reason"].as_str().unwrap_or_default()
+                )
+            });
+        }
+        if event.kind == "close" && self.ended.is_null() {
+            self.ended =
+                json!({"status":"interrupted","error":"child closed before task completion"});
+        }
+        if event.kind == "control" {
+            self.controller = raw["control"]["client"].as_str().unwrap_or_default().into();
+        }
+        self.updated = raw["time"].clone();
+        Ok(())
+    }
+    /// Refuse a journal that is not the child's, or whose parent changed.
+    fn check_identity(&self, handle: &RemoteHandle) -> Result<()> {
+        if self.state.session.id != handle.session {
+            return Err(SessionError::invalid(
+                "remote child journal identity changed",
+            ));
+        }
+        if !self.parent.is_null()
+            && (self.state.session.companion.is_some()
+                || serde_json::to_value(&self.state.session.parent)
+                    .map_err(|e| SessionError::invalid(e.to_string()))?
+                    != self.parent)
+        {
+            return Err(SessionError::conflict(
+                "remote child journal belongs to another parent",
+            ));
+        }
+        Ok(())
+    }
+    fn message(&mut self, handle: &RemoteHandle, message: &Value) {
+        // folding a message leaves the active turn unchanged.
+        if message["input"] == self.task {
+            self.task_turn.clone_from(&self.state.turn);
+        }
+        if self.task_turn.is_some() && self.state.turn == self.task_turn {
+            self.activity(handle, message);
+            if message["role"] == "assistant"
+                && message["tool_calls"].as_array().is_none_or(Vec::is_empty)
+            {
+                self.text =
+                    ev_tools::cap_at(message["text"].as_str().unwrap_or_default(), TEXT_LIMIT);
+            }
+        }
     }
     fn activity(&mut self, handle: &RemoteHandle, message: &Value) {
         if let Some(calls) = message["tool_calls"].as_array() {
@@ -760,7 +768,7 @@ impl RemotePool {
             });
             let mut candidate = base.clone();
             candidate.bind_endpoint(client.endpoint());
-            candidate.apply(handle, events)?;
+            candidate.apply(handle, &events)?;
             let snapshot = complete.then(|| candidate.snapshot());
             Ok::<_, SessionError>((candidate, snapshot))
         })();
@@ -2133,14 +2141,14 @@ pub(crate) mod tests {
         observation
             .apply(
                 &handle,
-                awaiting_events(
+                &awaiting_events(
                     &handle.session,
                     &json!({"session":"b".repeat(32),"call":"delegate"}),
                     &input,
                 ),
             )
             .unwrap();
-        observation.apply(&handle, completed_events()).unwrap();
+        observation.apply(&handle, &completed_events()).unwrap();
         let mut later = awaiting_events(&handle.session, &Value::Null, &"c".repeat(32));
         later.remove(0);
         for (offset, raw) in later.iter_mut().enumerate() {
@@ -2153,7 +2161,7 @@ pub(crate) mod tests {
             "message",
             json!({"role":"assistant","text":"human answer"}),
         ));
-        observation.apply(&handle, later).unwrap();
+        observation.apply(&handle, &later).unwrap();
         let info = observation.snapshot();
         assert_eq!(info["ended"]["id"], "turn");
         assert_eq!(info["text"], "finished");
@@ -2165,7 +2173,7 @@ pub(crate) mod tests {
         observation
             .apply(
                 &handle,
-                vec![event(
+                &[event(
                     17,
                     "turn.end",
                     "turn_end",
@@ -2191,7 +2199,7 @@ pub(crate) mod tests {
             "discard",
             json!({"input":input,"reason":"server restarted"}),
         ));
-        observation.apply(&handle, events).unwrap();
+        observation.apply(&handle, &events).unwrap();
         let info = observation.snapshot();
         assert_eq!(info["ended"]["status"], "interrupted");
         assert_eq!(
@@ -2284,7 +2292,7 @@ pub(crate) mod tests {
         let handle = fixture_handle();
         let mut events = awaiting_events(&handle.session, &Value::Null, &task_id(&handle.session));
         events.push(json!({"type":"live","live":{"controller":"human"}}));
-        observation.apply(&handle, events).unwrap();
+        observation.apply(&handle, &events).unwrap();
         let info = observation.snapshot();
         assert_eq!(info["controller"], "human");
         assert_eq!(info["turn"], "turn");
