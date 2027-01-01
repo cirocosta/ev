@@ -41,13 +41,16 @@ pub(crate) fn repository(call: Call) -> Pending {
     })
 }
 
+/// The page that a request asks for, the first by default.
+fn page(call: &Call) -> Result<u32, ServerError> {
+    call.query.get("page").map_or(Ok(1), |raw| {
+        u32::try_from(number(raw, "page")?).map_err(|_| ServerError::invalid("page is too large"))
+    })
+}
+
 pub(crate) fn labels(call: Call) -> Pending {
     Box::pin(async move {
-        let page = match call.query.get("page") {
-            None => 1,
-            Some(raw) => u32::try_from(number(raw, "page")?)
-                .map_err(|_| ServerError::invalid("page is too large"))?,
-        };
+        let page = page(&call)?;
         Ok(json_response(
             call.app
                 .github
@@ -183,11 +186,7 @@ pub(crate) fn pull_ready(call: Call) -> Pending {
 pub(crate) fn pull_files(call: Call) -> Pending {
     Box::pin(async move {
         let n = number(call.param(2), "a pull request number")?;
-        let page = match call.query.get("page") {
-            None => 1,
-            Some(raw) => u32::try_from(number(raw, "page")?)
-                .map_err(|_| ServerError::invalid("page is too large"))?,
-        };
+        let page = page(&call)?;
         Ok(json_response(
             call.app
                 .github
