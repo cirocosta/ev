@@ -955,31 +955,14 @@ impl<'a> Stream<'a> {
         if !value["error"].is_null() {
             return Err(crate::fault(0, &value, None));
         }
-        let choices = value["choices"]
-            .as_array()
-            .ok_or_else(|| Error::Protocol("chat chunk has no completion choice".into()))?;
-        // a chunk may carry only the usage, or Azure's check of the prompt.
-        if choices.is_empty() {
-            return Ok(false);
+        if let Some(choice) = only_choice(&value)? {
+            self.record_choice(choice)?;
         }
-        if choices.len() != 1 {
-            return Err(Error::Protocol(
-                "chat provider must return one completion choice".into(),
-            ));
-        }
-        let choice = &choices[0];
-        if choice["index"].as_i64() != Some(0) || !choice["delta"].is_object() {
-            return Err(Error::Protocol("invalid chat choice index or delta".into()));
-        }
+        Ok(false)
+    }
+    /// Record what the completion's choice adds to the answer.
+    fn record_choice(&mut self, choice: &Value) -> Result<(), Error> {
         let delta = &choice["delta"];
-        if delta["role"]
-            .as_str()
-            .is_some_and(|r| !r.is_empty() && r != "assistant")
-            || !delta["function_call"].is_null()
-            || !delta["audio"].is_null()
-        {
-            return Err(Error::Protocol("unsupported chat completion delta".into()));
-        }
         let (text, thinking) = answer_parts(delta);
         let reasoning = delta["reasoning"].as_str().unwrap_or_default();
         let content = delta["reasoning_content"].as_str().unwrap_or_default();
@@ -1001,7 +984,7 @@ impl<'a> Stream<'a> {
                     "chat provider sent output after its finish reason".into(),
                 ));
             }
-            return Ok(false);
+            return Ok(());
         }
         if output {
             self.observed = true;
@@ -1042,7 +1025,7 @@ impl<'a> Stream<'a> {
         if let Some(finish) = choice["finish_reason"].as_str() {
             self.finish = finish.into();
         }
-        Ok(false)
+        Ok(())
     }
     fn record_details(&mut self, details: &Value) -> Result<(), Error> {
         for detail in details.as_array().into_iter().flatten() {
@@ -1305,6 +1288,36 @@ impl<'a> Stream<'a> {
             },
         })
     }
+}
+/// The one choice of a chunk, whose delta holds only what ev understands;
+/// none in a chunk without an answer.
+fn only_choice(value: &Value) -> Result<Option<&Value>, Error> {
+    let choices = value["choices"]
+        .as_array()
+        .ok_or_else(|| Error::Protocol("chat chunk has no completion choice".into()))?;
+    // a chunk may carry only the usage, or Azure's check of the prompt.
+    if choices.is_empty() {
+        return Ok(None);
+    }
+    if choices.len() != 1 {
+        return Err(Error::Protocol(
+            "chat provider must return one completion choice".into(),
+        ));
+    }
+    let choice = &choices[0];
+    if choice["index"].as_i64() != Some(0) || !choice["delta"].is_object() {
+        return Err(Error::Protocol("invalid chat choice index or delta".into()));
+    }
+    let delta = &choice["delta"];
+    if delta["role"]
+        .as_str()
+        .is_some_and(|r| !r.is_empty() && r != "assistant")
+        || !delta["function_call"].is_null()
+        || !delta["audio"].is_null()
+    {
+        return Err(Error::Protocol("unsupported chat completion delta".into()));
+    }
+    Ok(Some(choice))
 }
 /// The answer and the thinking in a delta, whose content is a string or, as
 /// Mistral streams a reasoning model, a list of typed parts.
