@@ -45,37 +45,53 @@ enum GroupRefusal {
     RejectGroup,
 }
 
-/// A group of records that the state has applied and the journal not yet
+/// The records of a group that the state has applied and the journal not yet
 /// written.
-struct Group<'a> {
+struct AdmittedGroup<'a> {
     /// Each record's type and the record.
-    admitted: Vec<(&'a str, Arc<Value>)>,
+    records: Vec<(&'a str, Arc<Value>)>,
     lines: Vec<bytes::Bytes>,
-    /// Why the next record was refused, if one was.
-    refused: Option<SessionError>,
-    /// That record's transition failed after its admission, and may have
-    /// changed the state.
-    damaged: bool,
+    /// Why the group ends before its last record, if it does.
+    refused: Option<Unadmitted>,
+}
+
+/// Why a record did not join its group.
+enum Unadmitted {
+    /// It was refused before it changed the state.
+    Refused(SessionError),
+    /// Its transition failed, and may have changed the state.
+    HalfApplied(SessionError),
+}
+
+impl Unadmitted {
+    fn into_error(self) -> SessionError {
+        match self {
+            Self::Refused(error) | Self::HalfApplied(error) => error,
+        }
+    }
 }
 
 /// Apply a record that follows `before` bytes of its group, which count
-/// against the size limit, and return its line. `damaged` is set if the
-/// transition failed halfway.
+/// against the size limit, and return its line.
 fn admit(
     owner: &mut Inner,
     event: &Value,
     before: u64,
     class: AppendClass,
-    damaged: &mut bool,
-) -> Result<bytes::Bytes> {
-    let line = journal::encode(event)?;
+) -> std::result::Result<bytes::Bytes, Unadmitted> {
+    let line = journal::encode(event).map_err(Unadmitted::Refused)?;
     owner
         .journal
-        .check_capacity_after(before, line.len(), class)?;
-    let prepared = owner.state.prepare_text(event, &line)?;
-    let applied = owner.state.apply_prepared(prepared);
-    *damaged = applied.is_err();
-    applied?;
+        .check_capacity_after(before, line.len(), class)
+        .map_err(Unadmitted::Refused)?;
+    let prepared = owner
+        .state
+        .prepare_text(event, &line)
+        .map_err(|error| Unadmitted::Refused(error.into()))?;
+    owner
+        .state
+        .apply_prepared(prepared)
+        .map_err(|error| Unadmitted::HalfApplied(error.into()))?;
     Ok(line)
 }
 
@@ -181,17 +197,18 @@ impl Session {
         // before the group applies: the state stays hidden until it is
         // durable.
         self.keep_summary(owner);
-        let Group {
-            admitted,
+        let AdmittedGroup {
+            records: admitted,
             lines,
             refused,
-            damaged,
         } = Self::admit_group(owner, records, class);
         if admitted.is_empty()
             || (matches!(on_refusal, GroupRefusal::RejectGroup) && refused.is_some())
         {
-            let error = refused.expect("a refused record");
-            if damaged || !admitted.is_empty() {
+            let refused = refused.expect("a refused record");
+            let applied = !admitted.is_empty() || matches!(refused, Unadmitted::HalfApplied(_));
+            let error = refused.into_error();
+            if applied {
                 Self::restore_durable(owner, &error);
             }
             return Err(error);
@@ -206,7 +223,7 @@ impl Session {
                         .is_some_and(|(kind, _)| *kind == "turn.start")
                     && refused.is_some()
                 {
-                    owner.opening_refusal = refused;
+                    owner.opening_refusal = refused.map(Unadmitted::into_error);
                 }
                 // the state again holds only durable records; repair applies
                 // the group once it is.
@@ -219,13 +236,12 @@ impl Session {
             self.publish(owner, Arc::clone(event), line);
         }
         self.notify_published(owner, admitted.iter().map(|(kind, _)| *kind));
-        let refused = refused.map_or(Ok(()), Err);
-        if damaged && let Err(error) = &refused {
+        if let Some(Unadmitted::HalfApplied(error)) = &refused {
             Self::restore_durable(owner, error);
         }
         // after any restore: the summary kept is of the state that stands.
         self.keep_summary(owner);
-        refused
+        refused.map_or(Ok(()), |refused| Err(refused.into_error()))
     }
     /// Apply the records to the state in order, up to the first that it or
     /// the journal refuses.
@@ -233,19 +249,18 @@ impl Session {
         owner: &mut Inner,
         records: impl ExactSizeIterator<Item = (&'a str, &'a str, Value)>,
         class: AppendClass,
-    ) -> Group<'a> {
-        let mut group = Group {
-            admitted: Vec::with_capacity(records.len()),
+    ) -> AdmittedGroup<'a> {
+        let mut group = AdmittedGroup {
+            records: Vec::with_capacity(records.len()),
             lines: Vec::with_capacity(records.len()),
             refused: None,
-            damaged: false,
         };
         let mut bytes = 0;
         for (kind, payload, value) in records {
             let event = Self::next_event(owner, kind, payload, value);
             // later records are admitted against this one's transition, which
             // the owner's mutex hides until the group is durable.
-            match admit(owner, &event, bytes, class, &mut group.damaged) {
+            match admit(owner, &event, bytes, class) {
                 Ok(line) => {
                     bytes += line.len() as u64;
                     group.lines.push(line);
@@ -255,7 +270,7 @@ impl Session {
                     break;
                 }
             }
-            group.admitted.push((kind, event));
+            group.records.push((kind, event));
         }
         group
     }
