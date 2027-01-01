@@ -1,8 +1,8 @@
 //! Claude owns its native tool loop; ev owns admission, recorded context and turns.
 use super::{
-    Arc, AtomicBool, Compaction, Message, Offer, Ordering, PathBuf, Progress, ReplayTarget,
-    Request, Session, Settings, ToolCall, Usage, compaction_due, compaction_threshold, json, lock,
-    text,
+    Arc, AtomicBool, Compaction, Failure, Message, Offer, Ordering, PathBuf, Progress,
+    ReplayTarget, Request, Session, Settings, Snapshot, ToolCall, Usage, compaction_due,
+    compaction_threshold, json, lock, text,
 };
 
 struct ClaudeHost<'a> {
@@ -75,7 +75,9 @@ impl Session {
         cancel: &AtomicBool,
     ) -> crate::Result<Request> {
         let snapshot = || self.request_snapshot(target, Offer::Hosted, None);
-        let (request, records, _) = snapshot();
+        let Snapshot {
+            request, records, ..
+        } = snapshot();
         // once refused, input of failed turns that leaves nothing else to
         // summarize may itself be what doesn't fit. keep only this turn's.
         let alone = unsent <= records.start && self.inherited(&request) == 0;
@@ -94,18 +96,19 @@ impl Session {
         // the project may have moved while the separate summary process ran.
         self.verify_named_project()?;
         self.prepare_context(cancel)?;
-        Ok(snapshot().0)
+        Ok(snapshot().request)
     }
-    pub(crate) fn run_claude(
+    pub(super) fn run_claude(
         self: &Arc<Self>,
         settings: &Settings,
         compact: bool,
+        usage: &mut Usage,
         cancel: &AtomicBool,
-    ) -> (Usage, Option<String>) {
+    ) -> std::result::Result<(), Failure> {
         let (cwd, environment, mut unsent) = {
             let owner = lock(&self.inner);
             if cancel.load(Ordering::Acquire) {
-                return (Usage::default(), None);
+                return Ok(());
             }
             (
                 PathBuf::from(text(&owner.state.session, "cwd")),
@@ -140,31 +143,20 @@ impl Session {
         let target = ReplayTarget::new(&settings.provider, &settings.model, false);
         if compact {
             let connection = &settings.provider;
-            return self.compact_on_request(compaction, connection, target, Offer::Hosted, cancel);
+            let offer = Offer::Hosted;
+            return self.compact_on_request(compaction, connection, target, offer, usage, cancel);
         }
         let mut host = ClaudeHost::new(self, cancel);
-        let mut usage = Usage::default();
         let mut refused = false;
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                return (usage, None);
-            }
-            if let Err(error) = self
-                .verify_named_project()
-                .and_then(|()| self.steer())
-                .and_then(|_| self.prepare_context(cancel))
-            {
-                return (usage, Some(error.to_string()));
-            }
+        while !cancel.load(Ordering::Acquire) {
+            self.verify_named_project()?;
+            self.steer()?;
+            self.prepare_context(cancel)?;
             let due = if refused { 0 } else { threshold };
-            let request =
-                match self.claude_request(compaction, target, unsent, due, &mut usage, cancel) {
-                    Ok(request) => request,
-                    Err(error) => return (usage, Some(format!("compaction failed: {error}"))),
-                };
-            if let Err(error) = self.capture_prompt(&request, "claude-system") {
-                return (usage, Some(error.to_string()));
-            }
+            let request = self
+                .claude_request(compaction, target, unsent, due, usage, cancel)
+                .map_err(|error| Failure(format!("compaction failed: {error}")))?;
+            self.capture_prompt(&request, "claude-system")?;
             self.activity(&format!("waiting for {}", runtime.model));
             let model = crate::timing::enter(crate::timing::Regime::Model);
             let result = runtime.run(&request, &cwd, &environment, cancel, &mut host);
@@ -173,32 +165,26 @@ impl Session {
                 Ok(spent) => *spent,
                 Err(error) => error.usage(),
             });
-            if let Err(error) =
-                self.finish_thinking(result.is_err() || cancel.load(Ordering::Acquire))
-            {
-                return (usage, Some(error.to_string()));
-            }
+            self.finish_thinking(result.is_err() || cancel.load(Ordering::Acquire))?;
             if let Err(error) = result {
-                if matches!(error.cause(), ev_provider::Error::ContextLimit(_)) && !refused {
-                    refused = true;
-                    continue;
+                match error.cause() {
+                    ev_provider::Error::Cancelled => return Ok(()),
+                    ev_provider::Error::ContextLimit(_) if !refused => {
+                        refused = true;
+                        continue;
+                    }
+                    _ => return Err(error.into()),
                 }
-                return (
-                    usage,
-                    (!matches!(error.cause(), ev_provider::Error::Cancelled))
-                        .then(|| error.to_string()),
-                );
             }
             refused = false;
             // only a successful run saw the input. protect the next
             // steering messages together if another run is needed.
             unsent = lock(&self.inner).state.message_records.len();
-            match self.steer() {
-                Ok(true) => {}
-                Ok(false) => return (usage, None),
-                Err(error) => return (usage, Some(error.to_string())),
+            if !self.steer()? {
+                break;
             }
         }
+        Ok(())
     }
 }
 

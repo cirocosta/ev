@@ -3,6 +3,7 @@ use crate::timing::{self, Regime};
 mod codemode;
 mod hosted;
 mod human_shell;
+mod model_loop;
 mod summary;
 
 use crate::context::RequestMessages;
@@ -13,6 +14,7 @@ use crate::{
 use ev_protocol::authority::ReplayTarget;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, ReasoningEffort, Request};
+use model_loop::Failure;
 use std::{
     collections::BTreeSet,
     ops::Range,
@@ -48,6 +50,15 @@ enum Offer<'a> {
     Nothing,
     /// Claude Code's own tools, under its own system prompt.
     Hosted,
+}
+
+/// A request and the journal it was built from.
+struct Snapshot {
+    request: Request,
+    /// The message records it carries, by index.
+    records: Range<usize>,
+    /// The last event before it.
+    through: u64,
 }
 
 /// Keep the fallback budget tied to the same provider as the native attempt.
@@ -572,8 +583,8 @@ impl Session {
         self: &Arc<Self>,
         target: ReplayTarget<'_>,
     ) -> (Request, usize) {
-        let (request, records, _) = self.request_snapshot(target, Offer::Nothing, None);
-        (request, records.end)
+        let snapshot = self.request_snapshot(target, Offer::Nothing, None);
+        (snapshot.request, snapshot.records.end)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
     /// messages decoded for earlier calls of the turn.
@@ -598,7 +609,7 @@ impl Session {
             &settings.model,
             !matches!(offer, Offer::Hosted),
         );
-        self.request_snapshot(target, offer, decoded).0
+        self.request_snapshot(target, offer, decoded).request
     }
     /// The specs a provider call offers; their order is part of the cached prefix.
     pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
@@ -652,7 +663,7 @@ impl Session {
         target: ReplayTarget<'_>,
         offer: Offer<'_>,
         mut decoded: Option<&mut RequestMessages>,
-    ) -> (Request, Range<usize>, u64) {
+    ) -> Snapshot {
         let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
             let start = owner.state.conversation_start(target);
@@ -729,8 +740,8 @@ impl Session {
         let blobs = decoded.map_or_else(reader, |cache| {
             cache.blobs.get_or_insert_with(reader).clone()
         });
-        (
-            Request {
+        Snapshot {
+            request: Request {
                 session: text(&session, "id").into(),
                 cache_key: if text(&session, "cache_key").is_empty() {
                     text(&session, "id").into()
@@ -747,7 +758,7 @@ impl Session {
             },
             records,
             through,
-        )
+        }
     }
     /// Pin the wire effort for an uninterrupted conversation generation.
     /// Only the effective selection, established by the constructed provider,
@@ -787,395 +798,6 @@ impl Session {
         )?;
         Ok(Some(base))
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the provider loop keeps cancellation, accounting and persistence in one ordered flow"
-    )]
-    pub(crate) fn run_loop(
-        self: &Arc<Self>,
-        settings: &Settings,
-        cancel: &AtomicBool,
-    ) -> (Usage, Option<String>) {
-        let compact = lock(&self.inner).compact_turn;
-        if let Err(error) = self
-            .verify_workspace()
-            .and_then(|()| self.freeze_named_sources())
-        {
-            return (Usage::default(), Some(error.to_string()));
-        }
-        let connection = if settings.provider.is_empty() {
-            "codex"
-        } else {
-            &settings.provider
-        };
-        if self.config.runtime.is_none() {
-            let store = self.config.provider.store();
-            if let Ok(connection) = store.connection(connection)
-                && connection.adapter == "claude"
-            {
-                if let Err(error) = store.session_enabled(&connection) {
-                    return (Usage::default(), Some(error.to_string()));
-                }
-                return self.run_claude(settings, compact, cancel);
-            }
-        }
-        let provider = match self.config.runtime.as_ref().map_or_else(
-            || {
-                self.config.provider.provider_with_cancel(
-                    &settings.provider,
-                    &settings.model,
-                    &settings.effort,
-                    cancel,
-                )
-            },
-            |factory| factory.provider(settings),
-        ) {
-            Ok(provider) => provider,
-            Err(error) => {
-                if let ev_provider::Error::MissingKey { connection, .. } = &error {
-                    lock(&self.inner).missing_key = Some(connection.clone());
-                }
-                return (Usage::default(), Some(error.to_string()));
-            }
-        };
-        let tools = self.toolset();
-        tools.begin_turn();
-        let _resources = ToolTurn(tools.clone());
-        let (window, requested_threshold) = provider.context_budget().unwrap_or_else(|| {
-            let factory = &self.config.provider;
-            let adapter = factory
-                .store()
-                .connection(connection)
-                .map_or_else(|_| connection.to_owned(), |stored| stored.adapter);
-            ev_provider::catalog::budget(&factory.home, connection, &adapter, provider.model())
-        });
-        let compaction = Compaction::new(provider.as_ref(), window);
-        let target = ReplayTarget::new(
-            connection,
-            provider.model(),
-            provider.supports_native_replay(),
-        );
-        if compact {
-            let offer = Offer::Tools(&tools);
-            return self.compact_on_request(compaction, connection, target, offer, cancel);
-        }
-        let mut tool_settings = settings.clone();
-        provider.model().clone_into(&mut tool_settings.model);
-        let mut reasoning_base = match self.pin_reasoning(connection, provider.as_ref(), cancel) {
-            Ok(base) => base,
-            Err(error) => return (Usage::default(), Some(error.to_string())),
-        };
-        let threshold = compaction_threshold(window, requested_threshold);
-        let mut usage = Usage::default();
-        let mut empty = 0;
-        // the last tool calls asked the user and the user replied. a batch
-        // with an answered ask counts, whatever its other calls did; a
-        // batch whose asks were all skipped, refused or failed does not.
-        let mut answered = false;
-        let mut commentary = 0;
-        let mut failed_compaction = false;
-        let goal_continuation = self.is_goal_continuation();
-        let mut wrap_up = false;
-        // each call sends the whole conversation; decode a record once.
-        let mut decoded = RequestMessages::default();
-        let tool_preambles = provider.supports_commentary_phase();
-        let named = lock(&self.inner).named_turn_sources.is_some();
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                return (usage, None);
-            }
-            if named && let Err(error) = self.verify_named_project() {
-                return (usage, Some(error.to_string()));
-            }
-            if let Err(error) = self.steer() {
-                return (usage, Some(error.to_string()));
-            }
-            if let Err(error) = self.prepare_context(cancel) {
-                return (usage, Some(error.to_string()));
-            }
-            let (mut request, mut records, mut through) =
-                self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
-            request.reasoning_base = reasoning_base;
-            if !wrap_up && compaction_due(compaction, &request, threshold) {
-                if let Err(error) =
-                    self.compact(compaction, &request, records.clone(), &mut usage, cancel)
-                {
-                    return (usage, Some(format!("compaction failed: {error}")));
-                }
-                if let Err(error) = self.prepare_context(cancel) {
-                    return (usage, Some(error.to_string()));
-                }
-                (request, records, through) =
-                    self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
-                reasoning_base = None;
-            }
-            if !wrap_up {
-                match self.limit_goal_tokens(usage) {
-                    Ok(limited) => wrap_up = limited,
-                    Err(error) => return (usage, Some(error.to_string())),
-                }
-            }
-            let instructions_len = request.instructions.len();
-            if wrap_up {
-                request.tools.clear();
-                request.max_output_tokens = Some(512);
-                request.instructions.push_str("\n\nThe goal token budget has been reached. Stop work now. Give a short summary of verified progress, what remains, and any unresolved effects. Do not call tools or claim unverified completion.");
-            } else if tool_preambles && !request.tools.is_empty() {
-                request.instructions.push_str("\n\nBefore calling tools, write a short commentary preamble (8 to 12 words) saying what you intend to do.");
-            }
-            if let Err(error) = self.capture_prompt(&request, "system") {
-                return (usage, Some(error.to_string()));
-            }
-            self.activity(&format!("waiting for {}", provider.model()));
-            let started = crate::now();
-            let start = Instant::now();
-            // a retry's status lasts until the attempt after it answers.
-            let mut retrying = false;
-            let model = timing::enter(Regime::Model);
-            let response = provider.complete(&request, cancel, &mut |progress| {
-                let retry = matches!(progress, Progress::Retry { .. });
-                if std::mem::replace(&mut retrying, retry) && !retry {
-                    self.activity(&format!("waiting for {}", provider.model()));
-                }
-                self.progress(progress);
-            });
-            let elapsed = start.elapsed();
-            drop(model);
-            if let Err(error) =
-                self.finish_thinking(cancel.load(Ordering::Acquire) || response.is_err())
-            {
-                usage.add(match &response {
-                    Ok(response) => response.usage,
-                    Err(error) => error.usage(),
-                });
-                return (usage, Some(error.to_string()));
-            }
-            // tools that follow do not wait for the model.
-            self.activity("");
-            if let Err(error) = &response {
-                usage.add(error.usage());
-            }
-            let response = match response {
-                Ok(response) => response,
-                Err(error)
-                    if matches!(error.cause(), ev_provider::Error::ContextLimit(_))
-                        && !failed_compaction
-                        && !wrap_up =>
-                {
-                    request.instructions.truncate(instructions_len);
-                    match self.compact(compaction, &request, records.clone(), &mut usage, cancel) {
-                        Ok(()) => {
-                            reasoning_base = None;
-                            failed_compaction = true;
-                            continue;
-                        }
-                        Err(compact) => {
-                            return (
-                                usage,
-                                Some(format!(
-                                    "compaction failed: {compact}; original request: {error}"
-                                )),
-                            );
-                        }
-                    }
-                }
-                Err(error) if matches!(error.cause(), ev_provider::Error::Cancelled) => {
-                    return (usage, None);
-                }
-                Err(error) => return (usage, Some(error.to_string())),
-            };
-            failed_compaction = false;
-            usage.add(response.usage);
-            let message = response.message;
-            let summary = response_reasoning(&message, response.stats.first_output);
-            let newly_limited = if wrap_up || cancel.load(Ordering::Acquire) {
-                false
-            } else {
-                match self.limit_goal_tokens(usage) {
-                    Ok(limited) => limited,
-                    Err(error) => return (usage, Some(error.to_string())),
-                }
-            };
-            if message.text.trim().is_empty() && message.tool_calls.is_empty() {
-                if let Err(error) = self.record_provider_response(None, summary) {
-                    return (usage, Some(error.to_string()));
-                }
-                if wrap_up {
-                    return (usage, None);
-                }
-                if newly_limited {
-                    wrap_up = true;
-                    continue;
-                }
-                // silence after the user's answer is the end the prompt asked
-                // for, as in "ask me ... and stop"; a retry only repeats it.
-                if goal_continuation || answered {
-                    return (usage, None);
-                }
-                empty += 1;
-                if empty > 2 {
-                    return (usage, Some("the model returned empty responses".into()));
-                }
-                continue;
-            }
-            empty = 0;
-            answered = false;
-            let mut recorded = serde_json::to_value(&message).expect("model message serializes");
-            recorded["call"] = model_call(
-                &started,
-                elapsed,
-                provider.model(),
-                &response.stats,
-                response.usage,
-            );
-            // the records the request was built from end here.
-            recorded["call"]["record_end"] = json!(records.end);
-            let message_seq = match self.record_provider_response(Some(recorded), summary) {
-                Ok(seq) => seq,
-                Err(error) => return (usage, Some(error.to_string())),
-            };
-            if wrap_up || newly_limited {
-                for call in &message.tool_calls {
-                    if let Err(error) = self.record_tool(
-                        call,
-                        ev_tools::ToolResult::failure(
-                            "the goal token budget was reached; the tool did not run",
-                        ),
-                    ) {
-                        return (usage, Some(error.to_string()));
-                    }
-                }
-                if wrap_up || (message.tool_calls.is_empty() && message.phase != "commentary") {
-                    return (usage, None);
-                }
-                wrap_up = true;
-                continue;
-            }
-            if !message.tool_calls.is_empty() {
-                commentary = 0;
-                let tools_regime = timing::enter(Regime::Tools);
-                self.ask_answered.store(false, Ordering::Relaxed);
-                let called = self.calls(
-                    &tools,
-                    &message.tool_calls,
-                    (&request.tools, through),
-                    &tool_settings,
-                    cancel,
-                );
-                drop(tools_regime);
-                if let Err(error) = called {
-                    return (usage, Some(error.to_string()));
-                }
-                // a skipped, refused or failed ask is no reply
-                answered = self.ask_answered.swap(false, Ordering::Relaxed);
-                continue;
-            }
-            if message.phase == "commentary" && commentary < 3 {
-                commentary += 1;
-                continue;
-            }
-            match self.repair_diagrams(
-                provider.as_ref(),
-                target,
-                request.reasoning_base,
-                message_seq,
-                &message.text,
-                cancel,
-            ) {
-                Ok(spent) => usage.add(spent),
-                Err(error) => return (usage, Some(error.to_string())),
-            }
-            match self.steer() {
-                Ok(true) => {}
-                Ok(false) => return (usage, None),
-                Err(error) => return (usage, Some(error.to_string())),
-            }
-        }
-    }
-    fn record_provider_response(
-        &self,
-        message: Option<Value>,
-        reasoning: Option<ev_protocol::Reasoning>,
-    ) -> Result<u64> {
-        let Some(mut reasoning) = reasoning else {
-            return message.map_or(Ok(0), |message| self.record_with_sequence(message));
-        };
-        let mut owner = lock(&self.inner);
-        reasoning.turn = owner.state.turn.clone().expect("model call runs in a turn");
-        let advisory = (
-            ev_protocol::TYPE_REASONING,
-            ev_protocol::TYPE_REASONING,
-            serde_json::to_value(reasoning).expect("reasoning serializes"),
-        );
-        let class = AppendClass::Normal;
-        let result = if let Some(message) = &message {
-            // do not commit the advisory prefix unless the response fits too.
-            self.append_group_all(
-                &mut owner,
-                [advisory, ("message", "message", message.clone())],
-                class,
-            )
-        } else {
-            self.append(&mut owner, advisory.0, advisory.1, advisory.2, class)
-        };
-        if let Err(error) = result {
-            // only a clean capacity refusal may drop the advisory record.
-            // uncertain bytes are left for the ordinary journal repair path.
-            if error.code != crate::ErrorCode::Conflict
-                || owner.broken.is_some()
-                || owner.journal.pending()
-            {
-                return Err(error);
-            }
-            if let Some(message) = message {
-                self.append(&mut owner, "message", "message", message, class)?;
-                owner.partial.clear();
-            }
-        } else if message.is_some() {
-            owner.partial.clear();
-        }
-        Ok(owner.state.last_seq)
-    }
-}
-
-fn response_reasoning(
-    message: &ev_protocol::model::Message,
-    first: Duration,
-) -> Option<ev_protocol::Reasoning> {
-    let replay = message.replay.as_ref()?;
-    if !matches!(replay.provider.as_str(), "codex" | "codex-output") {
-        return None;
-    }
-    let mut items = replay
-        .items
-        .iter()
-        .filter(|item| item["type"] == "reasoning")
-        .peekable();
-    items.peek()?;
-    // project only summary text, never the opaque replay item or raw reasoning.
-    let mut summary = String::new();
-    for part in items.flat_map(|item| item["summary"].as_array().into_iter().flatten()) {
-        if part["type"] == "summary_text"
-            && let Some(text) = part["text"].as_str().filter(|text| !text.trim().is_empty())
-        {
-            let room = ev_protocol::THINKING_BYTES - summary.len();
-            let separator = if summary.is_empty() { "" } else { "\n\n" };
-            let end = text.floor_char_boundary(room.saturating_sub(separator.len()));
-            if end == 0 {
-                break;
-            }
-            summary.push_str(separator);
-            summary.push_str(&text[..end]);
-            if end < text.len() {
-                break;
-            }
-        }
-    }
-    Some(ev_protocol::Reasoning {
-        turn: String::new(),
-        duration_ms: u64::try_from(first.as_millis()).unwrap_or(u64::MAX),
-        text: (!summary.is_empty()).then_some(summary),
-    })
 }
 
 impl Session {
@@ -1187,20 +809,21 @@ impl Session {
         connection: &str,
         target: ReplayTarget<'_>,
         offer: Offer<'_>,
+        usage: &mut Usage,
         cancel: &AtomicBool,
-    ) -> (Usage, Option<String>) {
-        let mut usage = Usage::default();
+    ) -> std::result::Result<(), Failure> {
         let provider = compaction.provider;
         let model = provider.model();
         if cancel.load(Ordering::Acquire) {
-            return (usage, None);
+            return Ok(());
         }
-        let (mut request, records, _) = self.request_snapshot(target, offer, None);
+        let Snapshot {
+            mut request,
+            records,
+            ..
+        } = self.request_snapshot(target, offer, None);
         if request.messages.len() < 4 {
-            return (
-                usage,
-                Some("the conversation is too short to compact".into()),
-            );
+            return Err(Failure("the conversation is too short to compact".into()));
         }
         // compaction uses the current generation without changing its pin
         // or adding a reasoning update to the truncated prefix.
@@ -1210,21 +833,18 @@ impl Session {
                 .reasoning_pin_for(connection, model)
                 .map_or(selected, |(base, _)| base)
         });
-        let result = self.compact(compaction, &request, records, &mut usage, cancel);
+        let result = self.compact(compaction, &request, records, usage, cancel);
         // the reader asked for this one; a failure is the turn's error, not
         // a pause that waits for new input.
         lock(&self.inner).compaction_failed = false;
         if let Err(error) = result {
             if cancel.load(Ordering::Acquire) {
-                return (usage, None);
+                return Ok(());
             }
-            return (usage, Some(format!("compaction failed: {error}")));
+            return Err(Failure(format!("compaction failed: {error}")));
         }
         // re-deliver context for the next turn after compaction.
-        if let Err(error) = self.prepare_context(cancel) {
-            return (usage, Some(error.to_string()));
-        }
-        (usage, None)
+        Ok(self.prepare_context(cancel)?)
     }
     pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {
         fn sources<'a>(owner: &'a Inner, scope: &str) -> &'a [ev_protocol::InstructionSource] {
