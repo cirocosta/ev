@@ -183,7 +183,7 @@ pub(crate) fn read_unrecorded(
             // parsed values do not establish a text read for a later edit.
             return Ok((result, data, None));
         }
-        let (result, data, whole) = read_window_inner(directory, key, a, returns)?;
+        let (result, data, whole) = read_lines(directory, key, a, returns)?;
         let seen = result
             .facts
             .as_ref()
@@ -210,8 +210,65 @@ fn naming<T>(given: &str, path: &Path, result: Result<T>) -> Result<T> {
     })
 }
 
+/// The lines of a file as a read shows them.
+struct Page {
+    text: String,
+    /// The last line shown.
+    end: u64,
+    /// The first line whose end was cut off.
+    first_cut: Option<u64>,
+}
+
+/// Number lines `start` to `end` of a file of `total`; `lines` begins with
+/// them. The model's page cuts long lines and ends at its size limit.
+fn numbered(lines: &str, start: u64, mut end: u64, total: u64, returns: Returns) -> Page {
+    let count = usize::try_from(end - start + 1).expect("bounded page length");
+    let mut text = String::new();
+    let mut first_cut = None;
+    // presentation keeps the ordinary page size even when data does not.
+    let shown = count.min(2000);
+    for (offset, line) in lines.split_terminator('\n').take(shown).enumerate() {
+        let index = start + offset as u64;
+        // a program reads the exact window, not this text.
+        let kept = if returns == Returns::Text {
+            cut(line, MAX_LINE)
+        } else {
+            line
+        };
+        let note = if kept.len() < line.len() {
+            first_cut.get_or_insert(index);
+            format!(
+                "[line {index}: first {} of {} bytes. For all of it: sed -n '{index}p', or read it in a program: data.content]\n",
+                kept.len(),
+                line.len()
+            )
+        } else {
+            String::new()
+        };
+        // the first line always fits, so a page always advances.
+        if returns == Returns::Text
+            && text.len() + kept.len() + LINE_HEADER + note.len() > PAGE_BYTES
+        {
+            end = index - 1;
+            break;
+        }
+        let _ = writeln!(text, "{index}: {kept}");
+        text.push_str(&note);
+    }
+    if shown < count {
+        let _ = writeln!(text, "[the program read lines {start}-{end}]");
+    } else if end < total {
+        let _ = writeln!(text, "[more lines available; next start_line={}]", end + 1);
+    }
+    Page {
+        text,
+        end,
+        first_cut,
+    }
+}
+
 /// Also returns the last line the read showed whole with all before it.
-fn read_window_inner(
+fn read_lines(
     directory: &Path,
     target: &Path,
     a: ReadArgs,
@@ -236,69 +293,32 @@ fn read_window_inner(
         (n, Returns::Text) => n.min(2000),
     };
     let total = line_count(&text) as u64;
-    let mut facts = ReadFacts {
-        path: path.display().to_string(),
-        start,
-        total,
-        end: 0,
-    };
-    let mut output = String::new();
     let mut window = "";
-    let mut first_cut = None;
-    if start > total {
-        output = format!("[the file has {total} lines]");
+    let page = if start > total {
+        Page {
+            text: format!("[the file has {total} lines]"),
+            end: 0,
+            first_cut: None,
+        }
     } else {
-        let mut end = start.saturating_add(count - 1).min(total);
+        let end = start.saturating_add(count - 1).min(total);
         let skip = usize::try_from(start - 1).expect("bounded file line index");
-        let count = usize::try_from(end - start + 1).expect("bounded page length");
         let from = skip_lines(&text, 0, skip);
         if returns == Returns::Data {
+            let count = usize::try_from(end - start + 1).expect("bounded page length");
             window = &text[from..skip_lines(&text, from, count)];
             if window.len() > crate::codemode::MAX_DATA {
                 return Err(ToolError(oversized(&path, start, end, total, window.len())));
             }
         }
-        // presentation keeps the ordinary page size even when data does not.
-        let shown = count.min(2000);
-        for (offset, line) in text[from..].split_terminator('\n').take(shown).enumerate() {
-            let index = start + offset as u64;
-            // a program reads the exact window, not this text.
-            let kept = if returns == Returns::Text {
-                cut(line, MAX_LINE)
-            } else {
-                line
-            };
-            let note = if kept.len() < line.len() {
-                first_cut.get_or_insert(index);
-                format!(
-                    "[line {index}: first {} of {} bytes. For all of it: sed -n '{index}p', or read it in a program: data.content]\n",
-                    kept.len(),
-                    line.len()
-                )
-            } else {
-                String::new()
-            };
-            // the first line always fits, so a page always advances.
-            if returns == Returns::Text
-                && output.len() + kept.len() + LINE_HEADER + note.len() > PAGE_BYTES
-            {
-                end = index - 1;
-                break;
-            }
-            let _ = writeln!(output, "{index}: {kept}");
-            output.push_str(&note);
-        }
-        facts.end = end;
-        if shown < count {
-            let _ = writeln!(output, "[the program read lines {start}-{end}]");
-        } else if end < total {
-            let _ = writeln!(
-                output,
-                "[more lines available; next start_line={}]",
-                end + 1
-            );
-        }
-    }
+        numbered(&text[from..], start, end, total, returns)
+    };
+    let facts = ReadFacts {
+        path: path.display().to_string(),
+        start,
+        end: page.end,
+        total,
+    };
     let data = (returns == Returns::Data).then(|| {
         serde_json::json!({
             "path": facts.path,
@@ -310,10 +330,10 @@ fn read_window_inner(
             "truncated": start <= total && facts.end < total,
         })
     });
-    let whole = first_cut.map_or(facts.end, |line: u64| line - 1);
+    let whole = page.first_cut.map_or(page.end, |line| line - 1);
     Ok((
         ToolResult {
-            text: output,
+            text: page.text,
             facts: Some(Facts {
                 read: Some(facts),
                 ..Facts::default()
