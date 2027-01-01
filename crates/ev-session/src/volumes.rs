@@ -13,7 +13,7 @@ use crate::journal::AppendClass;
 use crate::lifecycle::{run_project, validate_history};
 use crate::{
     Arc, AuthoritativeState, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session,
-    SessionError, Settings, Value, fs, json, lock, now, text, valid_id, validate_id,
+    SessionError, Settings, Value, fs, json, lock, now, text, validate_id,
 };
 use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
 use ev_store::project::{Definition, normalize_repository};
@@ -729,30 +729,24 @@ impl Manager {
         path: &Path,
         mut before_read: impl FnMut(&str) -> Result<()>,
     ) -> Result<Option<String>> {
-        for entry in fs::read_dir(&self.config.directory)? {
-            let name = entry?.file_name();
-            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
-                continue;
-            };
-            if !valid_id(id) {
-                continue;
-            }
-            before_read(id)?;
+        for id in self.journaled_ids()? {
+            let id = id?;
+            before_read(&id)?;
             let within = |closed: bool, links: &Value| {
                 !closed && Path::new(text(links, "cwd")).starts_with(path)
             };
-            let working = if let Some(working) = self.with_links(id, within) {
+            let working = if let Some(working) = self.with_links(&id, within) {
                 working
             } else {
                 #[cfg(test)]
                 if let Some(hook) = BEFORE_WORKING_REPLAY.take() {
                     hook();
                 }
-                match self.readable_state(id) {
+                match self.readable_state(&id) {
                     Ok(state) => within(state.closed, &state.session),
                     Err(error)
                         if error.code == ErrorCode::Invalid
-                            && self.retired_dependency_header(id).is_some_and(|header| {
+                            && self.retired_dependency_header(&id).is_some_and(|header| {
                                 !crate::lifecycle::retired_header_may_use(&header, path)
                             }) =>
                     {
@@ -762,7 +756,7 @@ impl Manager {
                 }
             };
             if working {
-                return Ok(Some(id.to_owned()));
+                return Ok(Some(id));
             }
         }
         Ok(None)
@@ -1079,24 +1073,17 @@ impl Manager {
     ) -> Result<()> {
         // the first event records the capture even for unloaded, closed, or
         // not-yet-composed sessions. Do not start replay just to find it.
-        for entry in fs::read_dir(&self.config.directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(id) = name
-                .to_str()
-                .and_then(|name| name.strip_suffix(".jsonl"))
-                .filter(|id| valid_id(id))
-            else {
-                continue;
-            };
-            let (header, metadata) = passive_volume_header(&entry.path()).ok_or_else(|| {
+        for id in self.journaled_ids()? {
+            let id = id?;
+            let journal = self.path(&id);
+            let (header, metadata) = passive_volume_header(&journal).ok_or_else(|| {
                 SessionError::conflict(format!(
                     "cannot check whether session {id} retains the {} capture",
                     source.label()
                 ))
             })?;
             let sources = if requests_source(&header, source) {
-                match later_sources(&entry.path())? {
+                match later_sources(&journal)? {
                     LaterSources::Resolved(inputs) => inputs,
                     LaterSources::Never => Value::Null,
                     LaterSources::Preparing => {
@@ -1125,7 +1112,7 @@ impl Manager {
             // or changed candidate must be checked on a retry, not replayed
             // under the fence.
             if Path::new(text(&header["session"], "cwd")).starts_with(&volume.path)
-                && checked.get(id) != Some(&FileKey::of(&metadata))
+                && checked.get(&id) != Some(&FileKey::of(&metadata))
             {
                 return Err(SessionError::conflict(format!(
                     "session {id} changed during the volume scan; retry removal"
@@ -1196,12 +1183,9 @@ impl Manager {
     /// use the owned workspace. A damaged journal may only rule out a known
     /// disjoint binding, never prove an occupied workspace settled.
     pub(crate) fn check_reclaim_users(&self, id: &str, path: &Path) -> Result<()> {
-        for entry in fs::read_dir(&self.config.directory)? {
-            let name = entry?.file_name();
-            let Some(other) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
-                continue;
-            };
-            if valid_id(other) && other != id && self.may_use(other, path)? {
+        for other in self.journaled_ids()? {
+            let other = other?;
+            if other != id && self.may_use(&other, path)? {
                 return Err(SessionError::conflict(format!(
                     "close session {other}, which may work in this volume, before retrying cleanup"
                 )));

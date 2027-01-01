@@ -103,65 +103,72 @@ impl Manager {
     pub(crate) fn check_dependents(&self, id: &str, description: &Value) -> Result<()> {
         let path = description["volume"]
             .is_object()
-            .then(|| text(description, "cwd"));
-        for entry in fs::read_dir(&self.config.directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(other) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
-                continue;
-            };
-            if !valid_id(other) || other == id {
-                continue;
-            }
-            let dependent_in = |_: bool, links: &Value| {
-                text(&links["parent"], "session") == id
-                    || path.is_some_and(|path| Path::new(text(links, "cwd")).starts_with(path))
-            };
-            let dependent = if let Some(dependent) = self.with_links(other, dependent_in) {
-                dependent
-            } else {
-                let folded = self.capture_lifecycle_state(other);
-                match folded {
-                    Ok(state) => dependent_in(state.closed, &state.session),
-                    // A damaged journal must not let us delete a volume it may use.
-                    // Deleting a plain session does not remove its directory.
-                    Err(error) if error.code == ErrorCode::Invalid => {
-                        if let Some(header) = self.retired_dependency_header(other) {
-                            if text(&header["parent"], "session") == id
-                                || text(&header["discovery"], "owner") == id
-                                || path.is_some_and(|path| {
-                                    retired_header_may_use(&header, Path::new(path))
-                                })
-                            {
-                                return Err(SessionError::invalid(format!(
-                                    "retired session {other} may depend on {id}: {error}"
-                                )));
-                            }
-                            continue;
-                        }
-                        if let Some(path) = path
-                            && self.readable_state(other).map_or(true, |state| {
-                                Path::new(text(&state.session, "cwd")).starts_with(path)
-                            })
-                        {
-                            return Err(SessionError::invalid(format!(
-                                "session {other} may work in {path}, but its journal is damaged; repair or move {}: {error}",
-                                self.path(other).display()
-                            )));
-                        }
-                        eprintln!("ev: session {other} not checked as a dependent: {error}");
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
-            if dependent {
+            .then(|| Path::new(text(description, "cwd")));
+        for other in self.journaled_ids()? {
+            let other = other?;
+            if other != id && self.depends(&other, id, path)? {
                 return Err(SessionError::invalid(format!(
                     "delete dependent session {other} before deleting its parent or volume owner"
                 )));
             }
         }
         Ok(())
+    }
+
+    /// The ids of the sessions that have a journal here, loaded or not.
+    pub(crate) fn journaled_ids(&self) -> Result<impl Iterator<Item = Result<String>>> {
+        let entries = fs::read_dir(&self.config.directory)?;
+        Ok(entries.filter_map(|entry| {
+            let name = match entry {
+                Ok(entry) => entry.file_name(),
+                Err(error) => return Some(Err(error.into())),
+            };
+            let id = name.to_str()?.strip_suffix(".jsonl")?;
+            valid_id(id).then(|| Ok(id.to_owned()))
+        }))
+    }
+
+    /// Whether `other` is a child of session `id` or works in its volume at
+    /// `path`.
+    fn depends(&self, other: &str, id: &str, path: Option<&Path>) -> Result<bool> {
+        let dependent_in = |_: bool, links: &Value| {
+            text(&links["parent"], "session") == id
+                || path.is_some_and(|path| Path::new(text(links, "cwd")).starts_with(path))
+        };
+        if let Some(dependent) = self.with_links(other, dependent_in) {
+            return Ok(dependent);
+        }
+        let error = match self.capture_lifecycle_state(other) {
+            Ok(state) => return Ok(dependent_in(state.closed, &state.session)),
+            Err(error) if error.code == ErrorCode::Invalid => error,
+            Err(error) => return Err(error),
+        };
+        // A damaged journal must not let us delete a volume it may use.
+        // Deleting a plain session does not remove its directory.
+        if let Some(header) = self.retired_dependency_header(other) {
+            if text(&header["parent"], "session") == id
+                || text(&header["discovery"], "owner") == id
+                || path.is_some_and(|path| retired_header_may_use(&header, path))
+            {
+                return Err(SessionError::invalid(format!(
+                    "retired session {other} may depend on {id}: {error}"
+                )));
+            }
+            return Ok(false);
+        }
+        if let Some(path) = path
+            && self.readable_state(other).map_or(true, |state| {
+                Path::new(text(&state.session, "cwd")).starts_with(path)
+            })
+        {
+            return Err(SessionError::invalid(format!(
+                "session {other} may work in {}, but its journal is damaged; repair or move {}: {error}",
+                path.display(),
+                self.path(other).display()
+            )));
+        }
+        eprintln!("ev: session {other} not checked as a dependent: {error}");
+        Ok(false)
     }
 
     /// Run `read` on whether `other` is closed and on its links, when both
