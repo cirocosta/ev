@@ -241,7 +241,6 @@ fn a_go_result_after_unfinished_output_is_counted() {
     );
 }
 
-/// A test may print what looks like a result, its own included.
 #[test]
 fn a_go_test_with_subtests_is_counted_by_them() {
     let result = |name: &str, state: &str| {
@@ -280,6 +279,8 @@ fn a_go_test_with_subtests_is_counted_by_them() {
         ]
     );
 }
+
+/// A test may print what looks like a result, its own included.
 #[test]
 fn go_output_that_looks_like_a_result_is_not_counted_twice() {
     let counts = |body: &str| {

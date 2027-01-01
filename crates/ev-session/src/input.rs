@@ -376,8 +376,6 @@ impl Session {
     }
 }
 
-/// Check under the lock that ends the turn. Bound steering cannot later
-/// become the input of a different turn.
 /// Refuse a draft for a plan whose selection changed since it was written.
 fn check_planning(owner: &Inner, expected: Option<bool>) -> Result<()> {
     let view = &owner.state.view;
@@ -404,6 +402,8 @@ fn check_resume(owner: &Inner, input: &Input) -> Result<()> {
     Ok(())
 }
 
+/// Check under the lock that ends the turn. Bound steering cannot later
+/// become the input of a different turn.
 pub(crate) fn check_input_turn(owner: &Inner, input: &Input) -> Result<()> {
     if input.mode == "steer" && owner.state.turn.is_some() && owner.state.human_shell_turn {
         return Err(SessionError::conflict(

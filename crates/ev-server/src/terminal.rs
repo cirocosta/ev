@@ -239,7 +239,8 @@ impl Manager {
             return Ok(None);
         }
     }
-    /// Give up the place that `reserve` held for a shell that did not start.
+    /// Give up the place that `reserve` held: the shell did not start, or its
+    /// terminal was closed meanwhile.
     fn release(&self, registry: &mut Registry, id: &str) {
         registry.starting.remove(id);
         registry.owners.remove(id);
