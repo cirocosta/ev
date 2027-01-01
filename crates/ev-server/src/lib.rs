@@ -250,7 +250,7 @@ where
         ));
     }
     let (shutdown, _) = watch::channel(false);
-    let (tailnet_enabled, announce_enabled, mdns_enabled) = network_settings(&config);
+    let network = network_settings(&config);
     // before the first session, which captures its skills when it is created.
     default_skills::install(&config.config_dir);
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
@@ -279,7 +279,7 @@ where
     listeners.spawn(async move { transport::serve(unix, unix_router, unix_stop, |_| None).await });
     let mut advertisement = None;
     if let Some(listener) = tcp {
-        if mdns_enabled {
+        if network.mdns {
             match advertise(&listener) {
                 Ok(service) => advertisement = Some(service),
                 Err(error) => eprintln!("ev: LAN discovery unavailable: {error}"),
@@ -292,7 +292,7 @@ where
             transport::serve(listener, network_router(remote_app), remote_stop, Some).await
         });
     }
-    if tailnet_enabled {
+    if network.tailnet {
         let mut remote_app = app.clone();
         remote_app.trusted = false;
         let remote_stop = shutdown.subscribe();
@@ -316,7 +316,7 @@ where
             let _ = remote_app.name.set(listener.name.clone());
             let admission = Arc::new(listener.admission);
             remote_app.admission = Some(admission.clone());
-            let announce_stop = announce_enabled.then(|| remote_stop.clone());
+            let announce_stop = network.announce.then(|| remote_stop.clone());
             let serve = transport::serve(socket, network_router(remote_app), remote_stop, Some);
             announce::while_serving(
                 serve,
@@ -570,17 +570,27 @@ fn make_app(
     })
 }
 
-fn network_settings(config: &Config) -> (bool, bool, bool) {
+/// The ways a server makes itself reachable beyond this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Network {
+    tailnet: bool,
+    /// Announce the server to the phones of its tailnet.
+    announce: bool,
+    /// Advertise the TCP listener on the local network.
+    mdns: bool,
+}
+
+fn network_settings(config: &Config) -> Network {
     let eligible = mdns::eligible(config.listen);
     if let Some(tailscale) = config.tailscale
         && (!tailscale || config.tailscale_announce.is_some())
         && (!eligible || config.mdns.is_some())
     {
-        return (
-            tailscale,
-            tailscale && config.tailscale_announce == Some(true),
-            eligible && config.mdns == Some(true),
-        );
+        return Network {
+            tailnet: tailscale,
+            announce: tailscale && config.tailscale_announce == Some(true),
+            mdns: eligible && config.mdns == Some(true),
+        };
     }
 
     let path = config.config_dir.join("settings.json");
@@ -600,23 +610,23 @@ fn network_settings(config: &Config) -> (bool, bool, bool) {
                 path.display()
             );
             let tailscale = config.tailscale.unwrap_or(true);
-            return (
-                tailscale,
-                tailscale && config.tailscale_announce.unwrap_or(true),
+            return Network {
+                tailnet: tailscale,
+                announce: tailscale && config.tailscale_announce.unwrap_or(true),
                 mdns,
-            );
+            };
         }
     };
     let enabled = |key| settings.get(key).and_then(Value::as_bool).unwrap_or(true);
     let tailscale = config.tailscale.unwrap_or_else(|| enabled("tailscale"));
-    (
-        tailscale,
-        tailscale
+    Network {
+        tailnet: tailscale,
+        announce: tailscale
             && config
                 .tailscale_announce
                 .unwrap_or_else(|| enabled("tailscale_announce")),
-        eligible && config.mdns.unwrap_or_else(|| enabled("mdns")),
-    )
+        mdns: eligible && config.mdns.unwrap_or_else(|| enabled("mdns")),
+    }
 }
 
 fn read_network_settings(path: &Path) -> Result<serde_json::Map<String, Value>, ServerError> {
@@ -798,6 +808,12 @@ static ALLOCATOR: ev_session::perf::alloc::Counting<mimalloc::MiMalloc> =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether the tailnet, its announcements and mDNS are on.
+    fn network(config: &Config) -> (bool, bool, bool) {
+        let network = network_settings(config);
+        (network.tailnet, network.announce, network.mdns)
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -809,20 +825,20 @@ mod tests {
             root.path().into(),
         );
         config.listen = Some("0.0.0.0:0".parse().unwrap());
-        assert_eq!(network_settings(&config), (true, true, true));
+        assert_eq!(network(&config), (true, true, true));
         let settings = root.path().join("settings.json");
         std::fs::write(&settings, r#"{"tailscale":false,"mdns":false}"#).unwrap();
-        assert_eq!(network_settings(&config), (false, false, false));
+        assert_eq!(network(&config), (false, false, false));
         config.mdns = Some(true);
-        assert_eq!(network_settings(&config), (false, false, true));
+        assert_eq!(network(&config), (false, false, true));
         std::fs::write(&settings, r#"{"tailscale":true,"mdns":true}"#).unwrap();
         config.mdns = Some(false);
-        assert_eq!(network_settings(&config), (true, true, false));
+        assert_eq!(network(&config), (true, true, false));
         std::fs::write(&settings, "{").unwrap();
         config.mdns = None;
-        assert_eq!(network_settings(&config), (true, true, false));
+        assert_eq!(network(&config), (true, true, false));
         config.tailscale = Some(false);
-        assert_eq!(network_settings(&config), (false, false, false));
+        assert_eq!(network(&config), (false, false, false));
     }
 
     #[test]
@@ -835,15 +851,15 @@ mod tests {
         );
         // a directory at the settings path fails even for a privileged user.
         std::fs::create_dir(root.path().join("settings.json")).unwrap();
-        assert_eq!(network_settings(&config), (true, true, false));
+        assert_eq!(network(&config), (true, true, false));
         config.listen = Some("0.0.0.0:0".parse().unwrap());
-        assert_eq!(network_settings(&config), (true, true, false));
+        assert_eq!(network(&config), (true, true, false));
         config.tailscale = Some(true);
         config.mdns = Some(true);
-        assert_eq!(network_settings(&config), (true, true, true));
+        assert_eq!(network(&config), (true, true, true));
         config.mdns = None;
         config.tailscale_announce = Some(false);
-        assert_eq!(network_settings(&config), (true, false, false));
+        assert_eq!(network(&config), (true, false, false));
     }
 
     #[tokio::test]

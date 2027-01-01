@@ -279,6 +279,15 @@ mod tests {
         body
     }
 
+    /// A server without a TCP listener, which mDNS needs.
+    fn network(tailnet: bool, announce: bool) -> crate::Network {
+        crate::Network {
+            tailnet,
+            announce,
+            mdns: false,
+        }
+    }
+
     #[tokio::test]
     async fn disabled_setting_sends_nothing() {
         let root = tempfile::tempdir().unwrap();
@@ -291,19 +300,17 @@ mod tests {
             root.path().into(),
             root.path().into(),
         );
-        assert_eq!(crate::network_settings(&config), (true, true, false));
+        assert_eq!(crate::network_settings(&config), network(true, true));
         std::fs::write(
             root.path().join("settings.json"),
             r#"{"tailscale_announce":false}"#,
         )
         .unwrap();
-        let (listener_enabled, announce_enabled, _) = crate::network_settings(&config);
-        assert!(listener_enabled);
-        assert!(!announce_enabled);
+        assert_eq!(crate::network_settings(&config), network(true, false));
         config.tailscale_announce = Some(true);
-        assert_eq!(crate::network_settings(&config), (true, true, false));
+        assert_eq!(crate::network_settings(&config), network(true, true));
         config.tailscale = Some(false);
-        assert_eq!(crate::network_settings(&config), (false, false, false));
+        assert_eq!(crate::network_settings(&config), network(false, false));
         let (_stop, stopped) = watch::channel(false);
         while_serving(
             async {
@@ -314,7 +321,7 @@ mod tests {
                 );
                 Ok(())
             },
-            announce_enabled.then_some(stopped),
+            crate::network_settings(&config).announce.then_some(stopped),
             Arc::new(tailnet.admission),
             &tailnet.name,
             local,

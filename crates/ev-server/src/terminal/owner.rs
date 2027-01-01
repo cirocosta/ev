@@ -32,6 +32,39 @@ const FRAME: Duration = Duration::from_millis(8);
 /// a command's output, which arrives as a run of short writes, waits for
 /// the frame interval. Only sustained output is held to it.
 const FRAME_BURST: u32 = 32;
+/// The states that may be published now: one more for each interval that
+/// passes, up to a burst.
+struct FrameAllowance {
+    ready: u32,
+    /// when `ready` was last counted.
+    counted: Instant,
+}
+impl FrameAllowance {
+    fn full(now: Instant) -> Self {
+        Self {
+            ready: FRAME_BURST,
+            counted: now,
+        }
+    }
+    /// How long until a state may be published; `None` is now.
+    fn wait(&mut self, now: Instant) -> Option<Duration> {
+        let earned = now.saturating_duration_since(self.counted).as_nanos() / FRAME.as_nanos();
+        if earned > 0 {
+            self.ready = self
+                .ready
+                .saturating_add(u32::try_from(earned).unwrap_or(FRAME_BURST))
+                .min(FRAME_BURST);
+            // a full allowance starts counting afresh; a partial one keeps
+            // its phase so the steady rate is exact.
+            self.counted = if self.ready == FRAME_BURST {
+                now
+            } else {
+                self.counted + FRAME * u32::try_from(earned).unwrap_or(1)
+            };
+        }
+        (self.ready == 0).then(|| FRAME.saturating_sub(now.saturating_duration_since(self.counted)))
+    }
+}
 /// how long output must pause before a withheld state is sent regardless of
 /// the frame interval: the end of a command's output is not a flood.
 const QUIET: Duration = Duration::from_millis(1);
@@ -309,8 +342,7 @@ struct Engine {
     dirty: bool,
     baseline: bool,
     hold: Option<Instant>,
-    /// the states that may be published now, and when that was last counted.
-    frames: (u32, Instant),
+    frames: FrameAllowance,
     /// when the shell last wrote anything.
     output: Instant,
     /// the states the viewer has not reported seeing: revision, and when sent.
@@ -364,7 +396,7 @@ impl Engine {
             dirty: true,
             baseline: true,
             hold: None,
-            frames: (FRAME_BURST, Instant::now()),
+            frames: FrameAllowance::full(Instant::now()),
             output: Instant::now(),
             unseen: VecDeque::new(),
             round_trip: RoundTrip::default(),
@@ -640,7 +672,7 @@ impl Engine {
             self.dirty = false;
             self.baseline = false;
             if screen {
-                self.frames.0 = self.frames.0.saturating_sub(1);
+                self.frames.ready = self.frames.ready.saturating_sub(1);
             }
             self.unseen.push_back((revision, Instant::now()));
         }
@@ -680,22 +712,7 @@ impl Engine {
     /// end, and for the frame interval to allow another. `None` is now.
     fn wait(&mut self) -> Option<Duration> {
         let now = Instant::now();
-        let (frames, counted) = &mut self.frames;
-        let earned = now.saturating_duration_since(*counted).as_nanos() / FRAME.as_nanos();
-        if earned > 0 {
-            *frames = frames
-                .saturating_add(u32::try_from(earned).unwrap_or(FRAME_BURST))
-                .min(FRAME_BURST);
-            // a full allowance starts counting afresh; a partial one keeps
-            // its phase so the steady rate is exact.
-            *counted = if *frames == FRAME_BURST {
-                now
-            } else {
-                *counted + FRAME * u32::try_from(earned).unwrap_or(1)
-            };
-        }
-        let frame =
-            (*frames == 0).then(|| FRAME.saturating_sub(now.saturating_duration_since(*counted)));
+        let frame = self.frames.wait(now);
         let hold = self
             .hold
             .and_then(|start| HOLD.checked_sub(now.saturating_duration_since(start)));
@@ -728,6 +745,18 @@ impl Engine {
         Ok(())
     }
 }
+fn attach(
+    owner: &Handle,
+    engine: &mut Engine,
+    answer: oneshot::Sender<Result<Attachment, String>>,
+    appearance: wire::Appearance,
+) {
+    // a report belongs to the viewer that made it: left in place, one too
+    // high would stand for every later viewer and switch their flow control
+    // off.
+    owner.seen.store(0, Ordering::Release);
+    engine.attach(answer, appearance);
+}
 #[allow(clippy::too_many_lines)] // one bounded turn makes parser/input/write/read ordering explicit
 fn run(
     owner: &Handle,
@@ -758,11 +787,7 @@ fn run(
         for _ in 0..16 {
             match commands.try_recv() {
                 Ok(Request::Attach(answer, appearance)) => {
-                    // a report belongs to the viewer that made it: left in
-                    // place, one too high would stand for every later viewer
-                    // and switch their flow control off.
-                    owner.seen.store(0, Ordering::Release);
-                    engine.attach(answer, appearance);
+                    attach(owner, engine, answer, appearance);
                 }
                 Ok(Request::Input(command, credit)) => engine.command(command, credit, pty)?,
                 Err(_) => break,
@@ -875,7 +900,7 @@ fn run(
         };
         match poll(&mut fds, timeout) {
             // nothing arrived while a state waited: the output has paused.
-            Ok(0) if pausing => engine.frames.0 = engine.frames.0.max(1),
+            Ok(0) if pausing => engine.frames.ready = engine.frames.ready.max(1),
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
             Err(error) => return Err(error.to_string()),
@@ -898,8 +923,7 @@ fn finish(
         for _ in 0..16 {
             match commands.try_recv() {
                 Ok(Request::Attach(answer, appearance)) => {
-                    owner.seen.store(0, Ordering::Release);
-                    engine.attach(answer, appearance);
+                    attach(owner, engine, answer, appearance);
                     sent = false;
                 }
                 Ok(Request::Input(_, credit)) => drop(credit),
