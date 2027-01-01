@@ -1,4 +1,4 @@
-use super::{Access, Answer, Service, next_page, pull_pins, refusal, transport_error};
+use super::{Access, Answer, PullPins, Service, next_page, refusal, transport_error};
 use crate::{Result, SessionError};
 use reqwest::Method;
 use serde::Deserialize;
@@ -52,7 +52,7 @@ impl Service {
         let pull = self
             .get(&access, &pull_path, &[], "the pull request")
             .await?;
-        let (head, base) = pull_pins(&pull.body)?;
+        let pins = PullPins::of(&pull.body)?;
         let files_path = format!("{pull_path}/files");
         let mut page = if path.is_some() { 1 } else { page };
         let per_page = if path.is_some() {
@@ -94,7 +94,7 @@ impl Service {
         self.check_pull_pins(
             &access,
             &pull_path,
-            (head, base),
+            pins,
             "the pull request changed while reading files; reload the diff",
         )
         .await?;
@@ -103,8 +103,8 @@ impl Service {
             "number": number,
             "page": listing_page,
             "next": next,
-            "head_sha": head,
-            "base_sha": base,
+            "head_sha": pins.head,
+            "base_sha": pins.base,
             "changed_files": pull.body["changed_files"],
             "additions": pull.body["additions"],
             "deletions": pull.body["deletions"],
@@ -113,7 +113,8 @@ impl Service {
         if let Some(path) = missing {
             result["note"] = json!(if let Some(count) = capped_count {
                 format!(
-                    "No match for {path:?} in GitHub's first 3000 of {count} changed files. Inspect the pinned checkout with git diff {base}...{head} -- PATH."
+                    "No match for {path:?} in GitHub's first 3000 of {count} changed files. Inspect the pinned checkout with git diff {}...{} -- PATH.",
+                    pins.base, pins.head
                 )
             } else {
                 format!("The pull request does not change {path:?}.")

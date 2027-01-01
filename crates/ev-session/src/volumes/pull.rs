@@ -55,8 +55,7 @@ impl Manager {
                     "the pull request's base commit is not in its base branch's history",
                 ));
             }
-            let pins = run_source_read(service.pins(url), cancellation)?;
-            if pins != (captured.base_sha.clone(), captured.head_sha.clone()) {
+            if !run_source_read(service.is_current(url, &captured), cancellation)? {
                 continue;
             }
             let definition = Provisioner::pull_definition(&captured.endpoint, captured.number);

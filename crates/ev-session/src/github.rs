@@ -1138,11 +1138,11 @@ impl Service {
         &self,
         access: &Access,
         path: &str,
-        before: (&str, &str),
+        before: PullPins<'_>,
         conflict_message: &str,
     ) -> Result<()> {
         let after = self.get(access, path, &[], "the pull request").await?;
-        if pull_pins(&after.body)? != before {
+        if PullPins::of(&after.body)? != before {
             return Err(SessionError::conflict(conflict_message));
         }
         Ok(())
@@ -1168,7 +1168,7 @@ impl Service {
             self.get(access, "", &[], "the repository"),
         )?;
         let viewer = viewer(access, &repository.body);
-        let (head, base) = pull_pins(&pull.body)?;
+        let pins = PullPins::of(&pull.body)?;
         let paths = [
             format!("/issues/{number}/comments"),
             format!("/pulls/{number}/reviews"),
@@ -1184,7 +1184,7 @@ impl Service {
         self.check_pull_pins(
             access,
             &path,
-            (head, base),
+            pins,
             "the pull request changed while reading discussion; reload the detail",
         )
         .await?;
@@ -1220,8 +1220,8 @@ impl Service {
             "merge_methods": writes::merge::allowed(&repository.body),
             "item": item,
             "comments": comments.0.iter().map(|c| preview_comment(c, &access.login)).collect::<Vec<_>>(),
-            "head_sha": head,
-            "base_sha": base,
+            "head_sha": pins.head,
+            "base_sha": pins.base,
             "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default(), true),
             "preview_generation": self.preview_generation(access),
@@ -1233,7 +1233,7 @@ impl Service {
         // the rollup is of the last commit GitHub listed: say nothing about
         // checks unless that commit is the head these pins name
         if let Some((sha, checks)) = facts.checks
-            && sha == head
+            && sha == pins.head
         {
             detail["checks"] = checks;
         }
@@ -1363,15 +1363,24 @@ fn actions(viewer: &Value, item: &Value, merged: bool) -> Value {
     })
 }
 
-fn pull_pins(pull: &Value) -> Result<(&str, &str)> {
-    let head = text(&pull["head"], "sha");
-    let base = text(&pull["base"], "sha");
-    if head.is_empty() || base.is_empty() {
-        return Err(SessionError::unavailable(
-            "GitHub did not name the pull request's head and base",
-        ));
+/// The commits a pull request names, by which a read tells that it moved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PullPins<'a> {
+    head: &'a str,
+    base: &'a str,
+}
+
+impl<'a> PullPins<'a> {
+    fn of(pull: &'a Value) -> Result<Self> {
+        let head = text(&pull["head"], "sha");
+        let base = text(&pull["base"], "sha");
+        if head.is_empty() || base.is_empty() {
+            return Err(SessionError::unavailable(
+                "GitHub did not name the pull request's head and base",
+            ));
+        }
+        Ok(Self { head, base })
     }
-    Ok((head, base))
 }
 
 fn branch(value: &Value) -> Value {

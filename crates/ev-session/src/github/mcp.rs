@@ -1,12 +1,14 @@
 //! Native session tools over the server's GitHub service.
-use super::{Access, Kind, OperationRequest, Service, WatchCache, writes};
-use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, nearest, tool_name};
-use serde::Deserialize;
+use super::{Access, Kind, PullPins, Service, WatchCache, writes};
+use arguments::{READS, ReadArgs, WRITES, read_args, write_args};
+use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::time::{Duration, Instant};
+
+mod arguments;
 
 const SERVER: &str = "ev_github";
 /// How often a watch looks again. A single-page poll makes seven repository
@@ -40,7 +42,6 @@ impl GithubMcp {
         self
     }
 
-    #[allow(clippy::too_many_lines)] // keep the read dispatch and its projections together
     async fn read(&self, tool: &str, a: &ReadArgs) -> crate::Result<Value> {
         let (owner, repo) = repository(&a.repository)?;
         let page = a.page.unwrap_or(1);
@@ -50,19 +51,15 @@ impl GithubMcp {
         match tool {
             "list_issues" => service.list(owner, repo, Kind::Issue, state, page).await,
             "list_pull_requests" => {
+                let head = a.head.as_deref();
                 service
-                    .list_filtered(owner, repo, Kind::Pull, state, page, a.head.as_deref())
+                    .list_filtered(owner, repo, Kind::Pull, state, page, head)
                     .await
             }
             "search_issues" => {
+                let query = a.query.as_deref().unwrap_or_default();
                 service
-                    .search_issues(
-                        owner,
-                        repo,
-                        a.query.as_deref().unwrap_or_default(),
-                        a.kind,
-                        page,
-                    )
+                    .search_issues(owner, repo, query, a.kind, page)
                     .await
             }
             "list_labels" => service.labels(owner, repo, page).await,
@@ -71,168 +68,9 @@ impl GithubMcp {
                 discussion(&mut result, a);
                 Ok(result)
             }
-            "get_pull_request" => {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-                let (access, mut result) = tokio::time::timeout_at(deadline, async {
-                    let access = service.access(owner, repo).await?;
-                    let result = if a.section.as_deref() == Some("status") {
-                        service.pull_status(&access, number).await?
-                    } else {
-                        service.pull_detail(&access, number).await?
-                    };
-                    Ok::<_, crate::SessionError>((access, result))
-                })
-                .await
-                .map_err(|_| crate::SessionError::unavailable(READ_DEADLINE))??;
-                if a.section.as_deref() == Some("status") {
-                    return Ok(result);
-                }
-                let compare = format!(
-                    "/compare/{}...{}",
-                    result["base_sha"].as_str().unwrap_or_default(),
-                    result["head_sha"].as_str().unwrap_or_default()
-                );
-                let key = format!("{} {} {compare}", access.credential, access.repository());
-                let cached = {
-                    let mut cache = crate::lock(&service.merge_bases);
-                    if cache.len() >= 128 && !cache.contains_key(&key) {
-                        cache.clear();
-                    }
-                    Arc::clone(cache.entry(key).or_default())
-                };
-                let compare_deadline =
-                    deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
-                let merge_base = tokio::time::timeout_at(
-                    compare_deadline,
-                    cached.get_or_try_init(|| async {
-                        let answer = service
-                            .get(
-                                &access,
-                                &compare,
-                                &[("per_page", "1".into())],
-                                "the pull request merge base",
-                            )
-                            .await?;
-                        answer.body["merge_base_commit"]["sha"]
-                            .as_str()
-                            .filter(|sha| !sha.is_empty())
-                            .map(str::to_owned)
-                            .ok_or_else(|| {
-                                crate::SessionError::unavailable(
-                                    "GitHub's compare response had no merge_base_commit.sha",
-                                )
-                            })
-                    }),
-                )
-                .await
-                .unwrap_or_else(|_| {
-                    Err(crate::SessionError::unavailable(
-                        "GitHub compare exceeded its deadline",
-                    ))
-                });
-                match merge_base {
-                    Ok(sha) => result["merge_base_sha"] = json!(sha),
-                    Err(error) => {
-                        result["merge_base_sha"] = Value::Null;
-                        result["merge_base_note"] = json!(ev_tools::cap_at(&error.message, 512));
-                    }
-                }
-                discussion(&mut result, a);
-                Ok(result)
-            }
-            "get_discussion_page" => {
-                let access = service.access(owner, repo).await?;
-                let section = a.section.as_deref().unwrap_or_default();
-                let path = match section {
-                    "comments" => format!("/issues/{number}/comments"),
-                    "reviews" => format!("/pulls/{number}/reviews"),
-                    "threads" => format!("/pulls/{number}/comments"),
-                    _ => return Err(crate::SessionError::invalid("unknown discussion section")),
-                };
-                let answer = fetch_discussion_page(service, &access, &path, page).await?;
-                let next = answer.next_page().filter(|next| *next > page);
-                let items: Vec<_> = discussion_rows(answer.body)?
-                    .iter()
-                    .map(|row| {
-                        let mut item = if section == "reviews" {
-                            super::review(row)
-                        } else {
-                            super::comment(row, &access.login)
-                        };
-                        if section == "threads" {
-                            for key in [
-                                "in_reply_to_id",
-                                "path",
-                                "side",
-                                "line",
-                                "start_line",
-                                "original_line",
-                                "commit_id",
-                                "original_commit_id",
-                            ] {
-                                item[key] = row[key].clone();
-                            }
-                        }
-                        trim_body(&mut item, 512, &mut false);
-                        item
-                    })
-                    .collect();
-                Ok(
-                    json!({"repository":a.repository,"number":number,"section":section,"page":page,"next":next,"items":items}),
-                )
-            }
-            "get_body" => {
-                let access = service.access(owner, repo).await?;
-                let path = match a.section.as_deref() {
-                    Some("issue") => format!("/issues/{number}"),
-                    Some("pull") => format!("/pulls/{number}"),
-                    Some("comments") => {
-                        format!("/issues/comments/{}", a.comment_id.unwrap_or_default())
-                    }
-                    Some("reviews") => format!(
-                        "/pulls/{number}/reviews/{}",
-                        a.comment_id.unwrap_or_default()
-                    ),
-                    Some("threads") => {
-                        format!("/pulls/comments/{}", a.comment_id.unwrap_or_default())
-                    }
-                    _ => return Err(crate::SessionError::invalid("unknown body section")),
-                };
-                let answer = service
-                    .get(&access, &path, &[], "the discussion item")
-                    .await?;
-                let body = match answer.body.get("body") {
-                    Some(Value::Null) => "",
-                    Some(Value::String(body)) => body,
-                    _ => {
-                        return Err(crate::SessionError::unavailable(
-                            "GitHub returned an unreadable body",
-                        ));
-                    }
-                };
-                let body = if a.section.as_deref() == Some("reviews") {
-                    super::strip_review_wrapper(body).to_owned()
-                } else {
-                    super::strip_marker(body)
-                };
-                // reviews carry no edit time, so the text names its own version.
-                let version = format!("{:x}", Sha256::digest(&body));
-                if a.body_version.as_ref().is_some_and(|v| *v != version) {
-                    return Err(crate::SessionError::conflict(
-                        "the body was edited since that window; read it again from offset 0",
-                    ));
-                }
-                let start = usize::try_from(a.offset.unwrap_or(0)).unwrap_or(usize::MAX);
-                if start > body.len() || !body.is_char_boundary(start) {
-                    return Err(crate::SessionError::invalid(
-                        "offset is not a UTF-8 boundary in this body",
-                    ));
-                }
-                let end = body.floor_char_boundary(start.saturating_add(8192).min(body.len()));
-                Ok(
-                    json!({"repository":a.repository,"body":&body[start..end],"offset":start,"next_offset":(end < body.len()).then_some(end),"body_version":version,"updated_at":answer.body["updated_at"]}),
-                )
-            }
+            "get_pull_request" => self.pull_request(owner, repo, number, a).await,
+            "get_discussion_page" => self.discussion_page(owner, repo, number, a).await,
+            "get_body" => self.body_window(owner, repo, number, a).await,
             "get_checks" => service.checks(owner, repo, number).await,
             "get_job_log" => {
                 let access = service.access(owner, repo).await?;
@@ -243,82 +81,297 @@ impl GithubMcp {
                     .observe_operation(owner, repo, a.operation_id.as_deref().unwrap_or_default())
                     .await
             }
-            "list_pull_files" => {
-                let mut result = service
-                    .pull_files(owner, repo, number, page, a.path.as_deref())
-                    .await?;
-                if let Some(items) = result["items"].as_array_mut() {
-                    for item in items {
-                        if a.patches != Some(true) && item["path"].as_str() != a.path.as_deref() {
-                            item.as_object_mut().expect("file row").remove("patch");
-                        }
-                    }
-                }
-                if a.patches == Some(true) && a.path.is_none() {
-                    fit_patches(&mut result)?;
-                }
-                Ok(result)
-            }
-            "watch_pull_request" => {
-                let deadline =
-                    Instant::now() + Duration::from_secs(a.wait_seconds.unwrap_or_default());
-                if a.seen.is_none() {
-                    self.pause(deadline).await;
-                }
-                let cache = Arc::new(Mutex::new(WatchCache::default()));
-                loop {
-                    let read = async {
-                        let access = service
-                            .access_with_refresh(
-                                owner,
-                                repo,
-                                service.settings()?,
-                                false,
-                                Some(cache.clone()),
-                            )
-                            .await?;
-                        self.watch(&access, number, a, deadline).await
-                    };
-                    let read = tokio::select! {
-                        biased;
-                        // only reads are dropped here, so nothing is left half done.
-                        () = self.yielded(), if a.seen.is_some() => return Ok(json!({
-                            "repository": a.repository, "number": number,
-                            "version": a.seen, "changed": null, "interrupted": true,
-                            "note": "New input ended the wait; the pull request was not read again.",
-                        })),
-                        read = read => read,
-                    };
-                    let last = a.seen.is_none() || Instant::now() >= deadline;
-                    match &read {
-                        Ok(now) if last || now["changed"] == true => return read,
-                        Err(error) if writes::definitive_error(error) => return read,
-                        Err(_) if last => {
-                            return crate::lock(&cache).wait_error().map_or(read, Err);
-                        }
-                        _ => {}
-                    }
-                    let blocked = {
-                        let mut cache = crate::lock(&cache);
-                        if read.is_ok() {
-                            cache.next_poll();
-                        }
-                        cache.blocked_until
-                    };
-                    let next = Instant::now() + WATCH_POLL;
-                    let next = next.max(blocked.unwrap_or(next));
-                    self.pause(deadline.min(next)).await;
-                    // Do not make a final probe while GitHub still says to wait.
-                    if blocked.is_some_and(|until| until >= deadline)
-                        && Instant::now() >= deadline
-                        && !(self.yields)()
-                    {
-                        return read
-                            .map_err(|error| crate::lock(&cache).wait_error().unwrap_or(error));
-                    }
-                }
-            }
+            "list_pull_files" => self.pull_files(owner, repo, number, a).await,
+            "watch_pull_request" => self.wait_for_change(owner, repo, number, a).await,
             _ => Err(crate::SessionError::invalid("unknown GitHub read")),
+        }
+    }
+
+    async fn pull_request(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        a: &ReadArgs,
+    ) -> crate::Result<Value> {
+        let service = &self.service;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let (access, mut result) = tokio::time::timeout_at(deadline, async {
+            let access = service.access(owner, repo).await?;
+            let result = if a.section.as_deref() == Some("status") {
+                service.pull_status(&access, number).await?
+            } else {
+                service.pull_detail(&access, number).await?
+            };
+            Ok::<_, crate::SessionError>((access, result))
+        })
+        .await
+        .map_err(|_| crate::SessionError::unavailable(READ_DEADLINE))??;
+        if a.section.as_deref() == Some("status") {
+            return Ok(result);
+        }
+        let merge_base = self.merge_base(&access, &result, deadline).await;
+        match merge_base {
+            Ok(sha) => result["merge_base_sha"] = json!(sha),
+            Err(error) => {
+                result["merge_base_sha"] = Value::Null;
+                result["merge_base_note"] = json!(ev_tools::cap_at(&error.message, 512));
+            }
+        }
+        discussion(&mut result, a);
+        Ok(result)
+    }
+
+    /// The commit a pull request's diff starts from, which it does not name.
+    async fn merge_base(
+        &self,
+        access: &Access,
+        pull: &Value,
+        deadline: tokio::time::Instant,
+    ) -> crate::Result<String> {
+        let service = &self.service;
+        let compare = format!(
+            "/compare/{}...{}",
+            pull["base_sha"].as_str().unwrap_or_default(),
+            pull["head_sha"].as_str().unwrap_or_default()
+        );
+        let key = format!("{} {} {compare}", access.credential, access.repository());
+        let cached = {
+            let mut cache = crate::lock(&service.merge_bases);
+            if cache.len() >= 128 && !cache.contains_key(&key) {
+                cache.clear();
+            }
+            Arc::clone(cache.entry(key).or_default())
+        };
+        let compare_deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+        tokio::time::timeout_at(
+            compare_deadline,
+            cached.get_or_try_init(|| async {
+                let answer = service
+                    .get(
+                        access,
+                        &compare,
+                        &[("per_page", "1".into())],
+                        "the pull request merge base",
+                    )
+                    .await?;
+                answer.body["merge_base_commit"]["sha"]
+                    .as_str()
+                    .filter(|sha| !sha.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        crate::SessionError::unavailable(
+                            "GitHub's compare response had no merge_base_commit.sha",
+                        )
+                    })
+            }),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::SessionError::unavailable(
+                "GitHub compare exceeded its deadline",
+            ))
+        })
+        .cloned()
+    }
+
+    async fn discussion_page(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        a: &ReadArgs,
+    ) -> crate::Result<Value> {
+        let service = &self.service;
+        let page = a.page.unwrap_or(1);
+        let access = service.access(owner, repo).await?;
+        let section = a.section.as_deref().unwrap_or_default();
+        let path = match section {
+            "comments" => format!("/issues/{number}/comments"),
+            "reviews" => format!("/pulls/{number}/reviews"),
+            "threads" => format!("/pulls/{number}/comments"),
+            _ => return Err(crate::SessionError::invalid("unknown discussion section")),
+        };
+        let answer = fetch_discussion_page(service, &access, &path, page).await?;
+        let next = answer.next_page().filter(|next| *next > page);
+        let items: Vec<_> = discussion_rows(answer.body)?
+            .iter()
+            .map(|row| {
+                let mut item = if section == "reviews" {
+                    super::review(row)
+                } else {
+                    super::comment(row, &access.login)
+                };
+                if section == "threads" {
+                    for key in [
+                        "in_reply_to_id",
+                        "path",
+                        "side",
+                        "line",
+                        "start_line",
+                        "original_line",
+                        "commit_id",
+                        "original_commit_id",
+                    ] {
+                        item[key] = row[key].clone();
+                    }
+                }
+                trim_body(&mut item, 512, &mut false);
+                item
+            })
+            .collect();
+        Ok(
+            json!({"repository":a.repository,"number":number,"section":section,"page":page,"next":next,"items":items}),
+        )
+    }
+
+    async fn body_window(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        a: &ReadArgs,
+    ) -> crate::Result<Value> {
+        let service = &self.service;
+        let access = service.access(owner, repo).await?;
+        let path = match a.section.as_deref() {
+            Some("issue") => format!("/issues/{number}"),
+            Some("pull") => format!("/pulls/{number}"),
+            Some("comments") => {
+                format!("/issues/comments/{}", a.comment_id.unwrap_or_default())
+            }
+            Some("reviews") => format!(
+                "/pulls/{number}/reviews/{}",
+                a.comment_id.unwrap_or_default()
+            ),
+            Some("threads") => {
+                format!("/pulls/comments/{}", a.comment_id.unwrap_or_default())
+            }
+            _ => return Err(crate::SessionError::invalid("unknown body section")),
+        };
+        let answer = service
+            .get(&access, &path, &[], "the discussion item")
+            .await?;
+        let body = match answer.body.get("body") {
+            Some(Value::Null) => "",
+            Some(Value::String(body)) => body,
+            _ => {
+                return Err(crate::SessionError::unavailable(
+                    "GitHub returned an unreadable body",
+                ));
+            }
+        };
+        let body = if a.section.as_deref() == Some("reviews") {
+            super::strip_review_wrapper(body).to_owned()
+        } else {
+            super::strip_marker(body)
+        };
+        // reviews carry no edit time, so the text names its own version.
+        let version = format!("{:x}", Sha256::digest(&body));
+        if a.body_version.as_ref().is_some_and(|v| *v != version) {
+            return Err(crate::SessionError::conflict(
+                "the body was edited since that window; read it again from offset 0",
+            ));
+        }
+        let start = usize::try_from(a.offset.unwrap_or(0)).unwrap_or(usize::MAX);
+        if start > body.len() || !body.is_char_boundary(start) {
+            return Err(crate::SessionError::invalid(
+                "offset is not a UTF-8 boundary in this body",
+            ));
+        }
+        let end = body.floor_char_boundary(start.saturating_add(8192).min(body.len()));
+        Ok(
+            json!({"repository":a.repository,"body":&body[start..end],"offset":start,"next_offset":(end < body.len()).then_some(end),"body_version":version,"updated_at":answer.body["updated_at"]}),
+        )
+    }
+
+    async fn pull_files(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        a: &ReadArgs,
+    ) -> crate::Result<Value> {
+        let service = &self.service;
+        let mut result = service
+            .pull_files(owner, repo, number, a.page.unwrap_or(1), a.path.as_deref())
+            .await?;
+        if let Some(items) = result["items"].as_array_mut() {
+            for item in items {
+                if a.patches != Some(true) && item["path"].as_str() != a.path.as_deref() {
+                    item.as_object_mut().expect("file row").remove("patch");
+                }
+            }
+        }
+        if a.patches == Some(true) && a.path.is_none() {
+            fit_patches(&mut result)?;
+        }
+        Ok(result)
+    }
+
+    /// Watch a pull request until it differs from the version `a` has seen.
+    async fn wait_for_change(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        a: &ReadArgs,
+    ) -> crate::Result<Value> {
+        let service = &self.service;
+        let deadline = Instant::now() + Duration::from_secs(a.wait_seconds.unwrap_or_default());
+        if a.seen.is_none() {
+            self.pause(deadline).await;
+        }
+        let cache = Arc::new(Mutex::new(WatchCache::default()));
+        loop {
+            let read = async {
+                let access = service
+                    .access_with_refresh(
+                        owner,
+                        repo,
+                        service.settings()?,
+                        false,
+                        Some(cache.clone()),
+                    )
+                    .await?;
+                self.watch(&access, number, a, deadline).await
+            };
+            let read = tokio::select! {
+                biased;
+                // only reads are dropped here, so nothing is left half done.
+                () = self.yielded(), if a.seen.is_some() => return Ok(json!({
+                    "repository": a.repository, "number": number,
+                    "version": a.seen, "changed": null, "interrupted": true,
+                    "note": "New input ended the wait; the pull request was not read again.",
+                })),
+                read = read => read,
+            };
+            let last = a.seen.is_none() || Instant::now() >= deadline;
+            match &read {
+                Ok(now) if last || now["changed"] == true => return read,
+                Err(error) if writes::definitive_error(error) => return read,
+                Err(_) if last => {
+                    return crate::lock(&cache).wait_error().map_or(read, Err);
+                }
+                _ => {}
+            }
+            let blocked = {
+                let mut cache = crate::lock(&cache);
+                if read.is_ok() {
+                    cache.next_poll();
+                }
+                cache.blocked_until
+            };
+            let next = Instant::now() + WATCH_POLL;
+            let next = next.max(blocked.unwrap_or(next));
+            self.pause(deadline.min(next)).await;
+            // Do not make a final probe while GitHub still says to wait.
+            if blocked.is_some_and(|until| until >= deadline)
+                && Instant::now() >= deadline
+                && !(self.yields)()
+            {
+                return read.map_err(|error| crate::lock(&cache).wait_error().unwrap_or(error));
+            }
         }
     }
 
@@ -352,7 +405,7 @@ impl GithubMcp {
         let service = &self.service;
         let path = format!("/pulls/{number}");
         let pull = service.get(access, &path, &[], "the pull request").await?;
-        let pins = super::pull_pins(&pull.body)?;
+        let pins = PullPins::of(&pull.body)?;
         let conversations = format!("/issues/{number}/comments");
         let reviews = format!("{path}/reviews");
         let inline = format!("{path}/comments");
@@ -363,7 +416,7 @@ impl GithubMcp {
             service.checks_for_head(
                 access,
                 number,
-                pins.0,
+                pins.head,
                 false,
                 args.seen.as_ref().map(|_| deadline)
             ),
@@ -387,7 +440,7 @@ impl GithubMcp {
         if changed == Some(false) {
             let mut same = json!({
                 "repository": access.repository(), "number": number, "changed": false,
-                "version": version, "head_sha": pins.0, "base_sha": pins.1,
+                "version": version, "head_sha": pins.head, "base_sha": pins.base,
                 "checks": checks["summary"], "observed_at": crate::now(),
             });
             // `partial` alone does not say which source could not be read.
@@ -403,7 +456,7 @@ impl GithubMcp {
         item["mergeable_state"] = pull.body["mergeable_state"].clone();
         let mut result = json!({
             "repository": access.repository(), "item": item,
-            "head_sha": pins.0, "base_sha": pins.1, "observed_at": crate::now(), "checks": checks,
+            "head_sha": pins.head, "base_sha": pins.base, "observed_at": crate::now(), "checks": checks,
             "comments": comments.rows.iter().map(|row| super::comment(row, &access.login)).collect::<Vec<_>>(),
             "reviews": reviews.rows.iter().map(super::review).collect::<Vec<_>>(),
             "threads": super::capture::threads(&inline.rows, &access.login, &[], false),
@@ -532,569 +585,19 @@ fn repository(full: &str) -> crate::Result<(&str, &str)> {
         .ok_or_else(|| crate::SessionError::invalid("repository must be owner/name"))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReadArgs {
-    repository: String,
-    query: Option<String>,
-    kind: Option<Kind>,
-    number: Option<u64>,
-    page: Option<u32>,
-    state: Option<String>,
-    head: Option<String>,
-    path: Option<String>,
-    patches: Option<bool>,
-    job_id: Option<u64>,
-    comment_id: Option<u64>,
-    offset: Option<u64>,
-    before: Option<u64>,
-    body_version: Option<String>,
-    operation_id: Option<String>,
-    wait_seconds: Option<u64>,
-    seen: Option<String>,
-    section: Option<String>,
-}
-
-type Read = (
-    &'static str,
-    &'static str,
-    &'static [&'static str],
-    &'static [&'static str],
-);
-const READS: &[Read] = &[
-    (
-        "get_discussion_page",
-        "Read a live GitHub discussion page, including beyond an incomplete snapshot: comments, reviews, or threads (raw inline comment rows). Follow next; use get_body for full text.",
-        &["number", "section", "page"],
-        &["number", "section"],
-    ),
-    (
-        "get_body",
-        "Read a body in UTF-8 byte windows. For issue or pull provide number; for comments or threads provide comment_id; for reviews provide both. For remaining text pass next_offset back as offset, with body_version; an edited body is refused, so start again.",
-        &["section", "number", "comment_id", "offset", "body_version"],
-        &["section"],
-    ),
-    (
-        "list_issues",
-        "List one page of repository issues (not PRs).",
-        &["state", "page"],
-        &[],
-    ),
-    (
-        "list_pull_requests",
-        "List PRs, optionally filtered by head (owner:branch).",
-        &["state", "page", "head"],
-        &[],
-    ),
-    (
-        "search_issues",
-        "Search one repository's issues and pull requests (both unless kind is set) with GitHub syntax: words, exact phrases, and qualifiers like is:open, author:, label:, in:title, and sort:updated-desc. The repository sets the scope: omit org:, user:, and any repo: that names another repository.",
-        &["query", "kind", "page"],
-        &["query"],
-    ),
-    (
-        "list_labels",
-        "List one page of repository GitHub labels.",
-        &["page"],
-        &[],
-    ),
-    (
-        "get_issue",
-        "Get an issue and its top-level comments. Set section to comments and page through earlier activity.",
-        &["number", "section", "page"],
-        &["number"],
-    ),
-    (
-        "get_pull_request",
-        "Get a PR with head_sha, merge_base_sha, and base_sha (GitHub’s recorded base SHA, not necessarily the live branch tip or merge base), the target branch at item.base.ref, repository merge_methods, mergeability (null while unknown), and recent discussion. Page through comments, reviews, or threads, or use section=status for review, merge and check status without discussion.",
-        &["number", "section", "page"],
-        &["number"],
-    ),
-    (
-        "list_pull_files",
-        "List a page of PR changed files. base_sha is GitHub’s recorded base SHA, not necessarily the live branch tip or merge base. With path, search all pages and return only that file with its patch (patches may also be true), or report that it did not change. Set patches to include every patch on that page that fits the reply; read one marked omitted by its exact path, and one marked too_large from the checkout.",
-        &["number", "page", "path", "patches"],
-        &["number"],
-    ),
-    (
-        "get_checks",
-        "Get check runs and commit statuses for a PR head, with Actions job attempts when available. Check coverage and verify the SHA. This does not prove branch protection requirements.",
-        &["number"],
-        &["number"],
-    ),
-    (
-        "get_job_log",
-        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Its text enters the model context and session journal.",
-        &["job_id", "offset", "before"],
-        &["job_id"],
-    ),
-    (
-        "get_operation",
-        "Observe an earlier GitHub operation by operation ID in its repository. Never dispatches writes. Unknown does not mean nothing was sent.",
-        &["operation_id"],
-        &["operation_id"],
-    ),
-    (
-        "watch_pull_request",
-        "Read PR discussion and checks for its pinned head, with a version of what they show. Pass that version back as seen, with wait_seconds, to wait in this one call until something changes: a push, a comment or review, a conflict, a failed check, or all checks passing. changed: false means nothing did. New input from the user ends the wait at once, with interrupted: true and no fresh read. Do not infer branch protection or merge readiness. No background work.",
-        &["number", "wait_seconds", "seen"],
-        &["number"],
-    ),
-];
-
-const WRITES: &[(&str, &str, &str)] = &[
-    ("create_issue", "issue.create", "Create an issue"),
-    (
-        "update_issue",
-        "issue.update",
-        "Edit or change the state of an issue",
-    ),
-    (
-        "create_pull_request",
-        "pull.create",
-        "Create a PR from an already-pushed branch; does not push",
-    ),
-    (
-        "update_pull_request",
-        "pull.update",
-        "Edit or change the state of a PR; does not merge",
-    ),
-    (
-        "merge_pull_request",
-        "pull.merge",
-        "Merge a PR only when the user asked for a merge. Marks a draft ready first. Set head_sha to the head SHA you checked and base to the target branch from get_pull_request. Omit checks or set it to any to merge without reading checks. Use passed when the user asked to merge once checks pass. GitHub guarantees the head, not the base. ev checks the base just before sending and again after a successful merge, and reports a different or unverified base. GitHub refuses a method the repository does not allow",
-    ),
-    (
-        "post_comment",
-        "comment.create",
-        "Post a top-level issue or PR conversation comment",
-    ),
-    (
-        "update_comment",
-        "comment.update",
-        "Edit an existing top-level issue or PR conversation comment",
-    ),
-    (
-        "submit_review",
-        "review.create",
-        "Submit a formal PR review at head_sha, with its inline comments in one write. Inline comments also need base_sha. Refused if the head or that base changed, or if a comment is outside the diff",
-    ),
-    (
-        "post_inline_comment",
-        "review_comment.create",
-        "Post an inline PR review comment at a pinned diff line",
-    ),
-    (
-        "reply_to_review_thread",
-        "review_comment.reply",
-        "Reply to an inline PR review comment; does not resolve the thread",
-    ),
-    (
-        "set_thread_resolution",
-        "review_thread.set_resolution",
-        "Resolve or reopen a PR review thread by its root comment_id",
-    ),
-    (
-        "update_issue_labels",
-        "issue.labels.update",
-        "Add or remove labels on an issue or PR",
-    ),
-    (
-        "mark_pull_ready",
-        "pull.mark_ready",
-        "Mark a draft PR ready for review; does not request reviewers",
-    ),
-];
-
-fn property(name: &str) -> Value {
-    match name {
-        "number" | "job_id" | "line" | "comment_id" | "page" => {
-            json!({"type":"integer","minimum":1})
-        }
-        "offset" | "before" => json!({"type":"integer","minimum":0}),
-        "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":MAX_WAIT_SECONDS}),
-        "seen" => {
-            json!({"type":"string","description":"The version an earlier watch of this PR gave. The wait ends as soon as it differs."})
-        }
-        "draft" | "resolved" | "patches" => json!({"type":"boolean"}),
-        "labels" | "add" | "remove" => json!({"type":"array","items":{"type":"string"}}),
-        "operation_id" => {
-            json!({"type":"string","pattern":"^[0-9a-f]{32}$","description":"32 lowercase hex characters. Keep this ID for status lookup; never change it to retry an uncertain write."})
-        }
-        "repository" => {
-            json!({"type":"string","description":"An allowed repository as owner/name."})
-        }
-        "expect" => {
-            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"additionalProperties":false})
-        }
-        "section" => {
-            json!({"type":"string","enum":["issue","pull","comments","reviews","threads"]})
-        }
-        "kind" => json!({"type":"string","enum":["issue","pull"]}),
-        "side" => json!({"type":"string","enum":["LEFT","RIGHT"]}),
-        "comments" => {
-            json!({"type":"array","minItems":1,"description":"Inline comments on source lines of the diff: RIGHT for added or unchanged lines, LEFT for deleted ones. start_line begins a range that ends at line, in one hunk.","items":{"type":"object","additionalProperties":false,"required":["path","side","line","body"],"properties":{"path":property("path"),"side":property("side"),"start_line":property("line"),"line":property("line"),"body":property("body")}}})
-        }
-        "base_sha" => {
-            json!({"type":"string","description":"The base_sha list_pull_files gave with the diff. Required with comments."})
-        }
-        "event" => json!({"type":"string","enum":["COMMENT","APPROVE","REQUEST_CHANGES"]}),
-        "checks" => json!({"type":"string","enum":["passed","any"]}),
-        "merge_method" => json!({"type":"string","enum":writes::merge::METHODS}),
-        _ => json!({"type":"string"}),
-    }
-}
-
-fn definition(
-    tool: &str,
-    description: String,
-    fields: &[&str],
-    required: &[&str],
-    write: bool,
-) -> ToolDefinition {
-    let common = if write {
-        &["repository", "operation_id"][..]
-    } else {
-        &["repository"][..]
-    };
-    let mut properties: Map<_, _> = common
-        .iter()
-        .chain(fields)
-        .map(|&key| (key.into(), property(key)))
-        .collect();
-    if fields.contains(&"section") {
-        properties.get_mut("section").expect("section property")["enum"] = section_choices(tool);
-    }
-    let required: Vec<_> = std::iter::once("repository")
-        .chain(required.iter().copied())
-        .collect();
-    ToolDefinition {
-        name: tool_name(SERVER, tool),
-        description,
-        parameters: json!({"type":"object","additionalProperties":false,"required":required,"properties":properties}),
-    }
-}
-
-/// Fields a write still accepts but does not offer: the server fills them in.
-const UNADVERTISED: &[&str] = &[
-    "review_login",
-    "expected_login",
-    "pull_node_id",
-    "viewer_node_id",
-    "thread_id",
-];
-
-fn write_schema(kind: &str) -> (Vec<&str>, Vec<&str>) {
-    let (fields, required) = writes::write_fields(kind).expect("write kind");
-    let visible = |keys: &[&'static str]| {
-        keys.iter()
-            .filter_map(|&key| match key {
-                "commit_id" => Some("head_sha"),
-                key if UNADVERTISED.contains(&key) => None,
-                "number" if kind == "review_thread.set_resolution" => None,
-                _ => Some(key),
-            })
-            .collect::<Vec<_>>()
-    };
-    (visible(fields), visible(required))
-}
-
-fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
-    let tool = WRITES
-        .iter()
-        .find(|row| row.1 == kind)
-        .expect("write kind")
-        .0;
-    let keys = argument_object(tool, args)?;
-    let result = (|| -> Result<_> {
-        let mut args = keys.clone();
-        let repo: String = serde_json::from_value(args.remove("repository").unwrap_or_default())?;
-        repository(&repo).map_err(|e| Error::Message(e.to_string()))?;
-        if args.contains_key("id") || args.contains_key("kind") {
-            return Err(Error::Message(
-                "use operation_id; the tool selects the write kind".into(),
-            ));
-        }
-        if args.contains_key("commit_id") {
-            return Err(Error::Message("unknown argument commit_id".into()));
-        }
-        if let Some(head) = args.remove("head_sha") {
-            args.insert("commit_id".into(), head);
-        }
-        let id = args
-            .remove("operation_id")
-            .unwrap_or_else(|| json!(crate::new_id()));
-        args.insert("id".into(), id);
-        args.insert("kind".into(), json!(kind));
-        let request = serde_json::from_value(Value::Object(args))
-            .map_err(|_| Error::Message("an argument does not match the tool schema".into()))?;
-        writes::validate(&request).map_err(|e| Error::Message(e.to_string()))?;
-        Ok((repo, request))
-    })();
-    result.map_err(|error| {
-        // Diagnose invalid requests without making the schema a second admission gate.
-        let (fields, required) = write_schema(kind);
-        let mut keys = keys.clone();
-        keys.retain(|key, _| !UNADVERTISED.contains(&key.as_str()));
-        let mut errors = field_errors(tool, &keys, &fields, &required, true);
-        if errors.is_empty() {
-            errors.push(error.to_string().replace("commit_id", "head_sha"));
-        }
-        argument_error(tool, &errors)
-    })
-}
-
-fn section_choices(tool: &str) -> Value {
-    match tool {
-        "get_issue" => json!(["comments"]),
-        "get_pull_request" => json!(["comments", "reviews", "threads", "status"]),
-        "get_body" => json!(["issue", "pull", "comments", "reviews", "threads"]),
-        _ => json!(["comments", "reviews", "threads"]),
-    }
-}
-
-fn argument_error(tool: &str, errors: &[String]) -> Error {
-    Error::Message(format!(
-        "Nothing was sent; retry {} with corrected arguments:\n{}",
-        tool_name(SERVER, tool),
-        errors.join("; ")
-    ))
-}
-
-fn argument_object<'a>(tool: &str, args: &'a Value) -> Result<&'a Map<String, Value>> {
-    args.as_object().ok_or_else(|| {
-        argument_error(
-            tool,
-            &["arguments must be an object, e.g. {\"repository\":\"owner/name\"}".into()],
-        )
-    })
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one shared argument contract for reads and writes"
-)]
-fn field_errors(
-    tool: &str,
-    keys: &Map<String, Value>,
-    fields: &[&str],
-    needs: &[&str],
-    write: bool,
-) -> Vec<String> {
-    let common = if write {
-        &["repository", "operation_id"][..]
-    } else {
-        &["repository"][..]
-    };
-    let allowed = || common.iter().chain(fields).copied();
-    let required = || std::iter::once("repository").chain(needs.iter().copied());
-    let mut errors = Vec::new();
-    for (key, value) in keys {
-        if !allowed().any(|name| name == key) {
-            errors.push(format!(
-                "unknown field {key:?}; did you mean {:?}?",
-                nearest(key, allowed()).unwrap_or_default()
-            ));
-            continue;
-        }
-        if value.is_null() && !required().any(|name| name == key) {
-            continue;
-        }
-        let schema = property(key);
-        let got = || match value {
-            Value::Array(_) => "an array".into(),
-            Value::Object(_) => "an object".into(),
-            Value::String(_) if matches!(key.as_str(), "body" | "title") => {
-                "text (not echoed)".into()
-            }
-            Value::String(s) => format!("{:?}", ev_tools::cap_at(s, 96)),
-            _ => value.to_string(),
-        };
-        let expected = match key.as_str() {
-            "repository" if value.as_str().is_none_or(|s| repository(s).is_err()) => {
-                Some("owner/name".into())
-            }
-            "kind" | "section" | "merge_method" | "checks" | "side" | "event" => {
-                let choices = if key == "section" {
-                    section_choices(tool)
-                } else {
-                    schema["enum"].clone()
-                };
-                (!choices.as_array().expect("choices").contains(value)).then(|| {
-                    format!(
-                        "one of {choices}; nearest is {:?}",
-                        nearest(
-                            value.as_str().unwrap_or_default(),
-                            choices.as_array().unwrap().iter().filter_map(Value::as_str)
-                        )
-                        .unwrap_or_default()
-                    )
-                })
-            }
-            "head_sha" | "base_sha"
-                if !value
-                    .as_str()
-                    .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())) =>
-            {
-                Some("a full 40-character hexadecimal commit SHA".into())
-            }
-            "base" | "head" | "title" if value.as_str().is_none_or(|s| s.trim().is_empty()) => {
-                Some("nonempty text".into())
-            }
-            "operation_id"
-                if !value.as_str().is_some_and(|s| {
-                    s.len() == 32
-                        && s.bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                }) =>
-            {
-                Some("32 lowercase hex characters".into())
-            }
-            _ => match schema["type"].as_str() {
-                Some("integer") => {
-                    let min = schema["minimum"].as_u64().unwrap_or(0);
-                    let max = schema["maximum"].as_u64().unwrap_or(if key == "page" {
-                        u64::from(u32::MAX)
-                    } else {
-                        u64::MAX
-                    });
-                    (!value.as_u64().is_some_and(|n| (min..=max).contains(&n)))
-                        .then(|| format!("an integer in {min}..={max}"))
-                }
-                Some("string") if !value.is_string() => Some("a string".into()),
-                Some("boolean") if !value.is_boolean() => Some("true or false".into()),
-                Some("array")
-                    if !value.as_array().is_some_and(|rows| {
-                        let item_type = schema["items"]["type"].as_str();
-                        (schema["minItems"].is_null() || !rows.is_empty())
-                            && rows.iter().all(|row| {
-                                if item_type == Some("object") {
-                                    row.is_object()
-                                } else {
-                                    row.is_string()
-                                }
-                            })
-                    }) =>
-                {
-                    Some(format!(
-                        "an array of {} values matching the tool schema",
-                        schema["items"]["type"].as_str().unwrap_or("valid")
-                    ))
-                }
-                Some("object") if !value.is_object() => Some("an object".into()),
-                _ => None,
-            },
-        };
-        if let Some(expected) = expected {
-            errors.push(format!("{key} received {}; use {expected}", got()));
-        }
-    }
-    for key in required() {
-        if !keys.contains_key(key) {
-            let schema = property(key);
-            let expected = match key {
-                "repository" => "owner/name".into(),
-                "operation_id" => "32 lowercase hex characters".into(),
-                "section" => section_choices(tool).to_string(),
-                "head_sha" => "a full 40-character head SHA".into(),
-                "base" => "the target branch from get_pull_request".into(),
-                _ if schema["enum"].is_array() => schema["enum"].to_string(),
-                _ => schema["type"].as_str().unwrap_or("a valid value").into(),
-            };
-            errors.push(format!("{key} is missing; supply {expected}"));
-        }
-    }
-    errors
-}
-
-fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
-    let (_, _, fields, required) = READS.iter().find(|r| r.0 == tool).ok_or_else(|| {
-        Error::Message(format!(
-            "Unknown GitHub tool {tool:?}; nothing was sent. Use {}",
-            nearest(
-                tool,
-                READS.iter().map(|r| r.0).chain(WRITES.iter().map(|w| w.0))
-            )
-            .unwrap_or_default()
-        ))
-    })?;
-    let keys = argument_object(tool, args)?;
-    let mut errors = field_errors(tool, keys, fields, required, false);
-    let present = |key| keys.get(key).is_some_and(|v| !v.is_null());
-    let section = keys.get("section").and_then(Value::as_str);
-    if tool == "get_body" {
-        match section {
-            Some("issue" | "pull" | "reviews") if !present("number") => {
-                errors.push("number is missing; supply the issue or pull request number".into());
-            }
-            _ => (),
-        }
-        match section {
-            Some("comments" | "threads" | "reviews") if !present("comment_id") => {
-                errors.push("comment_id is missing; supply the comment or review ID".into());
-            }
-            Some("issue" | "pull") if present("comment_id") => {
-                errors.push("comment_id is not accepted for section issue or pull; omit it".into());
-            }
-            _ => (),
-        }
-        if matches!(section, Some("comments" | "threads")) && present("number") {
-            errors.push("number is not accepted for section comments or threads; omit it".into());
-        }
-        if keys
-            .get("offset")
-            .and_then(Value::as_u64)
-            .is_some_and(|n| n > 0)
-            && !present("body_version")
-        {
-            errors.push(
-                "body_version is missing; use the version from offset=0, or restart at offset=0"
-                    .into(),
-            );
-        }
-    }
-    if matches!(tool, "get_issue" | "get_pull_request")
-        && keys
-            .get("page")
-            .and_then(Value::as_u64)
-            .is_some_and(|n| n > 1)
-        && !present("section")
-    {
-        errors.push(format!(
-            "section is missing for page > 1; use one of {}",
-            section_choices(tool)
-        ));
-    }
-    if present("offset") && present("before") {
-        errors.push("offset and before were both supplied; omit one".into());
-    }
-    if !errors.is_empty() {
-        return Err(argument_error(tool, &errors));
-    }
-    Ok(serde_json::from_value(args.clone())?)
-}
-
 impl Builtin for GithubMcp {
     fn name(&self) -> &'static str {
         SERVER
     }
 
     fn tools(&self) -> BTreeMap<String, ToolDefinition> {
-        let mut tools = BTreeMap::new();
-        for &(tool, description, fields, required) in READS {
-            tools.insert(
-                tool.into(),
-                definition(tool, description.into(), fields, required, false),
-            );
-        }
-        for &(tool, kind, description) in WRITES {
-            let (fields, required) = write_schema(kind);
-            tools.insert(
-                tool.into(),
-                definition(tool, description.into(), &fields, &required, true),
-            );
-        }
-        tools
+        let reads = READS
+            .iter()
+            .map(|tool| (tool.name.into(), tool.definition()));
+        let writes = WRITES
+            .iter()
+            .map(|tool| (tool.name.into(), tool.definition()));
+        reads.chain(writes).collect()
     }
 
     fn independent_read(&self, tool: &str) -> bool {
@@ -1102,9 +605,9 @@ impl Builtin for GithubMcp {
     }
 
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
-        if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
-            return write_args(args, kind)
-                .map(|(repo, _)| Some(format!("{description} in {repo}")));
+        if let Some(write) = WRITES.iter().find(|write| write.name == tool) {
+            return write_args(args, write)
+                .map(|(repo, _)| Some(format!("{} in {repo}", write.description)));
         }
         read_args(tool, args).map(|_| None)
     }
@@ -1124,8 +627,8 @@ impl Builtin for GithubMcp {
             })
             .as_ref()
             .map_err(|error| Error::Message(error.to_string()))?;
-        let value = if let Some(&(_, kind, _)) = WRITES.iter().find(|entry| entry.0 == tool) {
-            let (repo, request) = write_args(args, kind)?;
+        let value = if let Some(write) = WRITES.iter().find(|write| write.name == tool) {
+            let (repo, request) = write_args(args, write)?;
             let (owner, name) = repository(&repo).map_err(|e| Error::Message(e.to_string()))?;
             let id = request.id.clone();
             let number = request.number;
@@ -1376,6 +879,14 @@ mod tests {
     const PULL: &str = "/repos/o/r/pulls/3";
     const MERGE: &str = "/repos/o/r/pulls/3/merge";
     const COMMENT: &str = "/repos/o/r/issues/7/comments";
+
+    fn read_tool(name: &str) -> &'static arguments::ReadTool {
+        READS.iter().find(|tool| tool.name == name).unwrap()
+    }
+
+    fn write_tool(name: &str) -> &'static arguments::WriteTool {
+        WRITES.iter().find(|tool| tool.name == name).unwrap()
+    }
 
     #[test]
     fn slim_tool_schema() {
@@ -1926,9 +1437,7 @@ mod tests {
         }
         for tool in ["get_issue", "get_pull_request"] {
             let choices =
-                definition(tool, String::new(), &["section"], &[], false).parameters["properties"]
-                    ["section"]["enum"]
-                    .clone();
+                read_tool(tool).definition().parameters["properties"]["section"]["enum"].clone();
             assert_eq!(
                 choices,
                 if tool == "get_issue" {
@@ -2013,8 +1522,7 @@ mod tests {
 
     #[test]
     fn merge_checks_are_optional_in_schema_and_arguments() {
-        let (fields, required) = writes::write_fields("pull.merge").unwrap();
-        let spec = definition("merge_pull_request", String::new(), fields, required, true);
+        let spec = write_tool("merge_pull_request").definition();
         assert_eq!(
             spec.parameters["properties"]["checks"]["enum"],
             json!(["passed", "any"])
@@ -2027,21 +1535,27 @@ mod tests {
         );
         let mut args = merge_args();
         args.as_object_mut().unwrap().remove("checks");
-        assert_eq!(write_args(&args, "pull.merge").unwrap().1.checks, None);
+        assert_eq!(
+            write_args(&args, write_tool("merge_pull_request"))
+                .unwrap()
+                .1
+                .checks,
+            None
+        );
         args["checks"] = json!("invalid");
-        assert!(write_args(&args, "pull.merge").is_err());
+        assert!(write_args(&args, write_tool("merge_pull_request")).is_err());
     }
 
     #[test]
     fn write_accepts_unused_null_fields_as_before() {
         let args = json!({"repository":"o/r","operation_id":"ab".repeat(16),
             "number":3,"body":"hello","draft":null});
-        assert!(write_args(&args, "comment.create").is_ok());
+        assert!(write_args(&args, write_tool("post_comment")).is_ok());
     }
 
     #[test]
     fn merge_arguments_report_all_errors_before_dispatch() {
-        let error = write_args(&json!({"repository":"o/r","operation_id":"ab".repeat(16), "number":3, "head_sha":"short", "base":"main", "merge_method":"sqash"}), "pull.merge").err().unwrap().to_string();
+        let error = write_args(&json!({"repository":"o/r","operation_id":"ab".repeat(16), "number":3, "head_sha":"short", "base":"main", "merge_method":"sqash"}), write_tool("merge_pull_request")).err().unwrap().to_string();
         for phrase in [
             "Nothing was sent",
             "merge_pull_request",
@@ -2058,9 +1572,9 @@ mod tests {
     fn merge_tool_rejects_commit_id() {
         let mut args = merge_args();
         args["commit_id"] = args["head_sha"].clone();
-        assert!(write_args(&args, "pull.merge").is_err());
+        assert!(write_args(&args, write_tool("merge_pull_request")).is_err());
         args.as_object_mut().unwrap().remove("head_sha");
-        assert!(write_args(&args, "pull.merge").is_err());
+        assert!(write_args(&args, write_tool("merge_pull_request")).is_err());
     }
 
     fn held_write_fixture() -> Fixture {

@@ -133,8 +133,9 @@ impl Service {
         })
     }
 
-    /// The base and head commits a pull request names now.
-    pub async fn pins(&self, url: &str) -> Result<(String, String)> {
+    /// Whether the pull request at `url` still names the commits `captured`
+    /// has.
+    pub(crate) async fn is_current(&self, url: &str, captured: &Captured) -> Result<bool> {
         let pull = self.pull_ref(url)?;
         let access = self.access(&pull.owner, &pull.name).await?;
         let detail = self
@@ -146,10 +147,8 @@ impl Service {
             )
             .await?
             .body;
-        Ok((
-            text(&detail["base"], "sha").to_owned(),
-            text(&detail["head"], "sha").to_owned(),
-        ))
+        Ok(text(&detail["head"], "sha") == captured.head_sha
+            && text(&detail["base"], "sha") == captured.base_sha)
     }
 
     fn pull_ref(&self, url: &str) -> Result<PullRef> {

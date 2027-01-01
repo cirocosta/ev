@@ -2,7 +2,7 @@
 //! before a person is asked, and again just before the request.
 use super::files::File;
 use super::writes::{positive_number, valid_path};
-use super::{Access, OperationRequest, Service, pull_pins, text};
+use super::{Access, OperationRequest, PullPins, Service, text};
 use crate::{Result, SessionError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -211,9 +211,9 @@ impl Service {
         if request.comments.is_none() && request.base_sha.is_none() {
             return Ok(());
         }
-        let pins = pull_pins(&pull.body)?;
-        if Some(pins.1) != request.base_sha.as_deref() {
-            *current = json!({"head_sha": head, "base_sha": pins.1});
+        let pins = PullPins::of(&pull.body)?;
+        if Some(pins.base) != request.base_sha.as_deref() {
+            *current = json!({"head_sha": head, "base_sha": pins.base});
             return Err(SessionError::conflict(
                 "the pull request's base changed since its diff was reviewed; read list_pull_files again; nothing was sent",
             ));
@@ -221,7 +221,7 @@ impl Service {
         if let Some(comments) = &request.comments {
             self.check_anchors(access, &path, comments).await?;
             let after = self.get(access, &path, &[], "the pull request").await?;
-            if text(&after.body, "state") != "open" || pull_pins(&after.body)? != pins {
+            if text(&after.body, "state") != "open" || PullPins::of(&after.body)? != pins {
                 return Err(SessionError::conflict(
                     "the pull request changed while its diff was read; nothing was sent",
                 ));
