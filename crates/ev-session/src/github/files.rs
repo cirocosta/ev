@@ -1,4 +1,4 @@
-use super::{Access, Answer, PullPins, Service, next_page, refusal, transport_error};
+use super::{Access, PullPins, Service, next_page, refusal, transport_error};
 use crate::{Result, SessionError};
 use reqwest::Method;
 use serde::Deserialize;
@@ -144,7 +144,7 @@ impl Service {
             .acquire_owned()
             .await
             .map_err(|_| SessionError::unavailable("GitHub file reads are unavailable"))?;
-        let (status, headers, bytes) = self
+        let answer = self
             .request_bytes(
                 &access.settings,
                 Method::GET,
@@ -156,16 +156,11 @@ impl Service {
             .map_err(transport_error)?;
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            if !status.is_success() {
-                let answer = Answer {
-                    status,
-                    headers,
-                    body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-                };
-                return Err(refusal(&answer, "changed files"));
+            if !answer.status.is_success() {
+                return Err(refusal(&answer.decode(), "changed files"));
             }
-            let next = next_page(&headers).filter(|next| *next > page);
-            let files: Vec<File> = serde_json::from_slice(&bytes).map_err(|_| {
+            let next = next_page(&answer.headers).filter(|next| *next > page);
+            let files: Vec<File> = serde_json::from_slice(&answer.bytes).map_err(|_| {
                 SessionError::unavailable("GitHub returned unreadable changed files")
             })?;
             if files.len() > per_page {

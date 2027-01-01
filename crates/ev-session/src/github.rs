@@ -172,6 +172,23 @@ impl WatchCache {
     }
 }
 
+/// An answer from GitHub whose body is not yet decoded.
+struct RawAnswer {
+    status: StatusCode,
+    headers: HeaderMap,
+    bytes: Vec<u8>,
+}
+impl RawAnswer {
+    /// The body as JSON, or null if it is not.
+    fn decode(self) -> Answer {
+        Answer {
+            status: self.status,
+            headers: self.headers,
+            body: serde_json::from_slice(&self.bytes).unwrap_or(Value::Null),
+        }
+    }
+}
+
 /// An answer from GitHub.
 #[derive(Clone)]
 pub(crate) struct Answer {
@@ -600,14 +617,9 @@ impl Service {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> std::result::Result<Answer, Transport> {
-        let (status, headers, bytes) = self
-            .request_bytes(settings, method, path, query, body)
-            .await?;
-        Ok(Answer {
-            status,
-            headers,
-            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        })
+        self.request_bytes(settings, method, path, query, body)
+            .await
+            .map(RawAnswer::decode)
     }
 
     async fn request_bytes(
@@ -617,7 +629,7 @@ impl Service {
         path: &str,
         query: &[(&str, String)],
         body: Option<&Value>,
-    ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
+    ) -> std::result::Result<RawAnswer, Transport> {
         let read = method == Method::GET;
         Self::send_github(
             self.github_request(settings, method, path, query),
@@ -652,19 +664,16 @@ impl Service {
         let client = if read { &self.client } else { &self.mutations };
         let request =
             Self::build_github_request(client, settings, Method::POST, graphql_path(settings), &[]);
-        let (status, headers, bytes) = Self::send_github(request, Some(body), read).await?;
-        Ok(Answer {
-            status,
-            headers,
-            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        })
+        Self::send_github(request, Some(body), read)
+            .await
+            .map(RawAnswer::decode)
     }
 
     async fn send_github(
         mut request: reqwest::RequestBuilder,
         body: Option<&Value>,
         read: bool,
-    ) -> std::result::Result<(StatusCode, HeaderMap, Vec<u8>), Transport> {
+    ) -> std::result::Result<RawAnswer, Transport> {
         if let Some(body) = body {
             request = request
                 .header("content-type", "application/json")
@@ -687,7 +696,11 @@ impl Service {
         let bytes = read_bounded(response, 16 << 20)
             .await
             .map_err(Transport::Lost)?;
-        Ok((status, headers, bytes))
+        Ok(RawAnswer {
+            status,
+            headers,
+            bytes,
+        })
     }
 
     fn github_request(
