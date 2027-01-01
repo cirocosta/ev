@@ -1,6 +1,7 @@
 //! Bounded audit history for ordinary finished turns.
 use super::{
-    AtomicBool, Background, Result, Value, json, lock, provider_error, store_unavailable, text,
+    AtomicBool, Background, Result, RolePolicy, Value, json, lock, provider_error,
+    store_unavailable, text,
 };
 
 impl Background {
@@ -9,12 +10,12 @@ impl Background {
         infos: &[impl std::borrow::Borrow<Value>],
         cancel: &AtomicBool,
     ) -> Result<()> {
-        if !self.policy("decisions")?.0 {
+        if !self.enabled("decisions")? {
             return Ok(());
         }
         for info in infos {
             self.check_cancel(cancel)?;
-            if !self.policy("decisions")?.0 {
+            if !self.enabled("decisions")? {
                 break;
             }
             let info = info.borrow();
@@ -53,7 +54,7 @@ impl Background {
                 .config
                 .audit_budget
                 .acquire_with_stop(cancel, &self.stopped)?;
-            let (enabled, budget) = self.policy("decisions")?;
+            let RolePolicy { enabled, budget } = self.policy("decisions")?;
             if !enabled {
                 break;
             }
@@ -91,7 +92,7 @@ impl Background {
                 let start = verdicts.len().saturating_sub(20);
                 json!({"verdicts":&verdicts[start..]})
             });
-            if !self.policy("decisions")?.0 {
+            if !self.enabled("decisions")? {
                 break;
             }
             self.save_result("jev", id, &marker, previous.as_ref(), result)?;

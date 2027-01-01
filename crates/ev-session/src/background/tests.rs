@@ -34,7 +34,12 @@ fn fixture_with(
         manager.clone(),
         results,
         BackgroundConfig {
-            policy: Some(Arc::new(move |role| Ok((role != "decisions", budget)))),
+            policy: Some(Arc::new(move |role| {
+                Ok(RolePolicy {
+                    enabled: role != "decisions",
+                    budget: budget,
+                })
+            })),
             wait: Duration::ZERO,
             ..Default::default()
         },
@@ -262,7 +267,12 @@ fn a_disabled_routine_does_not_record_an_open_failure() {
         manager.clone(),
         initial.results.clone(),
         BackgroundConfig {
-            policy: Some(Arc::new(|_| Ok((false, 0)))),
+            policy: Some(Arc::new(|_| {
+                Ok(RolePolicy {
+                    enabled: false,
+                    budget: 0,
+                })
+            })),
             ..Default::default()
         },
     );
@@ -396,7 +406,12 @@ fn durable_pending_reply_publishes_after_restart_without_provider_or_budget() {
         manager.clone(),
         background.results.clone(),
         BackgroundConfig {
-            policy: Some(Arc::new(|_| Ok((true, 0)))),
+            policy: Some(Arc::new(|_| {
+                Ok(RolePolicy {
+                    enabled: true,
+                    budget: 0,
+                })
+            })),
             ..Default::default()
         },
     );
@@ -422,7 +437,10 @@ fn disabled_policy_skips_later_targets_without_storing_retry_errors() {
         BackgroundConfig {
             wait: Duration::ZERO,
             policy: Some(Arc::new(move |role| {
-                Ok((role == "background" && enabled.load(Ordering::Acquire), 10))
+                Ok(RolePolicy {
+                    enabled: role == "background" && enabled.load(Ordering::Acquire),
+                    budget: 10,
+                })
             })),
             ..Default::default()
         },
@@ -450,7 +468,12 @@ fn cancellation_stops_model_without_recording_exchange_or_losing_source() {
         initial.results.clone(),
         BackgroundConfig {
             companion_timeout: Duration::from_millis(30),
-            policy: Some(Arc::new(|_| Ok((true, 10)))),
+            policy: Some(Arc::new(|_| {
+                Ok(RolePolicy {
+                    enabled: true,
+                    budget: 10,
+                })
+            })),
             ..Default::default()
         },
     );
@@ -557,7 +580,12 @@ fn audit_fixture(blocking: bool) -> (PathBuf, Arc<Manager>, Arc<Background>, Cap
         results,
         BackgroundConfig {
             wait: Duration::ZERO,
-            policy: Some(Arc::new(|role| Ok((role == "decisions", 10)))),
+            policy: Some(Arc::new(|role| {
+                Ok(RolePolicy {
+                    enabled: role == "decisions",
+                    budget: 10,
+                })
+            })),
             ..Default::default()
         },
     );
@@ -774,7 +802,10 @@ fn decisions_disabled_while_waiting_for_shared_slot_does_not_dispatch_or_spend()
             wait: Duration::ZERO,
             policy: Some(Arc::new(move |_| {
                 policy_calls.fetch_add(1, Ordering::AcqRel);
-                Ok((policy_enabled.load(Ordering::Acquire), 1))
+                Ok(RolePolicy {
+                    enabled: policy_enabled.load(Ordering::Acquire),
+                    budget: 1,
+                })
             })),
             ..Default::default()
         },
@@ -1220,7 +1251,12 @@ fn a_label_not_yet_due_leaves_its_session_unloaded() {
         manager.clone(),
         Arc::new(Store::new(root.join("results"))),
         BackgroundConfig {
-            policy: Some(Arc::new(|role| Ok((role != "decisions", 10)))),
+            policy: Some(Arc::new(|role| {
+                Ok(RolePolicy {
+                    enabled: role != "decisions",
+                    budget: 10,
+                })
+            })),
             ..Default::default()
         },
     );
@@ -1245,7 +1281,12 @@ fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
         manager.clone(),
         Arc::new(Store::new(root.join("results"))),
         BackgroundConfig {
-            policy: Some(Arc::new(|role| Ok((role != "decisions", 10)))),
+            policy: Some(Arc::new(|role| {
+                Ok(RolePolicy {
+                    enabled: role != "decisions",
+                    budget: 10,
+                })
+            })),
             wait: Duration::ZERO,
             ..Default::default()
         },
@@ -1833,7 +1874,12 @@ fn a_reply_published_after_a_restart_keeps_its_call() {
         manager.clone(),
         background.results.clone(),
         BackgroundConfig {
-            policy: Some(Arc::new(|_| Ok((true, 0)))),
+            policy: Some(Arc::new(|_| {
+                Ok(RolePolicy {
+                    enabled: true,
+                    budget: 0,
+                })
+            })),
             ..Default::default()
         },
     );

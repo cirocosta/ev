@@ -30,7 +30,14 @@ const RESERVE_BYTES: u64 = 640 << 10;
 /// finished turn's answer; see `observe_caught_up`.
 const CATCH_UP_PASSES: usize = 4;
 
-type Policy = Arc<dyn Fn(&str) -> Result<(bool, usize)> + Send + Sync>;
+/// What the owner's settings allow one background provider role.
+#[derive(Clone, Copy)]
+pub struct RolePolicy {
+    pub enabled: bool,
+    /// The most runs in an hour.
+    pub budget: usize,
+}
+type Policy = Arc<dyn Fn(&str) -> Result<RolePolicy> + Send + Sync>;
 type Clock = Arc<dyn Fn() -> Time + Send + Sync>;
 
 #[derive(Clone)]
@@ -206,7 +213,7 @@ impl Background {
             Ok(())
         }
     }
-    fn policy(&self, role: &str) -> Result<(bool, usize)> {
+    fn policy(&self, role: &str) -> Result<RolePolicy> {
         if let Some(policy) = &self.config.policy {
             return policy(role);
         }
@@ -221,13 +228,16 @@ impl Background {
             .defaults
             .role(role)
             .ok_or_else(|| SessionError::invalid("unknown background provider role"))?;
-        Ok((
-            assignment.enabled,
-            usize::try_from(assignment.budget).unwrap_or_default(),
-        ))
+        Ok(RolePolicy {
+            enabled: assignment.enabled,
+            budget: usize::try_from(assignment.budget).unwrap_or_default(),
+        })
+    }
+    fn enabled(&self, role: &str) -> Result<bool> {
+        self.policy(role).map(|policy| policy.enabled)
     }
     fn spend(&self) -> Result<()> {
-        let (enabled, budget) = self.policy("background")?;
+        let RolePolicy { enabled, budget } = self.policy("background")?;
         if !enabled {
             return Err(SessionError::unavailable(
                 "background is disabled; enable it in Settings > Defaults",
@@ -303,10 +313,10 @@ impl Background {
         }
         let sessions = self.manager.list_shared()?;
         self.manager.flush_catalog();
-        if self.policy("background")?.0 {
+        if self.enabled("background")? {
             for info in &sessions {
                 self.check_cancel(cancel)?;
-                if !self.policy("background")?.0 {
+                if !self.enabled("background")? {
                     break;
                 }
                 self.label(info, cancel)?;
@@ -365,7 +375,7 @@ impl Background {
         }
         // disabled policies do not stamp an error and impose a retry delay
         // when enabled again. A durable reply remains publishable later.
-        if !self.policy("background")?.0 {
+        if !self.enabled("background")? {
             return Ok(());
         }
         self.save_result("label", id, &marker, previous.as_ref(), result)
@@ -393,7 +403,7 @@ impl Background {
                     "decisions"
                 };
                 if !matches!(error.code, ErrorCode::NotFound | ErrorCode::Closed)
-                    && self.policy(role)?.0
+                    && self.enabled(role)?
                 {
                     self.save_result(routine, id, marker, previous, Err(error))?;
                 }
@@ -435,7 +445,7 @@ impl Background {
     }
     pub fn refresh_label(&self, id: &str, cancel: &AtomicBool) -> Result<Value> {
         let _slot = self.acquire(&self.slot, cancel)?;
-        if !self.policy("background")?.0 {
+        if !self.enabled("background")? {
             return Err(SessionError::unavailable(
                 "background is disabled; enable Background in Settings > Defaults",
             ));
@@ -545,7 +555,7 @@ impl Background {
                 "the companion log reached its limit; archive this conversation",
             ));
         }
-        if !self.policy("background")?.0 {
+        if !self.enabled("background")? {
             return Err(SessionError::unavailable("background is disabled"));
         }
         let provider = self.background_provider(cancel)?;

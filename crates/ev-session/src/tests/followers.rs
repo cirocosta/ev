@@ -1177,7 +1177,12 @@ fn ending_an_abandoned_turn_starts_none_of_its_subagents() {
         reopened.clone(),
         Arc::new(ev_store::routine::Store::new(f.root.join("results"))),
         BackgroundConfig {
-            policy: Some(Arc::new(|role| Ok((role == "background", 0)))),
+            policy: Some(Arc::new(|role| {
+                Ok(RolePolicy {
+                    enabled: role == "background",
+                    budget: 0,
+                })
+            })),
             ..BackgroundConfig::default()
         },
     );
