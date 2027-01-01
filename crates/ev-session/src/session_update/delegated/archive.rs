@@ -105,27 +105,29 @@ impl Session {
             Applied::Done(row) => return Ok(row),
             Applied::Closed(target, result) => (target, result),
         };
-        let owner = lock(&target.inner);
+        Ok(target.finish_delegated_archive(fence, result))
+    }
+
+    /// Release what a closed target held, and say how its archive went.
+    fn finish_delegated_archive(
+        self: &Arc<Self>,
+        fence: &ArchiveFence,
+        result: Result<u64>,
+    ) -> Value {
+        let owner = lock(&self.inner);
         match result {
             Ok(seq) => {
-                let cleanup = target
-                    .release_closed(owner)
-                    .err()
-                    .map(|error| error.message);
-                Ok(
-                    json!({"session":fence.session,"status":"closed","seq":seq,"workspace":"kept","cleanup_error":cleanup}),
-                )
+                let cleanup = self.release_closed(owner).err().map(|error| error.message);
+                json!({"session":fence.session,"status":"closed","seq":seq,"workspace":"kept","cleanup_error":cleanup})
             }
             Err(error) => {
                 // Durability may have failed at either close or archive. Don't
                 // repair automatically or tell the caller it was refused.
                 let closed = owner.state.closed;
                 if closed {
-                    let _ = target.release_closed(owner);
+                    let _ = self.release_closed(owner);
                 }
-                Ok(
-                    json!({"session":fence.session,"status":"uncertain","closed_observed":closed,"message":error.message}),
-                )
+                json!({"session":fence.session,"status":"uncertain","closed_observed":closed,"message":error.message})
             }
         }
     }
