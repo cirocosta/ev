@@ -59,6 +59,8 @@ struct Compaction<'a> {
     minimum_suffix: usize,
     // Bound the whole operation, including retries and the fallback request.
     deadline: Duration,
+    // Claude Code can only write the summary. It never sees the native prompt.
+    summary_only: bool,
 }
 
 impl<'a> Compaction<'a> {
@@ -68,6 +70,7 @@ impl<'a> Compaction<'a> {
             window,
             minimum_suffix: 2,
             deadline: Duration::from_mins(30),
+            summary_only: false,
         }
     }
 }
@@ -1381,6 +1384,7 @@ impl Session {
             provider,
             window,
             minimum_suffix,
+            summary_only,
             ..
         }: Compaction<'_>,
         request: &Request,
@@ -1432,11 +1436,16 @@ impl Session {
             }
         };
         let named = lock(&self.inner).named_turn_sources.is_some();
-        if named {
-            self.verify_named_project()?;
-            self.capture_prompt(&prefix, "system")?;
-        }
-        let response = match provider.compact(&prefix, cancel, &mut shown) {
+        let native = if summary_only {
+            Err(ev_provider::Error::CompactionUnsupported)
+        } else {
+            if named {
+                self.verify_named_project()?;
+                self.capture_prompt(&prefix, "system")?;
+            }
+            provider.compact(&prefix, cancel, &mut shown)
+        };
+        let response = match native {
             Ok(response) => response,
             Err(error) if matches!(error.cause(), ev_provider::Error::Cancelled) => {
                 usage.add(error.usage());

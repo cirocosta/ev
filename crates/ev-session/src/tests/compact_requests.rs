@@ -1425,6 +1425,8 @@ fn claude_compaction_keeps_the_unsent_question_image_and_skills() {
         let mut requests = sent.lines().rev();
         let turn = requests.next().unwrap().strip_prefix("turn ").unwrap();
         let summary = requests.next().unwrap().strip_prefix("summary ").unwrap();
+        // only an unknown window needs a refused turn before the summary.
+        assert_eq!(requests.count(), if window.is_some() { 3 } else { 4 });
         assert!(turn.contains("what was agreed"));
         assert!(turn.contains("apply one") && turn.contains("apply two"));
         assert_eq!(
