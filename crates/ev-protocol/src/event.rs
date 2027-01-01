@@ -2512,10 +2512,9 @@ pub fn github_pull_url(raw: &str) -> Option<(url::Url, String, String, u64)> {
     Some((url, owner, name, number))
 }
 
-/// Parses a credential-free GitHub issue address, with an exact issue
-/// path. HTTP is allowed only for loopback IPs used by test servers.
-#[must_use]
-pub fn github_issue_url(raw: &str) -> Option<(url::Url, String, String, u64)> {
+/// Parses a bounded address that is only a scheme, a host and a path, and
+/// returns its path as written. HTTPS is required except on a loopback IP.
+fn exact_url(raw: &str) -> Option<(url::Url, &str)> {
     let (scheme, address) = raw.split_once("://")?;
     let (authority, path) = address.split_once('/')?;
     if raw.len() > 2048
@@ -2533,13 +2532,18 @@ pub fn github_issue_url(raw: &str) -> Option<(url::Url, String, String, u64)> {
         url::Host::Ipv6(ip) => ip.is_loopback(),
         url::Host::Domain(_) => false,
     };
-    if !(scheme == "https" || (scheme == "http" && loopback))
-        || url.path().strip_prefix('/') != Some(path)
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
+    ((scheme == "https" || (scheme == "http" && loopback))
+        && url.path().strip_prefix('/') == Some(path)
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some((url, path))
+}
+
+/// Parses a credential-free GitHub issue address, with an exact issue
+/// path. HTTP is allowed only for loopback IPs used by test servers.
+#[must_use]
+pub fn github_issue_url(raw: &str) -> Option<(url::Url, String, String, u64)> {
+    let (url, path) = exact_url(raw)?;
     let mut parts = path.split('/');
     let owner = parts.next()?;
     let name = parts.next()?;
@@ -2570,30 +2574,9 @@ pub fn valid_github_segment(segment: &str) -> bool {
 /// HTTP is allowed only for loopback IPs, as in the Jira service configuration.
 #[must_use]
 pub fn jira_issue_url(raw: &str) -> Option<(url::Url, &str)> {
-    let (scheme, address) = raw.split_once("://")?;
-    let (authority, path) = address.split_once('/')?;
+    let (url, path) = exact_url(raw)?;
     let key = path.strip_prefix("browse/")?;
-    if raw.len() > 2048
-        || !valid_jira_issue_key(key)
-        || authority.is_empty()
-        || authority.contains(['@', '\\', '%'])
-        || authority
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return None;
-    }
-    let url = url::Url::parse(raw).ok()?;
-    let loopback = match url.host()? {
-        url::Host::Ipv4(ip) => ip.is_loopback(),
-        url::Host::Ipv6(ip) => ip.is_loopback(),
-        url::Host::Domain(_) => false,
-    };
-    ((scheme == "https" || (scheme == "http" && loopback))
-        && url.path().strip_prefix('/') == Some(path)
-        && url.query().is_none()
-        && url.fragment().is_none())
-    .then_some((url, key))
+    valid_jira_issue_key(key).then_some((url, key))
 }
 
 #[must_use]
