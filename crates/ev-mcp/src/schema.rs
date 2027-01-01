@@ -224,15 +224,23 @@ fn projected<'a>(
     path: &str,
     sources: &mut Sources,
 ) -> Cow<'a, Map<String, Value>> {
-    // a reference can also take us into a definition below the resource.
-    let resource = if fields.get("$id").is_some_and(Value::is_string) {
-        path
-    } else {
-        path.rmatch_indices('/')
-            .map(|(end, _)| &path[..end])
-            .find(|p| document.pointer(p).is_some_and(|v| v["$id"].is_string()))
-            .unwrap_or_default()
-    };
+    // a reference can take us below several resources. each relative
+    // identifier inherits the base of its enclosing resource.
+    let mut resource = "";
+    let mut base = None;
+    for prefix in path
+        .match_indices('/')
+        .map(|(end, _)| &path[..end])
+        .chain([path])
+    {
+        if let Some(id) = document
+            .pointer(prefix)
+            .and_then(|node| node["$id"].as_str())
+        {
+            resource = prefix;
+            base = Url::options().base_url(base.as_ref()).parse(id).ok();
+        }
+    }
     if resource.is_empty() {
         return Cow::Borrowed(fields);
     }
@@ -242,9 +250,15 @@ fn projected<'a>(
         sources.keep_rule |= REFUSED.contains(&first);
     }
     let location = format!("#{}", utf8_percent_encode(resource, ESCAPE));
-    let base = document.pointer(resource).and_then(base_uri);
+    if let Some(url) = &mut base {
+        url.set_fragment(None);
+    }
     let mut part = fields.clone();
     part.remove("$id");
+    // references still resolve in the original resource. copying its
+    // definitions to the root would also declare their identifiers twice.
+    part.remove("$defs");
+    part.remove("definitions");
     // lifting an identifier would declare it twice or give it a new base.
     if let Some(base) = &base
         && let Some(Value::Object(props)) = part.get_mut("properties")
@@ -604,20 +618,37 @@ mod tests {
         assert_eq!(schema["required"], json!(["copy"]));
     }
     #[test]
-    fn a_relative_reference_retains_the_branch_base_after_projection() {
+    fn a_relative_resource_keeps_the_document_base() {
         let schema = offer_of(json!({
-            "$ref":"#/allOf/0",
+            "$id":"https://example.org/api/tool",
             "allOf":[{
-                "$id":"https://example.org/child",
-                "$defs":{"name":{"$id":"https://example.org/name","type":"string"}},
+                "$id":"sub/child",
+                "$defs":{"name":{"$id":"name","type":"string"}},
                 "properties":{"copy":{"$ref":"name"}}
             }]
         }))
         .parameters;
         assert_eq!(
             schema["properties"]["copy"]["$ref"],
-            "https://example.org/name"
+            "https://example.org/api/sub/name"
         );
+    }
+    #[test]
+    fn a_relative_reference_retains_the_branch_base_after_projection() {
+        for defs in ["$defs", "definitions"] {
+            let child = json!({
+                "$id":"https://example.org/child",
+                (defs):{"name":{"$id":"https://example.org/name","type":"string"}},
+                "properties":{"copy":{"$ref":"name"}}
+            });
+            let schema = offer_of(json!({"$ref":"#/allOf/0","allOf":[child]})).parameters;
+            assert_eq!(
+                schema["properties"]["copy"]["$ref"],
+                "https://example.org/name"
+            );
+            assert_eq!(schema["$defs"]["evRule"]["allOf"][0], child);
+            assert!(schema[defs].get("name").is_none(), "{schema}");
+        }
     }
     #[test]
     fn a_projected_rule_and_its_siblings_keep_their_resource_scope() {
