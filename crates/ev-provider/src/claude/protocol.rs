@@ -28,7 +28,56 @@ pub(super) struct Protocol<'a> {
     /// What Claude Code said in the model's place when a call failed.
     pub failure: String,
 }
-impl Protocol<'_> {
+impl<'a> Protocol<'a> {
+    pub fn new(
+        writer: &'a mut dyn Write,
+        host: &'a mut dyn Host,
+        signals: &'a Signals,
+        cancel: &'a AtomicBool,
+        content: Value,
+    ) -> Self {
+        Self {
+            writer,
+            host,
+            signals,
+            cancel,
+            content,
+            initialized: false,
+            seen: HashSet::new(),
+            approved: HashMap::new(),
+            proposed: HashMap::new(),
+            denied: HashMap::new(),
+            saw_thinking: false,
+            streamed: HashMap::new(),
+            message_id: "".into(),
+            blocks: HashMap::new(),
+            failure: String::new(),
+        }
+    }
+
+    /// `error`, which ended the run at `frame`, or that the conversation is
+    /// too long if the frame says so.
+    pub fn refusal(&self, frame: &Value, error: Error) -> Error {
+        if frame["type"] != "result" || frame["terminal_reason"] != "prompt_too_long" {
+            return error;
+        }
+        // one Claude process can make several calls. replaying
+        // a later refusal could repeat a tool's effects.
+        let started = !self.blocks.is_empty()
+            || self.saw_thinking
+            || !self.streamed.is_empty()
+            || !self.proposed.is_empty()
+            || !self.approved.is_empty();
+        let refusal = if started {
+            Error::Protocol(
+                "Claude ran out of context after starting work. Review the turn and compact before continuing.".into(),
+            )
+        } else {
+            Error::ContextLimit("the conversation no longer fits this Claude model".into())
+        };
+        refusal.with_usage(error.usage())
+    }
+
     pub fn consume(&mut self, frame: &Value) -> Result<Option<Usage>, Error> {
         let kind = frame["type"].as_str().unwrap_or_default();
         if !(self.initialized
@@ -521,23 +570,8 @@ mod tests {
     fn consume(host: &mut TestHost, writer: &mut Vec<u8>, frames: Vec<Value>) -> Result<(), Error> {
         let signals = Signals::default();
         let cancel = AtomicBool::new(false);
-        let mut p = Protocol {
-            writer,
-            host,
-            signals: &signals,
-            cancel: &cancel,
-            content: Value::Null,
-            initialized: true,
-            seen: HashSet::new(),
-            approved: HashMap::new(),
-            proposed: HashMap::new(),
-            denied: HashMap::new(),
-            saw_thinking: false,
-            streamed: HashMap::new(),
-            message_id: "".into(),
-            blocks: HashMap::new(),
-            failure: String::new(),
-        };
+        let mut p = Protocol::new(writer, host, &signals, &cancel, Value::Null);
+        p.initialized = true;
         frames
             .into_iter()
             .try_for_each(|frame| p.consume(&frame).map(|_| ()))

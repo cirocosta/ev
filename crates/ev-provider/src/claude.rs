@@ -220,23 +220,8 @@ impl Claude {
                     &mut stdin,
                     &json!({"type":"control_request","request_id":"ev-initialize","request":{"subtype":"initialize","hooks":{"PreToolUse":[{"hookCallbackIds":["ev-before-tool"]}]}}}),
                 )?;
-                let mut protocol = protocol::Protocol {
-                    writer: &mut stdin,
-                    host,
-                    signals,
-                    cancel,
-                    content,
-                    initialized: false,
-                    seen: HashSet::new(),
-                    approved: HashMap::new(),
-                    proposed: HashMap::new(),
-                    denied: HashMap::new(),
-                    saw_thinking: false,
-                    streamed: HashMap::new(),
-                    message_id: "".into(),
-                    blocks: HashMap::new(),
-                    failure: String::new(),
-                };
+                let mut protocol =
+                    protocol::Protocol::new(&mut stdin, host, signals, cancel, content);
                 // one registration for the run, so no signal is lost
                 // between frames.
                 let mut cancelled = std::pin::pin!(crate::cancelled(cancel));
@@ -264,27 +249,7 @@ impl Claude {
                         // pipe too, as an answer to it is being written.
                         Err(error) => {
                             crate::check_cancel(cancel)?;
-                            if frame["type"] == "result"
-                                && frame["terminal_reason"] == "prompt_too_long"
-                            {
-                                // one Claude process can make several calls. replaying
-                                // a later refusal could repeat a tool's effects.
-                                if !protocol.blocks.is_empty()
-                                    || protocol.saw_thinking
-                                    || !protocol.streamed.is_empty()
-                                    || !protocol.proposed.is_empty()
-                                    || !protocol.approved.is_empty()
-                                {
-                                    return Err(Error::Protocol(
-                                        "Claude ran out of context after starting work. Review the turn and compact before continuing.".into(),
-                                    ).with_usage(error.usage()));
-                                }
-                                return Err(Error::ContextLimit(
-                                    "the conversation no longer fits this Claude model".into(),
-                                )
-                                .with_usage(error.usage()));
-                            }
-                            return Err(error);
+                            return Err(protocol.refusal(&frame, error));
                         }
                     }
                 }

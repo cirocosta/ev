@@ -205,10 +205,6 @@ impl Codex {
         }
         Ok(credentials)
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "retry budgets, partial output and usage accounting share one loop"
-    )]
     async fn execute(
         &self,
         request: &Request,
@@ -226,213 +222,292 @@ impl Codex {
         let auth = CodexAuth {
             codex_home: self.config.codex_home.clone(),
         };
-        let mut credentials = self.credentials(&auth, cancel)?;
-        // shared, not copied, by each attempt's request.
+        let credentials = self.credentials(&auth, cancel)?;
         let json = bytes::Bytes::from(self.encode_with_envelope(&envelope, request, compact)?);
         let images_left_out = images::images_left_out(request, None);
-        let mut metrics = Stats::default();
         let start = Instant::now();
-        let mut usage = Usage::default();
         let limit = if compact {
             COMPACTION_MAX_ATTEMPTS
         } else {
             crate::MAX_ATTEMPTS
         };
-        let mut retries = crate::Retries::of(request, limit).with_delay(retry_delay);
-        let client = &self.client;
         let compressed = if COMPRESS.load(Ordering::Relaxed) {
             compress(&json)?.map(bytes::Bytes::from)
         } else {
             None
         };
-        let mut confirm_encoding_refusal = false;
+        let mut call = Call {
+            codex: self,
+            session: &request.session,
+            compact,
+            cancel,
+            json,
+            compressed,
+            plain_resent: false,
+            auth,
+            credentials,
+            retries: crate::Retries::of(request, limit).with_delay(retry_delay),
+            stats: Stats::default(),
+        };
+        let mut usage = Usage::default();
         loop {
-            let mut state =
+            let mut stream =
                 Stream::new(&self.config.model, progress, start, compact, self.wall_time);
-            let request = |zstd: bool, credentials: &Credentials| {
-                let send = client
-                    .post(&self.endpoint)
-                    .bearer_auth(&credentials.token)
-                    .header("Accept", "text/event-stream")
-                    .header("Content-Type", "application/json")
-                    .header(
-                        "User-Agent",
-                        format!("cirocosta/ev/{}", self.config.version),
-                    )
-                    .header("OpenAI-Beta", "responses=experimental")
-                    .header("originator", "ev")
-                    .header("chatgpt-account-id", &credentials.account)
-                    .header("session-id", &request.session);
-                let send = if let Some(route) = self.route.get() {
-                    send.header(TURN_STATE_HEADER, route.clone())
-                } else {
-                    send
-                };
-                let send = if compact {
-                    send.header("x-codex-beta-features", "remote_compaction_v2")
-                } else {
-                    send
-                };
-                match &compressed {
-                    Some(compressed) if zstd => send
-                        .header("Content-Encoding", "zstd")
-                        .body(compressed.clone()),
-                    _ => send.body(json.clone()),
-                }
-            };
-            let mut request_id = None;
-            let mut received_route = None;
-            let result = async {
-                let mut zstd = compressed.is_some()
-                    && !confirm_encoding_refusal
-                    && COMPRESS.load(Ordering::Relaxed);
-                loop {
-                    request_id = None;
-                    received_route = None;
-                    let response = tokio::select! {
-                        () = crate::cancelled(cancel) => return Err(Error::Cancelled),
-                        response = request(zstd, &credentials).send() => response?,
-                    };
-                    let status = response.status();
-                    if confirm_encoding_refusal && status.is_success() {
-                        COMPRESS.store(false, Ordering::Relaxed);
-                    }
-                    request_id = crate::request_id(response.headers());
-                    received_route = response
-                        .headers()
-                        .get(TURN_STATE_HEADER)
-                        .filter(|value| value.to_str().is_ok_and(|state| !state.is_empty()))
-                        .cloned();
-                    if status == StatusCode::OK {
-                        if response
-                            .headers()
-                            .get("Content-Type")
-                            .and_then(|v| v.to_str().ok())
-                            .is_some_and(|v| !v.starts_with("text/event-stream"))
-                        {
-                            return Err(Error::Protocol(
-                                "Codex did not return an event stream".into(),
-                            ));
-                        }
-                        if let Some(route) = &received_route {
-                            self.route.get_or_init(|| {
-                                let mut route = route.clone();
-                                route.set_sensitive(true);
-                                route
-                            });
-                        }
-                        return sse::read(response, cancel, |data| state.consume(data)).await;
-                    }
-                    let now = (self.wall_time)();
-                    let delay = response
-                        .headers()
-                        .get_all(RETRY_AFTER)
-                        .iter()
-                        .filter_map(|hint| parse_retry_after(hint.to_str().ok()?, now))
-                        .max();
-                    let fallback_delay = delay.unwrap_or_default();
-                    let can_fallback = fallback_delay <= crate::RATE_LIMIT_MAX_DELAY;
-                    // a 415 conclusively rejects the encoding, even when no resend follows.
-                    let unsupported_encoding = zstd && status == StatusCode::UNSUPPORTED_MEDIA_TYPE;
-                    if unsupported_encoding {
-                        COMPRESS.store(false, Ordering::Relaxed);
-                    }
-                    let (value, bad_encoding) = if unsupported_encoding && can_fallback {
-                        // the status alone is enough to attempt plain JSON.
-                        drop(response);
-                        (Value::Null, false)
-                    } else {
-                        let body = crate::refusal_bytes(response, cancel).await?;
-                        let value = serde_json::from_slice(&body).unwrap_or_default();
-                        let bad_encoding = zstd
-                            && status == StatusCode::BAD_REQUEST
-                            && encoding_refused(&value, &body);
-                        (value, bad_encoding)
-                    };
-                    if can_fallback && (unsupported_encoding || bad_encoding) {
-                        confirm_encoding_refusal |= bad_encoding;
-                        // encoding negotiation uses no model attempt, but it
-                        // must wait for server advice before sending plain.
-                        if !fallback_delay.is_zero() {
-                            (state.progress)(Progress::Retry {
-                                attempt: retries.sent + retries.unsent + 1,
-                                delay: fallback_delay,
-                                error: format!(
-                                    "HTTP {} rejected the compressed request; resend as plain JSON",
-                                    status.as_u16()
-                                ),
-                                limit: (retries.unsent == 0).then_some(retries.limit),
-                                reason: ev_protocol::RetryReason::Http(status.as_u16()),
-                            });
-                            metrics.retry_wait += crate::wait_retry(fallback_delay, cancel).await?;
-                        }
-                        zstd = false;
-                        credentials = self.credentials(&auth, cancel)?;
-                        continue;
-                    }
-                    // only a bad request can refuse context; a 5xx may still carry that code.
-                    return Err(crate::fault_with_context(
-                        status.as_u16(),
-                        &value,
-                        delay,
-                        status == StatusCode::BAD_REQUEST && !bad_encoding,
-                    ));
-                }
-            }
-            .await;
-            let attempt_usage = state.usage;
-            let reported = state.reported;
-            let observed = state.observed;
-            let result = result.and_then(|()| state.into_response());
-            match result {
+            let mut trace = Trace::default();
+            let result = call.attempt(&mut stream, &mut trace).await;
+            let attempt_usage = stream.usage;
+            let reported = stream.reported;
+            let observed = stream.observed;
+            match result.and_then(|()| stream.into_response()) {
                 Ok(mut response) => {
                     usage.add(response.usage);
                     response.usage = usage;
-                    metrics.first_output = response.stats.first_output;
+                    call.stats.first_output = response.stats.first_output;
                     // the service caches by the request's key, with no marks.
-                    metrics.cache = Some(Cache {
+                    call.stats.cache = Some(Cache {
                         reported,
                         images_left_out,
                         breakpoints: Breakpoints::Unmarked,
                     });
-                    response.stats = metrics;
+                    response.stats = call.stats;
                     return Ok(response);
                 }
                 Err(error) => {
                     usage.add(attempt_usage);
-                    let mut error = crate::chat::mask(
-                        crate::with_request_id(error, request_id.as_deref()),
-                        &credentials.token,
-                    );
-                    for route in [self.route.get(), received_route.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|route| route.to_str().ok())
-                    {
-                        error = crate::chat::mask(error, route);
-                    }
-                    // a context refusal after output must not trigger session compaction.
-                    if observed && !compact && matches!(error.cause(), Error::ContextLimit(_)) {
-                        return Err(Error::Protocol(format!(
-                            "Codex completion failed after output: {error}"
-                        ))
-                        .with_usage(usage));
-                    }
-                    if matches!(&error, Error::Provider { status: 401, .. }) {
-                        // the codex cli owns its login; ev cannot refresh it.
-                        let error = auth.credentials(true, cancel).err().unwrap_or(error);
-                        return Err(error.with_usage(usage));
-                    }
-                    retries
-                        .retry(error, progress, cancel, &mut metrics)
+                    call.recover(error, &trace, observed, progress)
                         .await
-                        .map_err(|error| error.with_usage(usage))?;
-                    credentials = self
-                        .credentials(&auth, cancel)
                         .map_err(|error| error.with_usage(usage))?;
                 }
             }
         }
+    }
+}
+
+/// One model call over all of its attempts.
+struct Call<'a> {
+    codex: &'a Codex,
+    session: &'a str,
+    compact: bool,
+    cancel: &'a AtomicBool,
+    /// The body, shared and not copied by each attempt's request.
+    json: bytes::Bytes,
+    compressed: Option<bytes::Bytes>,
+    /// A refusal blamed the encoding, so the body went out again as plain
+    /// JSON. Its success proves that the endpoint refuses compression.
+    plain_resent: bool,
+    auth: CodexAuth,
+    credentials: Credentials,
+    retries: crate::Retries,
+    stats: Stats,
+}
+
+/// What the headers of an attempt's last response named.
+#[derive(Default)]
+struct Trace {
+    request_id: Option<String>,
+    route: Option<HeaderValue>,
+}
+
+impl Trace {
+    fn of(response: &reqwest::Response) -> Self {
+        let headers = response.headers();
+        Self {
+            request_id: crate::request_id(headers),
+            route: headers
+                .get(TURN_STATE_HEADER)
+                .filter(|value| value.to_str().is_ok_and(|state| !state.is_empty()))
+                .cloned(),
+        }
+    }
+}
+
+impl Call<'_> {
+    fn request(&self, zstd: bool) -> reqwest::RequestBuilder {
+        let codex = self.codex;
+        let mut send = codex
+            .client
+            .post(&codex.endpoint)
+            .bearer_auth(&self.credentials.token)
+            .header("Accept", "text/event-stream")
+            .header("Content-Type", "application/json")
+            .header(
+                "User-Agent",
+                format!("cirocosta/ev/{}", codex.config.version),
+            )
+            .header("OpenAI-Beta", "responses=experimental")
+            .header("originator", "ev")
+            .header("chatgpt-account-id", &self.credentials.account)
+            .header("session-id", self.session);
+        if let Some(route) = codex.route.get() {
+            send = send.header(TURN_STATE_HEADER, route.clone());
+        }
+        if self.compact {
+            send = send.header("x-codex-beta-features", "remote_compaction_v2");
+        }
+        match &self.compressed {
+            Some(compressed) if zstd => send
+                .header("Content-Encoding", "zstd")
+                .body(compressed.clone()),
+            _ => send.body(self.json.clone()),
+        }
+    }
+
+    /// Send the request and read its stream. It goes out again at once if
+    /// the endpoint refuses only its encoding.
+    async fn attempt(&mut self, stream: &mut Stream<'_>, trace: &mut Trace) -> Result<(), Error> {
+        let mut zstd =
+            self.compressed.is_some() && !self.plain_resent && COMPRESS.load(Ordering::Relaxed);
+        loop {
+            *trace = Trace::default();
+            let response = tokio::select! {
+                () = crate::cancelled(self.cancel) => return Err(Error::Cancelled),
+                response = self.request(zstd).send() => response?,
+            };
+            let status = response.status();
+            if self.plain_resent && status.is_success() {
+                COMPRESS.store(false, Ordering::Relaxed);
+            }
+            *trace = Trace::of(&response);
+            if status == StatusCode::OK {
+                return self.read(response, stream, trace).await;
+            }
+            self.refused(response, zstd, stream).await?;
+            zstd = false;
+            self.credentials = self.codex.credentials(&self.auth, self.cancel)?;
+        }
+    }
+
+    async fn read(
+        &self,
+        response: reqwest::Response,
+        stream: &mut Stream<'_>,
+        trace: &Trace,
+    ) -> Result<(), Error> {
+        if response
+            .headers()
+            .get("Content-Type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| !v.starts_with("text/event-stream"))
+        {
+            return Err(Error::Protocol(
+                "Codex did not return an event stream".into(),
+            ));
+        }
+        if let Some(route) = &trace.route {
+            self.codex.route.get_or_init(|| {
+                let mut route = route.clone();
+                route.set_sensitive(true);
+                route
+            });
+        }
+        sse::read(response, self.cancel, |data| stream.consume(data)).await
+    }
+
+    /// The error of a refusal, or `Ok` after the wait it asked for when plain
+    /// JSON may be accepted in its place.
+    async fn refused(
+        &mut self,
+        response: reqwest::Response,
+        zstd: bool,
+        stream: &mut Stream<'_>,
+    ) -> Result<(), Error> {
+        let status = response.status();
+        let now = (self.codex.wall_time)();
+        let advised = response
+            .headers()
+            .get_all(RETRY_AFTER)
+            .iter()
+            .filter_map(|hint| parse_retry_after(hint.to_str().ok()?, now))
+            .max();
+        let delay = advised.unwrap_or_default();
+        let can_resend = delay <= crate::RATE_LIMIT_MAX_DELAY;
+        // a 415 conclusively rejects the encoding, even when no resend follows.
+        let unsupported_encoding = zstd && status == StatusCode::UNSUPPORTED_MEDIA_TYPE;
+        if unsupported_encoding {
+            COMPRESS.store(false, Ordering::Relaxed);
+        }
+        let (value, bad_encoding) = if unsupported_encoding && can_resend {
+            // the status alone is enough to attempt plain JSON.
+            drop(response);
+            (Value::Null, false)
+        } else {
+            let body = crate::refusal_bytes(response, self.cancel).await?;
+            let value = serde_json::from_slice(&body).unwrap_or_default();
+            let bad_encoding =
+                zstd && status == StatusCode::BAD_REQUEST && encoding_refused(&value, &body);
+            (value, bad_encoding)
+        };
+        if !(can_resend && (unsupported_encoding || bad_encoding)) {
+            // only a bad request can refuse context; a 5xx may still carry that code.
+            return Err(crate::fault_with_context(
+                status.as_u16(),
+                &value,
+                advised,
+                status == StatusCode::BAD_REQUEST && !bad_encoding,
+            ));
+        }
+        self.plain_resent |= bad_encoding;
+        // encoding negotiation uses no model attempt, but it
+        // must wait for server advice before sending plain.
+        if !delay.is_zero() {
+            (stream.progress)(Progress::Retry {
+                attempt: self.retries.sent + self.retries.unsent + 1,
+                delay,
+                error: format!(
+                    "HTTP {} rejected the compressed request; resend as plain JSON",
+                    status.as_u16()
+                ),
+                limit: (self.retries.unsent == 0).then_some(self.retries.limit),
+                reason: ev_protocol::RetryReason::Http(status.as_u16()),
+            });
+            self.stats.retry_wait += crate::wait_retry(delay, self.cancel).await?;
+        }
+        Ok(())
+    }
+
+    /// Wait until another attempt may follow `error`, or return the error
+    /// that ends the call. `observed` is whether the attempt had output.
+    async fn recover(
+        &mut self,
+        error: Error,
+        trace: &Trace,
+        observed: bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(), Error> {
+        let error = self.mask(error, trace);
+        // a context refusal after output must not trigger session compaction.
+        if observed && !self.compact && matches!(error.cause(), Error::ContextLimit(_)) {
+            return Err(Error::Protocol(format!(
+                "Codex completion failed after output: {error}"
+            )));
+        }
+        if matches!(&error, Error::Provider { status: 401, .. }) {
+            // the codex cli owns its login; ev cannot refresh it.
+            return Err(self
+                .auth
+                .credentials(true, self.cancel)
+                .err()
+                .unwrap_or(error));
+        }
+        self.retries
+            .retry(error, progress, self.cancel, &mut self.stats)
+            .await?;
+        self.credentials = self.codex.credentials(&self.auth, self.cancel)?;
+        Ok(())
+    }
+
+    /// `error` with its request id, and without the call's secrets.
+    fn mask(&self, error: Error, trace: &Trace) -> Error {
+        let error = crate::with_request_id(error, trace.request_id.as_deref());
+        let routes = [self.codex.route.get(), trace.route.as_ref()];
+        routes
+            .into_iter()
+            .flatten()
+            .filter_map(|route| route.to_str().ok())
+            .fold(
+                crate::chat::mask(error, &self.credentials.token),
+                crate::chat::mask,
+            )
     }
 }
 impl Provider for Codex {
