@@ -4,6 +4,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use url::Url;
 
 /// Keywords that providers refuse at the top level of a tool's schema.
 const REFUSED: [&str; 5] = ["oneOf", "anyOf", "allOf", "enum", "not"];
@@ -29,8 +30,14 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         return tool;
     };
     let mut rule = Map::new();
+    let mut document = Cow::Borrowed(&tool.parameters);
     for name in REFUSED {
         if let Some(part) = root.remove(name) {
+            // a root reference can supply a rule that was absent here.
+            // make its branches reachable while following their pointers.
+            if document.get(name).is_none() {
+                document.to_mut()[name] = part.clone();
+            }
             rule.insert(name.into(), part);
         }
     }
@@ -43,8 +50,7 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         let every = name == "allOf";
         let mut common: Option<Vec<Value>> = None;
         for (index, part) in parts.as_array().into_iter().flatten().enumerate() {
-            let Some((part, _)) = follow(part, &tool.parameters, &format!("/{name}/{index}"))
-            else {
+            let Some((part, _)) = follow(part, &document, &format!("/{name}/{index}")) else {
                 continue;
             };
             offer(&mut root, &part, &mut wrapped);
@@ -85,8 +91,9 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         while tool.parameters["$defs"].get(&name).is_some() {
             name.push('_');
         }
-        if redirect(&mut tool.parameters, &name, &wrapped) && has_rule {
-            redirect(&mut rule, &name, &wrapped);
+        let base = base_uri(&tool.parameters);
+        if redirect(&mut tool.parameters, &name, &wrapped, base.as_ref()) && has_rule {
+            redirect(&mut rule, &name, &wrapped, base.as_ref());
             if !tool.parameters["$defs"].is_object() {
                 tool.parameters["$defs"] = json!({});
             }
@@ -95,6 +102,21 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     }
     tool
 }
+fn base_uri(schema: &Value) -> Option<Url> {
+    let mut url = Url::parse(schema["$id"].as_str()?).ok()?;
+    url.set_fragment(None);
+    Some(url)
+}
+/// Return a fragment only if it points into the resource being changed.
+fn local<'a>(reference: &'a str, from: Option<&Url>, target: Option<&Url>) -> Option<&'a str> {
+    let (path, _) = reference.split_once('#')?;
+    let matches = if path.is_empty() {
+        from == target
+    } else {
+        from?.join(path).ok()? == *target?
+    };
+    matches.then_some(&reference[path.len()..])
+}
 /// URI fragments encode the pointer, including any JSON pointer escapes.
 fn pointer(reference: &str) -> Option<Cow<'_, str>> {
     percent_decode_str(reference.strip_prefix('#')?)
@@ -102,20 +124,24 @@ fn pointer(reference: &str) -> Option<Cow<'_, str>> {
         .ok()
 }
 /// Redirects local references and reports whether the removed rule is needed.
-fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
+fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>, base: Option<&Url>) -> bool {
     let Some(fields) = value.as_object_mut() else {
         return false;
     };
     let mut keep_rule = false;
-    references(fields, &mut |reference| {
-        let Some(mut path) = pointer(reference) else {
+    references(fields, base, &mut |reference, from| {
+        let Some(fragment) = local(reference, from, base) else {
+            return;
+        };
+        let Some(mut path) = pointer(fragment) else {
             return;
         };
         let Some(first) = path.strip_prefix('/').and_then(|p| p.split('/').next()) else {
             return;
         };
+        let start = reference.len() - fragment.len() + 1;
         if REFUSED.contains(&first) {
-            reference.insert_str(1, &format!("/$defs/{name}"));
+            reference.insert_str(start, &format!("/$defs/{name}"));
             keep_rule = true;
         } else if let Some(key) = path
             .strip_prefix("/properties/")
@@ -124,24 +150,33 @@ fn redirect(value: &mut Value, name: &str, wrapped: &BTreeSet<String>) -> bool {
         {
             let end = "/properties/".len() + key.len();
             path.to_mut().insert_str(end, "/anyOf/0");
-            *reference = format!("#{}", utf8_percent_encode(&path, ESCAPE));
+            reference.replace_range(start.., &utf8_percent_encode(&path, ESCAPE).to_string());
         }
     });
     keep_rule
 }
-/// Visit references in this resource. Descend only through subschemas, since
-/// a literal in `const`, for example, may itself look like a reference.
-fn references(fields: &mut Map<String, Value>, edit: &mut impl FnMut(&mut String)) {
+/// Visit references with their base URI. Without a base, stay in the same
+/// resource. A literal in `const`, for example, is never a subschema.
+fn references(
+    fields: &mut Map<String, Value>,
+    base: Option<&Url>,
+    edit: &mut impl FnMut(&mut String, Option<&Url>),
+) {
     for keyword in ["$ref", "$dynamicRef", "$recursiveRef"] {
         if let Some(Value::String(reference)) = fields.get_mut(keyword) {
-            edit(reference);
+            edit(reference, base);
         }
     }
     let mut visit = |child: &mut Value| {
-        if !child["$id"].is_string()
-            && let Some(child) = child.as_object_mut()
-        {
-            references(child, edit);
+        let Some(child) = child.as_object_mut() else {
+            return;
+        };
+        if let Some(Value::String(id)) = child.get("$id") {
+            if let Some(url) = base.and_then(|base| base.join(id).ok()) {
+                references(child, Some(&url), edit);
+            }
+        } else {
+            references(child, base, edit);
         }
     };
     for (key, child) in fields {
@@ -193,11 +228,18 @@ fn projected<'a>(
         return Cow::Borrowed(fields);
     }
     let location = format!("#{}", utf8_percent_encode(resource, ESCAPE));
+    let base = document.pointer(resource).and_then(base_uri);
     let mut part = fields.clone();
     part.remove("$id");
-    references(&mut part, &mut |reference| {
-        if pointer(reference).is_some_and(|path| path.is_empty() || path.starts_with('/')) {
-            reference.replace_range(..1, &location);
+    references(&mut part, None, &mut |reference, _| {
+        if let Some(fragment) = local(reference, base.as_ref(), base.as_ref())
+            && pointer(fragment).is_some_and(|path| path.is_empty() || path.starts_with('/'))
+        {
+            reference.replace_range(..=(reference.len() - fragment.len()), &location);
+        } else if let Some(base) = &base
+            && let Ok(target) = base.join(reference)
+        {
+            *reference = target.into();
         }
     });
     Cow::Owned(part)
@@ -399,6 +441,84 @@ mod tests {
             schema.pointer(reference.strip_prefix('#').unwrap()),
             Some(&original),
             "{schema}"
+        );
+    }
+    #[test]
+    fn a_nested_schema_can_refer_back_to_the_root() {
+        let schema = offer_of(json!({
+            "$id":"https://example.org/tool",
+            "properties":{
+                "x":{"anyOf":[{"type":"string"},{"type":"number"}]},
+                "child":{"$id":"https://example.org/child","properties":{
+                    "parent":{"$ref":"tool#/properties/x/anyOf/0"},
+                    "x":{"type":"integer"},
+                    "local":{"$ref":"#/properties/x"}
+                }}
+            },
+            "allOf":[{"properties":{"x":{"type":"boolean"}}}]
+        }))
+        .parameters;
+        let child = &schema["properties"]["child"]["properties"];
+        let (uri, path) = child["parent"]["$ref"]
+            .as_str()
+            .unwrap()
+            .split_once('#')
+            .unwrap();
+        assert_eq!(uri, "tool");
+        assert_eq!(schema.pointer(path), Some(&json!({"type":"string"})));
+        assert_eq!(child["local"]["$ref"], "#/properties/x");
+    }
+    #[test]
+    fn only_a_url_for_this_document_moves_with_its_target() {
+        let schema = offer_of(json!({
+            "$id":"https://example.org/tool",
+            "properties":{
+                "x":{"anyOf":[{"type":"string"},{"type":"number"}]},
+                "copy":{"$ref":"https://example.org/tool#/properties/x/anyOf/0"},
+                "local":{"$ref":"./tool#/properties/x/anyOf/0"},
+                "other":{"$ref":"other#/properties/x/anyOf/0"}
+            },
+            "allOf":[{"properties":{"x":{"type":"boolean"}}}]
+        }))
+        .parameters;
+        for name in ["copy", "local"] {
+            let reference = schema["properties"][name]["$ref"].as_str().unwrap();
+            let (_, path) = reference.split_once('#').unwrap();
+            assert_eq!(schema.pointer(path), Some(&json!({"type":"string"})));
+        }
+        assert_eq!(
+            schema["properties"]["other"]["$ref"],
+            "other#/properties/x/anyOf/0"
+        );
+    }
+    #[test]
+    fn an_inherited_rule_can_follow_a_branch_local_definition() {
+        let schema = offer_of(json!({
+            "$ref":"#/$defs/template",
+            "$defs":{"template":{"allOf":[{
+                "$id":"https://example.org/child",
+                "$ref":"#/$defs/shape",
+                "$defs":{"shape":{"properties":{"copy":{"type":"string"}},"required":["copy"]}}
+            }]}}
+        }))
+        .parameters;
+        assert_eq!(schema["properties"]["copy"], json!({"type":"string"}));
+        assert_eq!(schema["required"], json!(["copy"]));
+    }
+    #[test]
+    fn a_relative_reference_retains_the_branch_base_after_projection() {
+        let schema = offer_of(json!({
+            "$ref":"#/allOf/0",
+            "allOf":[{
+                "$id":"https://example.org/child",
+                "$defs":{"name":{"$id":"https://example.org/name","type":"string"}},
+                "properties":{"copy":{"$ref":"name"}}
+            }]
+        }))
+        .parameters;
+        assert_eq!(
+            schema["properties"]["copy"]["$ref"],
+            "https://example.org/name"
         );
     }
     #[test]
