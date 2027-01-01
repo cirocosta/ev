@@ -34,17 +34,18 @@ impl Source {
         };
         match args
             .get("action")
+            .filter(|action| !action.is_null())
             .map_or(Some("run"), serde_json::Value::as_str)?
         {
             "" | "run" if !args["command"].as_str()?.is_empty() => Some(Self::Run),
             "poll" => target().map(Self::Poll),
             "wait" => {
-                let requested = args["ids"].as_array()?;
+                let requested = call.shell_wait_ids()?;
                 if !(1..=4).contains(&requested.len()) {
                     return None;
                 }
                 let mut ids = Vec::with_capacity(requested.len());
-                for arg in requested {
+                for arg in requested.iter() {
                     let id = arg.as_str()?;
                     if id.len() > 64 || id.is_empty() || ids.iter().any(|seen| seen == id) {
                         return None;
