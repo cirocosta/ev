@@ -1816,6 +1816,31 @@ fn each_endpoint_s_words_for_a_long_conversation_can_trigger_compaction() {
 }
 
 #[test]
+fn a_request_over_the_whole_minute_s_tokens_is_compacted_and_not_repeated() {
+    let refused = |status: u16, message: &str| {
+        let error = json!({"message":message,"type":"tokens","code":"rate_limit_exceeded"});
+        (status, json!({"error":error}).to_string())
+    };
+    let too_large = "Request too large for organization org-1 on tokens per min (TPM): Limit 250000, Requested 258762.";
+    for status in [413, 429] {
+        let (address, _, sent) = server(vec![refused(status, too_large), (200, finish())]);
+        let error = chat(address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap_err();
+        assert_eq!(sent.load(Ordering::Acquire), 1);
+        assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
+        assert!(error.to_string().contains("Requested 258762"), "{error}");
+    }
+    // one that fits the limit only waits for its turn.
+    let busy = "Rate limit reached for model on tokens per min (TPM): Limit 250000, Used 249000, Requested 2000.";
+    let (address, handle, _) = server(vec![refused(429, busy), (200, finish())]);
+    chat(address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(handle.join().unwrap().len(), 2);
+}
+
+#[test]
 fn an_answer_that_ends_as_z_ai_ends_it_is_compacted_or_tried_again() {
     let ended = |text: &str, reason: &str| {
         let delta = json!({"role":"assistant","content":text});
