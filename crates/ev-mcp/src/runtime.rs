@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
     time::Instant,
 };
 
@@ -79,6 +83,16 @@ impl Selection {
         }
     }
 }
+/// How many servers connect at once. Each has its own startup timeout, which
+/// too many starting together could outlast on a small machine.
+const CONNECTING: usize = 8;
+/// What a server needs of its manager to connect.
+struct Turn<'a> {
+    config: &'a Config,
+    environment: &'a BTreeMap<String, String>,
+    pool: &'static Pool,
+    owner: u64,
+}
 struct Peer {
     entry: Entry,
     connection: Option<Connection>,
@@ -115,6 +129,74 @@ impl Peer {
         let error = format!("{error}; ev starts it again next turn");
         self.failure = Some(format!("MCP server {}: {error}", self.entry.name));
         Err(err(error))
+    }
+    /// Connect to the server if it is not, and list its tools if they
+    /// are unknown or changed; returns whether it listed them.
+    fn ready(&mut self, turn: &Turn<'_>, cancel: &AtomicBool) -> Result<bool> {
+        check_cancel(cancel)?;
+        turn.config.revalidate(&self.entry)?;
+        if !self.attempted
+            && let Some(kept) = turn.pool.take(turn.owner, &self.entry.name)
+        {
+            if same(&self.entry, &kept.entry) {
+                self.attempted = true;
+                self.connection = Some(kept.connection);
+                // an HTTP server cannot say its list changed, so each
+                // turn lists it once again.
+                self.tools = kept.tools.filter(|_| self.entry.transport != "http");
+            } else {
+                turn.pool.retire(turn.owner, kept.connection);
+            }
+        }
+        // a server that exited between calls ran nothing of the next one,
+        // so starting it again repeats nothing; an uncertain call already
+        // left a failure that keeps it closed this turn.
+        if !self.revived
+            && self.failure.is_none()
+            && self.connection.as_mut().is_some_and(Connection::exited)
+        {
+            self.revived = true;
+            if let Some(dead) = self.connection.take() {
+                turn.pool.retire(turn.owner, dead);
+            }
+            self.tools = None;
+            self.attempted = false;
+        }
+        if !self.attempted {
+            self.attempted = true;
+            match Connection::connect(
+                turn.config,
+                &self.entry,
+                &turn.config.workspace,
+                turn.environment,
+                cancel,
+            ) {
+                Ok(connection) => self.connection = Some(connection),
+                Err(error) => {
+                    self.failure = Some(format!(
+                        "MCP server {}: {error}; ev connects again next turn",
+                        self.entry.name
+                    ));
+                }
+            }
+        }
+        if let Some(error) = &self.failure {
+            return Err(err(error));
+        }
+        let connection = self
+            .connection
+            .as_mut()
+            .ok_or_else(|| err("MCP connection unavailable"))?;
+        connection.pending_notifications(cancel)?;
+        let listing = self.tools.is_none() || connection.dirty;
+        if listing {
+            connection.dirty = false;
+            // a failed listing leaves no list the server said is stale.
+            self.tools = None;
+            self.tools = Some(self.list(turn.pool, turn.owner, cancel)?);
+        }
+        self.last = None;
+        Ok(listing)
     }
 }
 pub(crate) struct Catalog {
@@ -226,76 +308,49 @@ impl Manager {
         let loaded = self.load();
         !self.closed && (self.builtin.is_some() || !self.peers.is_empty() || loaded.is_err())
     }
-    /// Connect to server `name` if it is not, and list its tools if they
-    /// are unknown or changed; returns whether it listed them.
+    /// Make server `name` ready; see [`Peer::ready`].
     fn ready(&mut self, name: &str, cancel: &AtomicBool) -> Result<bool> {
         check_cancel(cancel)?;
-        let peer = self
-            .peers
+        let turn = Turn {
+            config: &self.config,
+            environment: &self.environment,
+            pool: self.pool,
+            owner: self.id,
+        };
+        self.peers
             .get_mut(name)
-            .ok_or_else(|| err("MCP server unavailable or not trusted"))?;
-        self.config.revalidate(&peer.entry)?;
-        if !peer.attempted
-            && let Some(kept) = self.pool.take(self.id, name)
-        {
-            if same(&peer.entry, &kept.entry) {
-                peer.attempted = true;
-                peer.connection = Some(kept.connection);
-                // an HTTP server cannot say its list changed, so each
-                // turn lists it once again.
-                peer.tools = kept.tools.filter(|_| peer.entry.transport != "http");
-            } else {
-                self.pool.retire(self.id, kept.connection);
-            }
-        }
-        // a server that exited between calls ran nothing of the next one,
-        // so starting it again repeats nothing; an uncertain call already
-        // left a failure that keeps it closed this turn.
-        if !peer.revived
-            && peer.failure.is_none()
-            && peer.connection.as_mut().is_some_and(Connection::exited)
-        {
-            peer.revived = true;
-            if let Some(dead) = peer.connection.take() {
-                self.pool.retire(self.id, dead);
-            }
-            peer.tools = None;
-            peer.attempted = false;
-        }
-        if !peer.attempted {
-            peer.attempted = true;
-            match Connection::connect(
-                &self.config,
-                &peer.entry,
-                &self.config.workspace,
-                &self.environment,
-                cancel,
-            ) {
-                Ok(connection) => peer.connection = Some(connection),
-                Err(error) => {
-                    peer.failure = Some(format!(
-                        "MCP server {name}: {error}; ev connects again next turn"
-                    ));
+            .ok_or_else(|| err("MCP server unavailable or not trusted"))?
+            .ready(&turn, cancel)
+    }
+    /// Make the servers that `wanted` names ready at the same time, so that
+    /// a slow one doesn't hold up the others. Each keeps its own error.
+    fn ready_all(&mut self, wanted: impl Fn(&Peer) -> bool, cancel: &AtomicBool) -> Result<()> {
+        let turn = Turn {
+            config: &self.config,
+            environment: &self.environment,
+            pool: self.pool,
+            owner: self.id,
+        };
+        let peers: Vec<_> = self.peers.values_mut().filter(|p| wanted(p)).collect();
+        let helpers = peers.len().min(CONNECTING).saturating_sub(1);
+        let peers = Mutex::new(peers.into_iter());
+        let connect = || {
+            loop {
+                let next = peers.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some(peer) = next else { return };
+                if let Err(error) = peer.ready(&turn, cancel) {
+                    peer.last = Some(error.to_string());
                 }
             }
-        }
-        if let Some(error) = &peer.failure {
-            return Err(err(error));
-        }
-        let connection = peer
-            .connection
-            .as_mut()
-            .ok_or_else(|| err("MCP connection unavailable"))?;
-        connection.pending_notifications(cancel)?;
-        let listing = peer.tools.is_none() || connection.dirty;
-        if listing {
-            connection.dirty = false;
-            // a failed listing leaves no list the server said is stale.
-            peer.tools = None;
-            peer.tools = Some(peer.list(self.pool, self.id, cancel)?);
-        }
-        peer.last = None;
-        Ok(listing)
+        };
+        thread::scope(|scope| {
+            for _ in 0..helpers {
+                // this thread readies what a helper that cannot start would.
+                let _ = thread::Builder::new().spawn_scoped(scope, connect);
+            }
+            connect();
+        });
+        check_cancel(cancel)
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
         self.search_in(query, None, cancel)
@@ -334,18 +389,18 @@ impl Manager {
                 ));
             }
         }
-        let names = self.peers.keys().filter(|name| wanted(name));
-        for name in names.cloned().collect::<Vec<_>>() {
+        for peer in self.peers.values_mut() {
             // an explicit search refreshes HTTP catalogs without a background GET stream.
-            if self.peers[&name].entry.transport == "http" {
-                self.peers.get_mut(&name).expect("known peer").tools = None;
+            if wanted(&peer.entry.name) && peer.entry.transport == "http" {
+                peer.tools = None;
             }
-            if let Err(error) = self.ready(&name, cancel) {
-                self.peers.get_mut(&name).expect("known peer").last = Some(error.to_string());
-                check_cancel(cancel)?;
+        }
+        self.ready_all(|peer| wanted(&peer.entry.name), cancel)?;
+        for (name, peer) in &self.peers {
+            if !wanted(name) || peer.last.is_some() {
                 continue;
             }
-            let catalog = self.peers[&name].tools.as_ref().expect("ready catalog");
+            let catalog = peer.tools.as_ref().expect("ready catalog");
             for (remote, spec) in &catalog.tools {
                 documents.push((
                     Match {
@@ -668,12 +723,7 @@ impl Manager {
     pub fn probe(&mut self, cancel: &AtomicBool) -> Result<Vec<Health>> {
         check_cancel(cancel)?;
         self.load()?;
-        for name in self.peers.keys().cloned().collect::<Vec<_>>() {
-            if let Err(error) = self.ready(&name, cancel) {
-                self.peers.get_mut(&name).expect("known peer").last = Some(error.to_string());
-            }
-        }
-        check_cancel(cancel)?;
+        self.ready_all(|_| true, cancel)?;
         Ok(self.health())
     }
     /// Stop every server of this manager before returning, and forget
@@ -1464,6 +1514,49 @@ done
         let asked = thread::spawn(move || held.accept().is_ok());
         assert_eq!(manager.search("echo", &off).unwrap().len(), 2);
         assert!(asked.join().unwrap());
+        manager.close();
+    }
+
+    #[test]
+    fn servers_start_at_the_same_time() {
+        let (dir, config) = fixture();
+        let names = ["first", "second", "third"];
+        let plain = stdio_server(dir.path());
+        // each answers once all three run, which one after another they never do.
+        let script = "touch \"$1/$2.up\"; \
+            until [ -e \"$1/first.up\" ] && [ -e \"$1/second.up\" ] && [ -e \"$1/third.up\" ]; \
+            do sleep 0.02; done; exec /bin/sh \"$3\"";
+        for name in names {
+            let mut server = plain.clone();
+            server.startup_timeout_ms = Some(5000);
+            server.args = vec![
+                "-c".into(),
+                script.into(),
+                "sh".into(),
+                dir.path().to_string_lossy().into(),
+                name.into(),
+                plain.args[0].clone(),
+            ];
+            config.save(name, server).unwrap();
+        }
+        // one that cannot start costs only itself.
+        let mut broken = plain.clone();
+        broken.command = "/nonexistent/server".into();
+        config.save("broken", broken).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let hits = manager.search("echo", &off).unwrap();
+        let found: Vec<_> = hits.iter().map(|hit| hit.server.as_str()).collect();
+        assert_eq!(found, names);
+        let health = manager.probe(&off).unwrap();
+        let state: Vec<_> = (health.iter())
+            .map(|h| (h.server.as_str(), h.status.as_str(), h.error.is_empty()))
+            .collect();
+        assert_eq!(state[0], ("broken", "connection failed", false));
+        assert!(
+            state[1..].iter().all(|s| s.1 == "connected" && s.2),
+            "{state:?}"
+        );
         manager.close();
     }
 
