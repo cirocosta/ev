@@ -1,0 +1,1013 @@
+mod pages;
+use super::*;
+use crate::api::tests::fixture;
+#[test]
+fn decorated_encodes_as_a_decorated_copy() {
+    let infos = [
+        json!({}),
+        json!({"id":"s","title":"t"}),
+        json!({"a":1,"jev":"old","repo":"old","z":[1.50]}),
+        json!({"id":"s","project_id":"p","repo":{"x":1},"status":"idle"}),
+        json!({"id":"s","labels":[{"key":"project","value":"Release notes"}]}),
+        // out of order, for objects that keep insertion order.
+        json!({"z":1,"repo":"old","id":"s","jev":"old"}),
+        json!({"z":1,"jev":"old","a":2}),
+    ];
+    let jev = json!({"verdict":"checking"});
+    let repo = json!("github.com/o/r");
+    for info in &infos {
+        for jev in [None, Some(&jev)] {
+            for repo in [None, Some(&repo)] {
+                let mut copy = info.clone();
+                for (key, value) in [("jev", jev), ("repo", repo)] {
+                    if let Some(value) = value {
+                        copy[key] = value.clone();
+                    }
+                }
+                let decorated = Decorated { info, jev, repo };
+                assert_eq!(
+                    serde_json::to_vec(&decorated).unwrap(),
+                    serde_json::to_vec(&copy).unwrap()
+                );
+            }
+        }
+    }
+}
+#[test]
+fn inherited_turns_do_not_wait_for_an_audit() {
+    let now = chrono::Utc::now().fixed_offset();
+    let mut info = json!({"id":"fork","status":"idle",
+        "ended":{"turn":"a","status":"done","inherited":true,"time":now}});
+    assert!(verdict(&info, None, true, now).is_none());
+
+    info["ended"] = json!({"turn":"b","status":"done","time":now});
+    assert_eq!(
+        verdict(&info, None, true, now).unwrap()["verdict"],
+        "checking"
+    );
+}
+
+#[test]
+fn shows_pending_failure_and_durable_verdict_without_requiring_current_policy() {
+    let now = chrono::Utc::now().fixed_offset();
+    let info = json!({"id":"s","status":"idle","ended":{"turn":"t","status":"done","time":now}});
+    assert_eq!(
+        verdict(&info, None, true, now).unwrap()["verdict"],
+        "checking"
+    );
+    assert!(verdict(&info, None, false, now).is_none());
+    assert!(verdict(&info, None, true, now + chrono::Duration::minutes(11)).is_none());
+    let mut result = RunResult {
+        marker: "t".into(),
+        time: now,
+        error: "provider unavailable".into(),
+        ..RunResult::default()
+    };
+    assert_eq!(
+        verdict(&info, Some(&result), true, now).unwrap()["verdict"],
+        "unavailable"
+    );
+    result.data = json!({"verdicts":[{"turn":"t","verdict":"verified"}]});
+    assert_eq!(
+        verdict(&info, Some(&result), false, now).unwrap()["verdict"],
+        "verified"
+    );
+    let mut child = info.clone();
+    child["parent"] = json!({"session":"p"});
+    assert!(verdict(&child, Some(&result), true, now).is_none());
+    let mut goal = info;
+    goal["goal"] = json!({"status":"working"});
+    assert!(verdict(&goal, Some(&result), true, now).is_none());
+    goal["goal"]["status"] = json!("complete");
+    goal["ended"]["goal"] = json!("g");
+    assert!(verdict(&goal, Some(&result), true, now).is_none());
+}
+
+/// An app whose `n` sessions each ended a turn long ago, so each
+/// lists the verdict its jev result gives, and nothing by time.
+fn finished(n: usize) -> (tempfile::TempDir, App) {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("state").join("sessions");
+    std::fs::create_dir_all(&directory).unwrap();
+    let time = "2025-01-01T00:00:00Z";
+    for i in 0..n {
+        let id = finished_id(i);
+        let journal = [
+            json!({"seq":1,"time":time,"type":"session","session":{"id":id,"cwd":root.path()}}),
+            json!({"seq":2,"time":time,"type":"turn.start","turn_start":{"id":TURN}}),
+            json!({"seq":3,"time":time,"type":"turn.end","turn_end":{"id":TURN,"status":"done"}}),
+        ]
+        .map(|record| format!("{record}\n"));
+        std::fs::write(directory.join(format!("{id}.jsonl")), journal.concat()).unwrap();
+    }
+    let config = crate::Config::new(
+        root.path().join("state"),
+        root.path().join("home"),
+        root.path().into(),
+    );
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
+    (root, app)
+}
+const TURN: &str = "0123456789abcdef0123456789abcdef";
+fn finished_id(i: usize) -> String {
+    format!("f1ca0000000040008000{i:012x}")
+}
+fn put(app: &App, routine: &str, target: &str, verdict: &str) {
+    app.results
+        .put(RunResult {
+            routine: routine.into(),
+            target: target.into(),
+            marker: TURN.into(),
+            time: chrono::Utc::now().fixed_offset(),
+            data: json!({"verdicts":[{"turn":TURN,"verdict":verdict}]}),
+            error: String::new(),
+        })
+        .unwrap();
+}
+/// The listing's body, checked against one built afresh.
+fn listed(app: &App) -> Bytes {
+    let (body, _, _) = listing(app).unwrap();
+    let fresh = sessions(app, false).unwrap();
+    let mut expected = serde_json::to_vec(&fresh).unwrap();
+    expected.push(b'\n');
+    assert_eq!(body, expected);
+    body
+}
+/// How many entries this thread decorated since the last call.
+fn decorated() -> usize {
+    DECORATED.replace(0)
+}
+
+#[test]
+fn body_builder_only_reuses_complete_equal_bytes() {
+    for previous in [
+        b"[]\n".as_slice(),
+        b"[1,22,333]\n",
+        b"[22,1,333]\n",
+        b"[1,22]\n",
+    ] {
+        let previous = Bytes::copy_from_slice(previous);
+        for next in [
+            b"[]\n".as_slice(),
+            b"[1,22,333]\n",
+            b"[22,1,333]\n",
+            b"[1,22]\n",
+            b"[1,22,333,4444]\n",
+            b"[1,22",
+        ] {
+            for (chunk, compare_prefix) in [1, 3, next.len()]
+                .into_iter()
+                .flat_map(|chunk| [(chunk, true), (chunk, false)])
+            {
+                let mut body =
+                    BodyBuilder::new(compare_prefix.then(|| previous.clone()), previous.len());
+                for piece in next.chunks(chunk) {
+                    body.append(piece);
+                }
+                let built = body.finish();
+                assert_eq!(built.as_deref().unwrap_or(&previous), next);
+                assert_eq!(built.is_none(), compare_prefix && previous.as_ref() == next);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unchanged_expiry_materializes_no_new_body() {
+    let (_root, app) = finished(16);
+    let started = Instant::now();
+    let wall = chrono::Utc::now().fixed_offset();
+    app.listing.set_time(started, wall);
+    let (body, tag, _) = listing(&app).unwrap();
+    let old_projection = app
+        .listing
+        .kept
+        .lock()
+        .unwrap()
+        .listed
+        .as_ref()
+        .unwrap()
+        .projection
+        .clone();
+    BODY_MATERIALIZED.set(0);
+    app.listing
+        .set_time(started + MAX_AGE, wall + chrono::Duration::minutes(1));
+    let (next, next_tag, _) = listing(&app).unwrap();
+    assert_eq!(next, body);
+    assert_eq!(next.as_ptr(), body.as_ptr());
+    assert_eq!(next_tag, tag);
+    assert!(Arc::ptr_eq(
+        &old_projection,
+        &app.listing
+            .kept
+            .lock()
+            .unwrap()
+            .listed
+            .as_ref()
+            .unwrap()
+            .projection
+    ));
+    assert_eq!(
+        BODY_MATERIALIZED.get(),
+        0,
+        "unchanged expiry copied a new JSON body"
+    );
+    put(&app, "jev", &finished_id(8), "verified");
+    let (changed, changed_tag, _) = listing(&app).unwrap();
+    assert_ne!(changed_tag, tag);
+    assert_ne!(changed, body);
+    assert_eq!(changed, listed(&app));
+    assert_eq!(BODY_MATERIALIZED.get(), changed.len());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_routines_keep_the_listing_and_jev_redecorates_its_rows() {
+    let (_root, app) = finished(2);
+    let (a, b) = (finished_id(0), finished_id(1));
+    let body = listed(&app);
+    let (_, tag, _) = listing(&app).unwrap();
+    // more than the store recalls, for both sessions.
+    for i in 0..300 {
+        put(&app, "memory", if i % 2 == 0 { &a } else { &b }, "x");
+    }
+    let (kept, kept_tag, _) = listing(&app).unwrap();
+    assert_eq!(
+        kept.as_ptr(),
+        body.as_ptr(),
+        "the same listing, not rebuilt"
+    );
+    assert_eq!(kept_tag, tag);
+    decorated();
+    put(&app, "jev", &a, "verified");
+    assert!(listed(&app).windows(8).any(|w| w == b"verified"));
+    assert_eq!(decorated(), 1, "only a's entry, whose verdict changed");
+    // more jev writes than recalled: every entry is decorated again.
+    for _ in 0..300 {
+        put(&app, "jev", &b, "verified");
+    }
+    put(&app, "jev", &a, "rejected");
+    listed(&app);
+    assert_eq!(decorated(), 2);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jev_result_written_while_listing_shows_next_time() {
+    let (_root, app) = finished(1);
+    let id = finished_id(0);
+    listed(&app);
+    // a rebuild as `current` runs it, with a result written after it
+    // read what changed and before it decorates.
+    let mut kept = app.listing.kept.lock().unwrap();
+    let held = kept.listed.as_ref().unwrap().key;
+    let (results, changed) = app.results.changes("jev", Some(held.results)).unwrap();
+    put(&app, "jev", &id, "verified");
+    let key = Key { results, ..held };
+    rebuild(&app, &mut kept, key, changed.as_ref()).unwrap();
+    assert!(
+        !kept
+            .listed
+            .as_ref()
+            .unwrap()
+            .body
+            .windows(8)
+            .any(|w| w == b"verified")
+    );
+    drop(kept);
+    // the listing kept names the count it read, so this one sees the
+    // write, rather than reusing a listing that misses it.
+    assert!(listed(&app).windows(8).any(|w| w == b"verified"));
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rebuilding_near_expiry_does_not_extend_journal_freshness() {
+    use axum::{body::to_bytes, http::StatusCode};
+    use std::io::Write as _;
+
+    let (root, app) = finished(1);
+    let started = Instant::now();
+    let wall = chrono::Utc::now().fixed_offset();
+    let path = "/v1/sessions";
+    let id = finished_id(0);
+    let set_time = |seconds| {
+        app.listing.set_time(
+            started + Duration::from_secs(seconds),
+            wall + chrono::Duration::seconds(i64::try_from(seconds).unwrap()),
+        );
+    };
+    set_time(0);
+    let first = get_with_tag(&app, path, None).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let first_tag = first.headers()["ETag"].to_str().unwrap().to_owned();
+
+    // A decoration rebuild just before expiry may reuse the journal row.
+    set_time(59);
+    put(&app, "jev", &id, "verified");
+    let rebuilt = get_with_tag(&app, path, Some(&first_tag)).await.unwrap();
+    assert_eq!(rebuilt.status(), StatusCode::OK);
+    let tag = rebuilt.headers()["ETag"].to_str().unwrap().to_owned();
+    let mut journal = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.path().join(format!("state/sessions/{id}.jsonl")))
+        .unwrap();
+    writeln!(
+        journal,
+        "{}",
+        json!({
+            "seq": 4, "time": "2025-01-01T00:00:01Z", "type": "turn.start",
+            "turn_start": {"id": "later"}
+        })
+    )
+    .unwrap();
+    journal.sync_all().unwrap();
+
+    set_time(60);
+    let fresh = get_with_tag(&app, path, Some(&tag)).await.unwrap();
+    assert_eq!(fresh.status(), StatusCode::OK);
+    let body = to_bytes(fresh.into_body(), 1 << 20).await.unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rows[0]["turn"], "later");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warm_routes_bypass_an_unrelated_routine_write() {
+    use axum::{body::to_bytes, http::StatusCode};
+
+    let (_root, app) = finished(2);
+    let (hit, miss) = (finished_id(0), finished_id(1));
+    put(&app, "jev", &hit, "verified");
+    let catalogue = "/v1/sessions";
+    let hit_path = format!("{catalogue}/{hit}");
+    let miss_path = format!("{catalogue}/{miss}");
+    let fetch = |path: &str, tag: Option<&str>, sample: Option<&'static str>| {
+        let request = get_with_tag(&app, path, tag);
+        async move {
+            let started = Instant::now();
+            let response = request.await.unwrap();
+            let queue = response
+                .extensions()
+                .get::<crate::api::HandlerQueueTime>()
+                .copied();
+            let status = response.status();
+            assert!(matches!(status, StatusCode::OK | StatusCode::NOT_MODIFIED));
+            let tag = response.headers()["ETag"].to_str().unwrap().to_owned();
+            let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            if let Some(sample) = sample {
+                eprintln!(
+                    "{sample}: wall={:?}, dispatch queue={:?}",
+                    started.elapsed(),
+                    queue.unwrap().0
+                );
+            }
+            (status, tag, body)
+        }
+    };
+    let (_, tag, _) = fetch(catalogue, None, None).await;
+    let hit_row = fetch(&hit_path, None, None).await;
+    let miss_row = fetch(&miss_path, None, None).await;
+    let hit_info: Value = serde_json::from_slice(&hit_row.2).unwrap();
+    let miss_info: Value = serde_json::from_slice(&miss_row.2).unwrap();
+    assert_eq!(hit_info["jev"]["verdict"], "verified");
+    assert!(miss_info.get("jev").is_none());
+    let unchanged = (StatusCode::NOT_MODIFIED, tag.clone(), Bytes::new());
+    assert_eq!(
+        fetch(catalogue, Some(&tag), Some("unchanged 304")).await,
+        unchanged
+    );
+
+    let (renamed, at_sync) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn({
+        let app = app.clone();
+        move || {
+            ev_store::fs::before_next_replace_sync(move || {
+                renamed.send(()).unwrap();
+                let _ = resume.recv();
+            });
+            put(&app, "label", &hit, "unused");
+        }
+    });
+    let deadline = Duration::from_secs(5);
+    tokio::time::timeout(deadline, at_sync)
+        .await
+        .unwrap()
+        .unwrap();
+    let (conditional, cached_hit, cached_miss) = tokio::join!(
+        tokio::time::timeout(
+            deadline,
+            fetch(catalogue, Some(&tag), Some("held write 304"))
+        ),
+        tokio::time::timeout(deadline, fetch(&hit_path, None, None)),
+        tokio::time::timeout(deadline, fetch(&miss_path, None, None)),
+    );
+    // release even on timeout so failed requests cannot strand the test runtime.
+    drop(release);
+    writer.join().unwrap();
+    assert!(
+        conditional.is_ok() && cached_hit.is_ok() && cached_miss.is_ok(),
+        "responses before label directory sync: catalogue={}, cached hit={}, cached absence={}",
+        conditional.is_ok(),
+        cached_hit.is_ok(),
+        cached_miss.is_ok(),
+    );
+    assert_eq!(conditional.unwrap(), unchanged);
+    assert_eq!(cached_hit.unwrap(), hit_row);
+    assert_eq!(cached_miss.unwrap(), miss_row);
+
+    put(&app, "jev", &miss, "verified");
+    let (status, next, body) = fetch(catalogue, Some(&tag), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(next, tag);
+    let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    let updated = rows.iter().find(|row| row["id"] == miss).unwrap();
+    assert_eq!(updated["jev"]["verdict"], "verified");
+    assert_eq!(
+        fetch(catalogue, Some(&next), None).await,
+        (StatusCode::NOT_MODIFIED, next, Bytes::new()),
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+fn get(app: &App, path: &str) -> crate::routes::Pending {
+    get_with_tag(app, path, None)
+}
+
+fn get_with_tag(app: &App, path: &str, tag: Option<&str>) -> crate::routes::Pending {
+    use tower::ServiceExt as _;
+    let mut request = axum::http::Request::builder()
+        .uri(path)
+        .header("X-Ev-Client", "test");
+    if let Some(tag) = tag {
+        request = request.header("If-None-Match", tag);
+    }
+    let request = request.body(axum::body::Body::empty()).unwrap();
+    let router = crate::router(app.clone());
+    Box::pin(async move { Ok(router.oneshot(request).await.unwrap()) })
+}
+
+#[tokio::test]
+async fn recent_listing_selects_by_instant_then_session_id() {
+    let (root, app) = finished(12);
+    for (number, time) in [
+        (12, "2025-01-02T02:00:00+02:00"),
+        (13, "2025-01-02T01:30:00Z"),
+        (14, "2025-01-02T05:30:00+04:00"),
+    ] {
+        let id = finished_id(number);
+        let event =
+            json!({"seq":1,"time":time,"type":"session","session":{"id":id,"cwd":root.path()}});
+        std::fs::write(
+            root.path().join(format!("state/sessions/{id}.jsonl")),
+            format!("{event}\n"),
+        )
+        .unwrap();
+    }
+    let response = get(&app, "/v1/sessions?last=1").await.unwrap();
+    let first_tag = response.headers()["ETag"].clone();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], finished_id(13));
+    let path = "/v1/sessions?last=2";
+    let second = get_with_tag(&app, path, first_tag.to_str().ok())
+        .await
+        .unwrap();
+    assert_eq!(second.status(), axum::http::StatusCode::OK);
+    let second_tag = second.headers()["ETag"].clone();
+    assert_ne!(first_tag, second_tag);
+    let body = axum::body::to_bytes(second.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+    let mut ids: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [finished_id(13), finished_id(14)]);
+    assert_eq!(
+        get_with_tag(&app, path, second_tag.to_str().ok())
+            .await
+            .unwrap()
+            .status(),
+        axum::http::StatusCode::NOT_MODIFIED
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn session_list_hints_are_advisory() {
+    use axum::http::{StatusCode, header::ETAG};
+    use std::fmt::Write as _;
+    let (root, app) = finished(16);
+    let id = finished_id(16);
+    let child = finished_id(17);
+    let newest_idle = finished_id(18);
+    for (id, parent, time, close) in [
+        (&id, Value::Null, "2025-01-02T00:00:00Z", true),
+        (
+            &child,
+            json!({"session":id,"call":"child"}),
+            "2025-01-04T00:00:00Z",
+            true,
+        ),
+        (&newest_idle, Value::Null, "2025-01-03T00:00:00Z", false),
+    ] {
+        let event = json!({"seq":1,"time":time,"type":"session",
+            "session":{"id":id,"cwd":root.path(),"parent":parent}});
+        let mut journal = format!("{event}\n");
+        if close {
+            let closed = json!({"seq":2,"time":time,"type":"close"});
+            writeln!(journal, "{closed}").unwrap();
+        }
+        std::fs::write(
+            root.path().join(format!("state/sessions/{id}.jsonl")),
+            journal,
+        )
+        .unwrap();
+    }
+    let full = get(&app, "/v1/sessions").await.unwrap();
+    let tag = full.headers()[ETAG].clone();
+    let body = axum::body::to_bytes(full.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    for hint in [
+        "status=idle",
+        "status=idle,future",
+        "status=closed&top_level=future",
+        "status=closed,idle",
+        "last=1&status=running,future_state",
+        "last=1&top_level=unknown",
+        "last=0&status=closed",
+        "last=65&status=closed",
+        "last=invalid",
+        "last=999999999999999999999999",
+    ] {
+        let path = format!("/v1/sessions?{hint}");
+        assert_eq!(
+            get_with_tag(&app, &path, tag.to_str().ok())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_MODIFIED
+        );
+        let response = get(&app, &path).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[ETAG], tag, "{hint}");
+        assert!(response.extensions().get::<crate::gzip::Memo>().is_some());
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+            body
+        );
+    }
+    let path = "/v1/sessions?status=closed%2Cquestion&top_level=true";
+    let response = get(&app, path).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let projected_tag = response.headers()[ETAG].to_str().unwrap().to_owned();
+    assert_ne!(projected_tag, tag);
+    assert!(response.extensions().get::<crate::gzip::Memo>().is_none());
+    let projected = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&projected).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], id);
+    assert_eq!(
+        get_with_tag(&app, path, Some(&projected_tag))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_MODIFIED
+    );
+    let recent = get_with_tag(
+        &app,
+        "/v1/sessions?status=closed&top_level=true&last=1",
+        tag.to_str().ok(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recent.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(recent.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(bytes, projected);
+    app.sessions.shutdown().unwrap();
+}
+
+#[test]
+fn a_recent_projection_requires_a_rank_for_every_eligible_row() {
+    let hint = Hint::parse(None, None, Some("1")).unwrap();
+    let older = json!({"id":"older","updated":"2025-01-01T00:00:00Z","title":"x".repeat(256)});
+    let good = json!({"id":"newer","updated":"2025-01-02T00:00:00Z","damaged":"diagnostic"});
+    let project_pair = |second: &Value| {
+        let encoded = [older.to_string(), second.to_string()];
+        let rows = encoded.each_ref().map(|text| Row {
+            len: u32::try_from(text.len()).unwrap(),
+            status: status_bit("idle"),
+            top_level: true,
+        });
+        project(
+            format!("[{}]\n", encoded.join(",")).as_bytes(),
+            &rows,
+            &[Arc::new(older.clone()), Arc::new(second.clone())],
+            hint,
+        )
+    };
+    let projected = project_pair(&good).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&projected).unwrap(),
+        [good]
+    );
+    for malformed in [
+        json!({"id":"missing-time"}),
+        json!({"id":"invalid-time","updated":"unknown"}),
+        json!({"updated":"2025-01-02T00:00:00Z"}),
+    ] {
+        assert_eq!(project_pair(&malformed), Err(Rejected::Unrepresentable));
+    }
+}
+
+#[test]
+fn completed_polls_share_one_byte_budget_and_evict_in_insertion_order() {
+    let mut completed = Completed::default();
+    let hint = |n| Hint {
+        statuses: 0,
+        top_level: false,
+        last: Some(n),
+    };
+    let body = |kib: usize| Bytes::from(vec![0; kib * 1024]);
+    for (n, kib) in [(1, 24), (2, 24), (3, 16)] {
+        completed.insert(hint(n), body(kib), n.to_string());
+    }
+    assert_eq!(completed.get(hint(1)).unwrap().1, "1");
+    completed.insert(hint(1), body(24), String::from("duplicate"));
+    assert_eq!(completed.get(hint(1)).unwrap().1, "1");
+    completed.insert(hint(4), body(32), String::from("4"));
+    assert!(completed.get(hint(1)).is_none());
+    assert!(completed.get(hint(2)).is_none());
+    assert!(completed.get(hint(3)).is_some());
+    for n in [5, 6] {
+        completed.insert(hint(n), body(1), n.to_string());
+    }
+    assert!(completed.get(hint(3)).is_none());
+    for n in [4, 5, 6] {
+        assert_eq!(completed.get(hint(n)).unwrap().1, n.to_string());
+    }
+}
+
+#[tokio::test]
+async fn dense_poll_reuses_only_its_generations_size_fallback() {
+    use axum::http::{StatusCode, header::ETAG};
+
+    let (_root, app) = finished(32);
+    let path = "/v1/sessions?status=idle";
+    let full = get(&app, "/v1/sessions").await.unwrap();
+    let tag = full.headers()[ETAG].to_str().unwrap().to_owned();
+    let body = axum::body::to_bytes(full.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    for (attempt, path, validator) in [
+        (0, path, None),
+        (1, "/v1/sessions?status=idle,idle", None),
+        (2, path, Some(tag.as_str())),
+    ] {
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark = ran.clone();
+        *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
+            mark.store(true, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let reply = get_with_tag(&app, path, validator).await.unwrap();
+        assert_eq!(reply.headers()[ETAG], tag);
+        assert_eq!(
+            reply.status(),
+            if validator.is_some() {
+                StatusCode::NOT_MODIFIED
+            } else {
+                StatusCode::OK
+            }
+        );
+        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            &bytes[..],
+            if validator.is_some() { &[] } else { &body[..] }
+        );
+        assert_eq!(ran.load(std::sync::atomic::Ordering::Relaxed), attempt == 0);
+    }
+    app.listing.before_scan.lock().unwrap().take();
+
+    for i in 1..32 {
+        app.sessions
+            .get(&finished_id(i))
+            .unwrap()
+            .close("test")
+            .unwrap();
+    }
+    let full = get(&app, "/v1/sessions").await.unwrap();
+    let tag = full.headers()[ETAG].to_str().unwrap();
+    let sparse = get_with_tag(&app, path, Some(tag)).await.unwrap();
+    assert_eq!(sparse.status(), StatusCode::OK);
+    assert_ne!(sparse.headers()[ETAG], tag);
+    let bytes = axum::body::to_bytes(sparse.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], finished_id(0));
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn mixed_poll_validators_survive_a_busy_scan() {
+    use axum::http::{StatusCode, header::ETAG};
+    let (_root, app) = finished(32);
+    let sparse = "/v1/sessions?status=closed,question&top_level=true";
+    let mut primed = Vec::new();
+    for path in ["/v1/sessions?last=1", "/v1/sessions?last=8", sparse] {
+        let response = get(&app, path).await.unwrap();
+        let tag = response.headers()[ETAG].to_str().unwrap().to_owned();
+        assert!(tag.starts_with("\"filter-"));
+        primed.push((path, tag));
+    }
+
+    let (entered, paused) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel::<()>();
+    *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        let _ = resume.recv();
+    }));
+    let held = tokio::spawn(get(&app, "/v1/sessions?status=closed,question"));
+    let responses = tokio::time::timeout(Duration::from_secs(5), async {
+        paused.await.unwrap();
+        let full = get(&app, "/v1/sessions").await.unwrap();
+        let busy = get(&app, "/v1/sessions?last=2").await.unwrap();
+        assert_eq!(busy.headers()[ETAG], full.headers()[ETAG]);
+        assert!(busy.extensions().get::<crate::gzip::Memo>().is_some());
+        let mut responses = Vec::new();
+        for (path, tag) in primed {
+            let path = if path == sparse {
+                "/v1/sessions?status=question,closed,closed&top_level=true"
+            } else {
+                path
+            };
+            let response = get_with_tag(&app, path, Some(&tag)).await.unwrap();
+            responses.push((path, tag, response));
+        }
+        responses
+    })
+    .await;
+    drop(release);
+    held.await.unwrap().unwrap();
+    for (path, tag, response) in responses.expect("completed polls do not wait for the scan") {
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{path}");
+        assert_eq!(response.headers()[ETAG], tag);
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_held_recent_scan_cannot_seed_the_next_listing() {
+    use axum::http::{StatusCode, header::ETAG};
+
+    let (_root, app) = finished(8);
+    get(&app, "/v1/sessions").await.unwrap();
+    let generation = Arc::downgrade(
+        &app.listing
+            .kept
+            .lock()
+            .unwrap()
+            .listed
+            .as_ref()
+            .unwrap()
+            .projection,
+    );
+    let (entered, paused) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel::<()>();
+    *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        let _ = resume.recv();
+    }));
+    let path = "/v1/sessions?last=1";
+    let held = tokio::spawn(get(&app, path));
+    let rows = |response: axum::response::Response| async move {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Vec<Value>>(&body).unwrap()
+    };
+    let rebuilt = tokio::time::timeout(Duration::from_secs(5), async {
+        paused.await.unwrap();
+        for i in 0..8 {
+            app.sessions
+                .get(&finished_id(i))
+                .unwrap()
+                .close("test")
+                .unwrap();
+        }
+        rows(get(&app, "/v1/sessions").await.unwrap()).await
+    })
+    .await;
+    drop(release);
+    let old = held.await.unwrap().unwrap();
+    let old_tag = old.headers()[ETAG].to_str().unwrap().to_owned();
+    assert!(old_tag.starts_with("\"filter-"));
+    let old = rows(old).await;
+    let rebuilt = rebuilt.expect("the full listing proceeds while the old scan is held");
+    assert_eq!(rebuilt.len(), 8);
+    assert!(rebuilt.iter().all(|row| row["status"] == "closed"));
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0]["id"], finished_id(0));
+    assert_eq!(old[0]["status"], "idle");
+    assert!(generation.upgrade().is_none());
+    assert!(
+        app.listing
+            .kept
+            .lock()
+            .unwrap()
+            .listed
+            .as_ref()
+            .unwrap()
+            .projection
+            .completed
+            .lock()
+            .unwrap()
+            .get(Hint::parse(None, None, Some("1")).unwrap())
+            .is_none(),
+        "the held scan must not populate the new generation"
+    );
+    let fresh = get_with_tag(&app, path, Some(&old_tag)).await.unwrap();
+    assert_eq!(fresh.status(), StatusCode::OK);
+    let tag = fresh.headers()[ETAG].to_str().unwrap().to_owned();
+    assert_ne!(tag, old_tag);
+    assert!(tag.starts_with("\"filter-"));
+    let fresh = rows(fresh).await;
+    assert_eq!(fresh.len(), 1);
+    assert!(rebuilt.contains(&fresh[0]));
+    let unchanged = get_with_tag(&app, path, Some(&tag)).await.unwrap();
+    assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(unchanged.headers()[ETAG], tag);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn expired_listing_does_not_reuse_a_late_projection_for_the_same_key() {
+    use axum::http::{StatusCode, header::ETAG};
+    let (_root, app) = finished(16);
+    for i in 1..16 {
+        app.sessions
+            .get(&finished_id(i))
+            .unwrap()
+            .close("test")
+            .unwrap();
+    }
+    let (mut providers, revision) = app.providers.config().unwrap();
+    providers.defaults.decisions.enabled = true;
+    app.providers.save(&revision, providers).unwrap();
+    assert!(decisions(&app));
+    let started = Instant::now();
+    let now = Time::parse_from_rfc3339("2025-01-01T00:09:59Z").unwrap();
+    app.listing.set_time(started, now);
+    let path = "/v1/sessions?status=idle";
+    let full = get(&app, "/v1/sessions").await.unwrap();
+    let tag = full.headers()[ETAG].to_str().unwrap();
+    let key = app
+        .listing
+        .kept
+        .lock()
+        .unwrap()
+        .listed
+        .as_ref()
+        .unwrap()
+        .key;
+    let (entered, paused) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel::<()>();
+    *app.listing.before_scan.lock().unwrap() = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        let _ = resume.recv();
+    }));
+    let held = tokio::spawn(get(&app, path));
+    let deadline = Duration::from_secs(5);
+    let next = tokio::time::timeout(deadline, async {
+        paused.await.unwrap();
+        assert_eq!(
+            get_with_tag(&app, "/v1/sessions", Some(tag))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_MODIFIED
+        );
+        app.listing.set_time(
+            started + Duration::from_secs(2),
+            now + chrono::Duration::seconds(2),
+        );
+        let full = get(&app, "/v1/sessions").await.unwrap();
+        assert!(
+            app.listing
+                .kept
+                .lock()
+                .unwrap()
+                .listed
+                .as_ref()
+                .unwrap()
+                .key
+                == key
+        );
+        assert_ne!(full.headers()[ETAG], tag);
+        let busy = get(&app, path).await.unwrap();
+        assert_eq!(busy.headers()[ETAG], full.headers()[ETAG]);
+    })
+    .await;
+    drop(release);
+    let held = held.await.unwrap().unwrap();
+    next.expect("the full poll and next generation finish before the scan resumes");
+    assert_ne!(held.headers()[ETAG], tag);
+    let sparse_rows = |response: axum::response::Response| async move {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let rows = serde_json::from_slice::<Vec<Value>>(&body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], finished_id(0));
+        rows.into_iter().next().unwrap()
+    };
+    let old_tag = held.headers()[ETAG].to_str().unwrap().to_owned();
+    assert_eq!(sparse_rows(held).await["jev"]["verdict"], "checking");
+    let next = get_with_tag(&app, path, Some(&old_tag)).await.unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+    let next_tag = next.headers()[ETAG].to_str().unwrap().to_owned();
+    assert_ne!(next_tag, old_tag);
+    assert!(sparse_rows(next).await.get("jev").is_none());
+    assert_eq!(
+        get_with_tag(&app, path, Some(&next_tag))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_MODIFIED
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+#[expect(clippy::await_holding_lock, reason = "a rebuild in progress")]
+async fn queued_listings_leave_workers_to_other_routes() {
+    let (_root, mut app) = fixture(true);
+    // one worker for the listing that builds, one for everything else.
+    app.shared_mut().handlers = Arc::new(tokio::sync::Semaphore::new(2));
+    let building = app.listing.kept.lock().unwrap();
+    // the trailing slash names the same route, and queues the same way.
+    let listings: Vec<_> = ["/v1/sessions", "/v1/sessions/", "/v1/sessions"]
+        .into_iter()
+        .map(|path| tokio::spawn(get(&app, path)))
+        .collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // a session's own row does not wait for the catalogue.
+    let row = format!("/v1/sessions/{}", "a".repeat(32));
+    let row = tokio::time::timeout(Duration::from_secs(5), get(&app, &row))
+        .await
+        .expect("a free worker")
+        .unwrap();
+    assert_eq!(row.status(), axum::http::StatusCode::NOT_FOUND);
+    assert_eq!(app.handlers.available_permits(), 1);
+    drop(building);
+    for listing in listings {
+        let listing = listing.await.unwrap().unwrap();
+        assert_eq!(listing.status(), axum::http::StatusCode::OK);
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_listing_canceled_before_a_worker_frees_its_turn() {
+    let (_root, app) = fixture(true);
+    let all = u32::try_from(crate::api::BLOCKING_HANDLERS).unwrap();
+    let busy = app.handlers.clone().acquire_many_owned(all).await.unwrap();
+    for path in ["/v1/sessions", "/v1/sessions/"] {
+        let mut waiting = get(&app, path);
+        let polled =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx))).await;
+        assert!(polled.is_pending());
+        assert!(app.listing.turn.try_lock().is_err(), "{path} owns the turn");
+        drop(waiting);
+        // freed with every worker still taken: nothing else releases it.
+        assert!(app.listing.turn.try_lock().is_ok(), "{path} released it");
+        assert_eq!(app.handlers.available_permits(), 0);
+    }
+    // neither canceled request started a listing.
+    assert!(app.listing.kept.lock().unwrap().listed.is_none());
+    drop(busy);
+    let listing = get(&app, "/v1/sessions").await.unwrap();
+    assert_eq!(listing.status(), axum::http::StatusCode::OK);
+    app.sessions.shutdown().unwrap();
+}
