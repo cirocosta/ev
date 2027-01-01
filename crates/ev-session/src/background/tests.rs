@@ -1,7 +1,7 @@
-use super::*;
-use crate::Config;
-use crate::journal::AppendClass;
+use super::{observation::*, *};
 use crate::tests::Script;
+use crate::{Config, clip, new_id};
+use ev_protocol::model;
 use ev_provider::{Error, Progress};
 use std::path::{Path, PathBuf};
 
