@@ -5,7 +5,7 @@ import SwiftUI
 extension View {
     func bubble(mine: Bool, first: Bool = true, last: Bool = true) -> some View {
         font(.system(size: 15))
-            .lineSpacing(3)
+            .lineSpacing(CodeText.lineSpacing)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: first && last ? nil : .infinity, alignment: .leading)
@@ -317,7 +317,7 @@ struct Prose: View {
                     CopyText(text: text).labelStyle(.iconOnly).buttonStyle(.plain)
                 }
                 ScrollView(.horizontal) {
-                    Text(text).font(.system(size: 13, design: .monospaced)).fixedSize()
+                    CodeText(text: text, streaming: streaming)
                 }
             }
             .padding(11).background(.background.opacity(0.7), in: .rect(cornerRadius: 10))
