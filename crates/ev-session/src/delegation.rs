@@ -3,6 +3,7 @@ use crate::journal::AppendClass;
 mod follow;
 pub(crate) mod launch;
 mod remote;
+mod request;
 pub(crate) mod task;
 pub(crate) use follow::Followers;
 #[cfg(test)]
@@ -10,6 +11,7 @@ pub(crate) use follow::{WORKERS as FOLLOW_WORKERS, faults};
 pub(crate) use remote::remote_handle;
 #[cfg(test)]
 pub(crate) use remote::{OBSERVER_PARKED, RECOVERED_STOP_GATE};
+use request::{Request, SCOPE_ITEM_BYTES, SCOPE_ITEMS, Start, TASK_BYTES};
 
 use crate::{
     Arc, AtomicBool, Duration, Inner, Input, Manager, Ordering, Result, Session, SessionError,
@@ -43,10 +45,6 @@ const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork
 /// What a stop sends the child, as steering input. It names no tool, so
 /// it holds whatever the child is offered.
 pub(crate) const STOP_REQUEST: &str = "Stop request from your parent session: stop now and start nothing new. End this turn with a short report of what is done, what is not, and where the work is.";
-/// The most items `owns` or `excludes` holds, and the longest item in
-/// bytes: a scope names questions, it does not restate the task.
-const SCOPE_ITEMS: usize = 16;
-const SCOPE_ITEM_BYTES: usize = 200;
 /// What follows a task given a scope, before the items it owns, before
 /// the items it excludes, and after both. They name no tool, so they hold
 /// whatever the child is offered.
@@ -295,202 +293,139 @@ impl Session {
         self.subagent_with_settings(call, cancel, None)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "durable launch admission and owned-handle operations share one dispatcher"
-    )]
     pub(crate) fn subagent_with_settings(
         self: &Arc<Self>,
         call: &ToolCall,
         cancel: &AtomicBool,
         turn_settings: Option<&crate::Settings>,
     ) -> ev_tools::ToolResult {
-        let result = (|| -> Result<ev_tools::ToolResult> {
-            let request = &call.arguments;
-            let task = text(request, "task");
-            let child = text(request, "session");
-            let action = text(request, "action");
-            let sessions = match request.get("sessions") {
-                None | Some(Value::Null) => &[][..],
-                Some(Value::Array(sessions)) if sessions.iter().all(Value::is_string) => sessions,
-                Some(_) => {
-                    return Err(SessionError::invalid(
-                        "sessions must be a list of session ids",
-                    ));
+        Request::parse(&call.arguments)
+            .and_then(|request| match request {
+                Request::Models { machine } => self.child_models(machine, cancel),
+                Request::Start(start) => self.start_child(&start, &call.id, turn_settings),
+                Request::Stop { child, now } => self.stop_child(child, now, cancel, &Instant::now),
+                Request::Wait { child, sessions } => {
+                    let awaited =
+                        awaited(lock(&self.inner).state.view.delegations(), child, sessions)?;
+                    Ok(self.wait_for_children(&awaited, cancel, WAIT_CAP))
                 }
-            };
-            let named = !child.is_empty() || !sessions.is_empty();
-            let now = match request.get("now") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(now)) => *now,
-                Some(_) => return Err(SessionError::invalid("now must be true or false")),
-            };
-            if now && action != "stop" {
-                return Err(SessionError::invalid("now requires action=stop"));
-            }
-            let owns = scope(request, "owns")?;
-            let excludes = scope(request, "excludes")?;
-            if task.is_empty() && !(owns.is_empty() && excludes.is_empty()) {
-                return Err(SessionError::invalid(
-                    "owns and excludes require a new task",
-                ));
-            }
-
-            let limit = match request.get("max_active_subagents") {
-                None => None,
-                Some(value) => Some(
-                    value
-                        .as_u64()
-                        .and_then(|n| u32::try_from(n).ok())
-                        .filter(|n| *n > 0)
-                        .ok_or_else(|| {
-                            SessionError::invalid("max_active_subagents must be a positive integer")
-                        })?,
-                ),
-            };
-            if limit.is_some() && (task.is_empty() || named || !action.is_empty()) {
-                return Err(SessionError::invalid(
-                    "max_active_subagents requires a new task",
-                ));
-            }
-            if action == "models" {
-                if !task.is_empty() || named {
-                    return Err(SessionError::invalid(
-                        "models accepts only action and optional machine",
-                    ));
-                }
-                if !text(request, "machine").is_empty() {
-                    return self
-                        .config
-                        .remote_children
-                        .as_ref()
-                        .ok_or_else(|| {
-                            SessionError::unavailable("remote transport is unavailable")
-                        })?
-                        .models(text(request, "machine"), cancel)
-                        .map(|value| ev_tools::ToolResult::text(value.to_string()));
-                }
-                let catalog = self
-                    .config
-                    .provider
-                    .store()
-                    .catalog()
-                    .map_err(|e| SessionError::unavailable(e.to_string()))?;
-                return Ok(ev_tools::ToolResult::text(catalog.to_string()));
-            }
-            if !task.is_empty() && named {
-                return Err(SessionError::invalid(
-                    "task and session are mutually exclusive",
-                ));
-            }
-            if !task.is_empty() {
-                if task.trim().is_empty() || task.len() > 32768 || !action.is_empty() {
-                    return Err(SessionError::invalid(
-                        "new subagent task needs 1 to 32768 bytes and no action",
-                    ));
-                }
-                let source_machine = if text(request, "machine").is_empty() {
-                    String::new()
-                } else {
-                    self.config
-                        .machine
-                        .as_ref()
-                        .map(|machine| machine())
-                        .unwrap_or_default()
-                };
-                if !text(request, "machine").is_empty() && source_machine.trim().is_empty() {
-                    return Err(SessionError::unavailable(
-                        "this machine has no identity for remote delegation",
-                    ));
-                }
-                let task = scoped_task(task, &owns, &excludes);
-                let mut owner = lock(&self.inner);
-                if owner.ending() || owner.cascading {
-                    return Err(SessionError::closed());
-                }
-                let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
-                let mut intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"status":"starting","tree_budget":true,"max_active_subagents":limit});
-                if text(request, "model") == "inherit"
-                    && let Some(settings) = turn_settings
-                {
-                    intent["model"] = json!(settings.model);
-                    if text(request, "provider").is_empty() {
-                        intent["provider"] = json!(settings.provider);
-                    }
-                    if text(request, "effort").is_empty() {
-                        intent["effort"] = json!(settings.effort);
-                    }
-                }
-                // a start that owns nothing records what it always did.
-                if !owns.is_empty() {
-                    intent["owns"] = json!(owns);
-                }
-                if !text(&intent, "machine").is_empty() {
-                    intent["remote_launch"] = json!(RemoteLaunch::Pending);
-                }
-                let remote_admission = if text(&intent, "machine").is_empty() {
-                    None
-                } else {
-                    let manager = self.manager()?;
-                    manager.start_remote_launches()?;
-                    let launches = manager.launches.clone();
-                    let claim = launches
-                        .claim(
-                            launch::Key {
-                                parent: text(&owner.state.session, "id").into(),
-                                child: child.clone(),
-                            },
-                            text(&intent, "machine"),
-                        )
-                        .map_err(|_| {
-                            SessionError::unavailable("remote launch busy; retry this start")
-                        })?;
-                    Some((launches, claim))
-                };
-                self.append(
-                    &mut owner,
-                    "delegation",
-                    "delegation",
-                    intent.clone(),
-                    AppendClass::Normal,
-                )?;
-                drop(owner);
-                if let Some((launches, claim)) = remote_admission {
-                    launches.publish(launch::Job {
-                        session: Arc::downgrade(self),
-                        intent,
-                        stopped: false,
-                        claim,
-                    });
-                } else {
-                    self.follow_delegation(intent);
-                }
-                return Ok(delegation_result(
-                    &child,
-                    "starting",
-                    "scheduled; results arrive automatically at a safe turn boundary",
-                ));
-            }
-            // launch settings with no task and no session stay the error
-            // they were: only a bare call waits on every owned child.
-            let launch = ["machine", "cwd", "provider", "model", "effort"];
-            let stop = match action {
-                "" if named || launch.iter().all(|key| text(request, key).is_empty()) => false,
-                "stop" if !child.is_empty() && sessions.is_empty() => true,
-                _ => {
-                    return Err(SessionError::invalid(
-                        "subagent needs a task, owned sessions to wait on, or action=stop with one session",
-                    ));
-                }
-            };
-            if stop {
-                return self.stop_child(child, now, cancel, &Instant::now);
-            }
-            let awaited = awaited(lock(&self.inner).state.view.delegations(), child, sessions)?;
-            Ok(self.wait_for_children(&awaited, cancel, WAIT_CAP))
-        })();
-        result.unwrap_or_else(ev_tools::ToolResult::failure)
+            })
+            .unwrap_or_else(ev_tools::ToolResult::failure)
     }
+
+    fn child_models(&self, machine: &str, cancel: &AtomicBool) -> Result<ev_tools::ToolResult> {
+        let models = if machine.is_empty() {
+            self.config
+                .provider
+                .store()
+                .catalog()
+                .map_err(|e| SessionError::unavailable(e.to_string()))?
+        } else {
+            self.config
+                .remote_children
+                .as_ref()
+                .ok_or_else(|| SessionError::unavailable("remote transport is unavailable"))?
+                .models(machine, cancel)?
+        };
+        Ok(ev_tools::ToolResult::text(models.to_string()))
+    }
+
+    /// Record a child's launch, then leave it to a worker.
+    fn start_child(
+        self: &Arc<Self>,
+        start: &Start<'_>,
+        call: &str,
+        turn_settings: Option<&crate::Settings>,
+    ) -> Result<ev_tools::ToolResult> {
+        let remote = !start.machine.is_empty();
+        let source_machine = match &self.config.machine {
+            Some(machine) if remote => machine(),
+            _ => String::new(),
+        };
+        if remote && source_machine.trim().is_empty() {
+            return Err(SessionError::unavailable(
+                "this machine has no identity for remote delegation",
+            ));
+        }
+        let task = scoped_task(start.task, &start.owns, &start.excludes);
+        let (mut provider, mut model, mut effort) = (start.provider, start.model, start.effort);
+        if model == "inherit"
+            && let Some(settings) = turn_settings
+        {
+            model = &settings.model;
+            if provider.is_empty() {
+                provider = &settings.provider;
+            }
+            if effort.is_empty() {
+                effort = &settings.effort;
+            }
+        }
+        let mut owner = lock(&self.inner);
+        if owner.ending() || owner.cascading {
+            return Err(SessionError::closed());
+        }
+        let parent = text(&owner.state.session, "id").to_owned();
+        let child = ev_protocol::child_id(&parent, call);
+        let mut intent = json!({
+            "action": "start",
+            "machine": start.machine,
+            "source_machine": source_machine,
+            "child": child,
+            "call": call,
+            "task": task,
+            "cwd": start.cwd,
+            "provider": provider,
+            "model": model,
+            "effort": effort,
+            "status": "starting",
+            "tree_budget": true,
+            "max_active_subagents": start.max_active,
+        });
+        // a start that owns nothing records what it always did.
+        if !start.owns.is_empty() {
+            intent["owns"] = json!(start.owns);
+        }
+        let admission = if remote {
+            intent["remote_launch"] = json!(RemoteLaunch::Pending);
+            let manager = self.manager()?;
+            manager.start_remote_launches()?;
+            let launches = manager.launches.clone();
+            let key = launch::Key {
+                parent,
+                child: child.clone(),
+            };
+            let claim = launches
+                .claim(key, start.machine)
+                .map_err(|_| SessionError::unavailable("remote launch busy; retry this start"))?;
+            Some((launches, claim))
+        } else {
+            None
+        };
+        self.append(
+            &mut owner,
+            "delegation",
+            "delegation",
+            intent.clone(),
+            AppendClass::Normal,
+        )?;
+        drop(owner);
+        if let Some((launches, claim)) = admission {
+            launches.publish(launch::Job {
+                session: Arc::downgrade(self),
+                intent,
+                stopped: false,
+                claim,
+            });
+        } else {
+            self.follow_delegation(intent);
+        }
+        Ok(delegation_result(
+            &child,
+            "starting",
+            "scheduled; results arrive automatically at a safe turn boundary",
+        ))
+    }
+
     /// Stop the owned `child`, or return its recorded terminal outcome.
     /// Unless `now`, a child in a turn is first
     /// asked to end it with a report, and the stop holds the turn for
@@ -1002,32 +937,6 @@ fn start_intent(owner: &Inner, child: &str) -> Option<Value> {
             .then(|| record["delegation"].take())
     })
 }
-/// The `key` list of a new task's scope, each item trimmed: none when
-/// absent, else at most `SCOPE_ITEMS` one-line items of 1 to
-/// `SCOPE_ITEM_BYTES` bytes.
-fn scope<'a>(request: &'a Value, key: &str) -> Result<Vec<&'a str>> {
-    let invalid = || {
-        SessionError::invalid(format!(
-            "{key} must be a list of at most {SCOPE_ITEMS} one-line items of 1 to {SCOPE_ITEM_BYTES} bytes"
-        ))
-    };
-    let items = match request.get(key) {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Array(items)) if items.len() <= SCOPE_ITEMS => items,
-        Some(_) => return Err(invalid()),
-    };
-    items
-        .iter()
-        .map(|item| {
-            item.as_str()
-                .map(str::trim)
-                .filter(|item| {
-                    (1..=SCOPE_ITEM_BYTES).contains(&item.len()) && !item.contains(char::is_control)
-                })
-                .ok_or_else(invalid)
-        })
-        .collect()
-}
 /// `task` as its child receives it: unchanged without a scope, else
 /// followed by the items it owns and excludes in a fixed form.
 fn scoped_task<'a>(task: &'a str, owns: &[&str], excludes: &[&str]) -> Cow<'a, str> {
@@ -1201,7 +1110,7 @@ pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
     ev_protocol::model::ToolSpec {
         name: "subagent".into(),
         description: include_str!("../prompts/subagent-tool.md").into(),
-        parameters: json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"now":{"type":"boolean","description":"With action=stop: interrupt the child at once, without asking it for a report."},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"owns":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: the questions or deliverables this child must answer, each a short distinct phrase of at most 200 bytes."},"excludes":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: what this child must leave alone."},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}}).into(),
+        parameters: json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":TASK_BYTES},"session":{"type":"string"},"now":{"type":"boolean","description":"With action=stop: interrupt the child at once, without asking it for a report."},"sessions":{"type":"array","items":{"type":"string"},"description":"Owned children to wait on; the wait returns when any of them finishes."},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"owns":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: the questions or deliverables this child must answer, each a short distinct phrase of at most 200 bytes."},"excludes":{"type":"array","maxItems":SCOPE_ITEMS,"items":{"type":"string","minLength":1,"maxLength":SCOPE_ITEM_BYTES},"description":"With a new task: what this child must leave alone."},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}}).into(),
     }
 }
 
