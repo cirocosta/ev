@@ -248,16 +248,29 @@ fn parse_cargo(output: &str) -> Option<TestFacts> {
     facts("cargo", files, None)
 }
 
+/// The tests without subtests, and those that failed though no subtest did.
 fn leaves(cases: &[TestCase]) -> Vec<TestCase> {
+    let mut names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
+    names.sort_unstable();
+    let mut failed: Vec<&str> = cases
+        .iter()
+        .filter(|case| case.status == "fail")
+        .map(|case| case.name.as_str())
+        .collect();
+    failed.sort_unstable();
+    // in order, the names under a test follow each other from "test/" on.
+    let any_under = |names: &[&str], test: &str| {
+        let prefix = format!("{test}/");
+        let first = names.partition_point(|name| *name < prefix.as_str());
+        names
+            .get(first)
+            .is_some_and(|name| name.starts_with(&prefix))
+    };
     cases
         .iter()
         .filter(|case| {
-            let mut children = cases
-                .iter()
-                .filter(|child| child.name.starts_with(&format!("{}/", case.name)))
-                .peekable();
-            children.peek().is_none()
-                || (case.status == "fail" && !children.any(|child| child.status == "fail"))
+            !any_under(&names, &case.name)
+                || (case.status == "fail" && !any_under(&failed, &case.name))
         })
         .cloned()
         .collect()

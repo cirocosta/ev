@@ -243,6 +243,44 @@ fn a_go_result_after_unfinished_output_is_counted() {
 
 /// A test may print what looks like a result, its own included.
 #[test]
+fn a_go_test_with_subtests_is_counted_by_them() {
+    let result = |name: &str, state: &str| {
+        format!("=== RUN   {name}\n--- {state}: {name} (0.00s)\n    a_test.go:1: {name}\n")
+    };
+    // '#' and '-' sort before the '/' of a subtest, and "TestAB" is no subtest.
+    let output = [
+        result("TestA#01", "PASS"),
+        result("TestA-1", "PASS"),
+        result("TestA/one", "FAIL"),
+        result("TestA/one#01", "PASS"),
+        result("TestA/two/deep", "PASS"),
+        result("TestA/two", "FAIL"),
+        result("TestAB", "PASS"),
+        result("TestA", "FAIL"),
+        "FAIL\nFAIL\tx/a\t0.1s\n".into(),
+    ]
+    .concat();
+    let facts = parse("go test -v", &output).expect("facts");
+    let counted: Vec<_> = facts.files[0]
+        .cases
+        .iter()
+        .map(|case| (case.name.as_str(), case.status.as_str()))
+        .collect();
+    assert_eq!(
+        counted,
+        [
+            ("TestA#01", "pass"),
+            ("TestA-1", "pass"),
+            ("TestA/one", "fail"),
+            ("TestA/one#01", "pass"),
+            ("TestA/two/deep", "pass"),
+            // it failed by itself: its only subtest passed.
+            ("TestA/two", "fail"),
+            ("TestAB", "pass"),
+        ]
+    );
+}
+#[test]
 fn go_output_that_looks_like_a_result_is_not_counted_twice() {
     let counts = |body: &str| {
         let output = format!("{body}FAIL\nFAIL\tshop\t0.002s\n");
