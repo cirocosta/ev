@@ -421,6 +421,88 @@ fn a_thinking_model_gets_a_blank_where_a_message_has_no_reasoning() {
         }
     }
 }
+/// A conversation in letters: a user, a model that answers or calls a tool,
+/// and the tool.
+fn conversation(speakers: &str) -> Request {
+    let message = |speaker| {
+        let mut message = Message {
+            role: match speaker {
+                'U' => "user",
+                'T' => "tool",
+                _ => "assistant",
+            }
+            .into(),
+            ..Message::default()
+        };
+        match speaker {
+            'T' => message.tool_call_id = "call".into(),
+            'C' => message.tool_calls.push(ToolCall {
+                id: "call".into(),
+                name: "shell".into(),
+                arguments: json!({"command":"ls"}),
+            }),
+            _ => message.text = "said".into(),
+        }
+        Arc::new(message)
+    };
+    Request {
+        instructions: "be brief".into(),
+        messages: speakers.chars().map(message).collect(),
+        ..Request::default()
+    }
+}
+#[test]
+fn an_endpoint_that_refuses_the_order_of_messages_gets_them_in_turns() {
+    for (status, message, turns) in [
+        (400, "Unexpected role 'user' after role 'tool'", true),
+        (
+            500,
+            "conversation roles must alternate user and assistant",
+            true,
+        ),
+        (400, "Unexpected role 'developer'", false),
+    ] {
+        let mut answers = vec![(status, json!({"message":message}).to_string())];
+        if turns {
+            answers.extend([(200, finish()), (200, finish())]);
+        }
+        let (address, handle, _) = server(answers);
+        let config = chat::Config::new(
+            "chat".into(),
+            "strict".into(),
+            address,
+            Arc::new(|| Ok("fixture-key".into())),
+        );
+        // the second provider knows from the start.
+        for _ in 0..if turns { 2 } else { 1 } {
+            let provider = chat::Chat::new(config.clone()).unwrap();
+            let request = conversation("AUUCTUAU");
+            let answer = provider.complete(&request, &AtomicBool::new(false), &mut |_| {});
+            assert_eq!(answer.is_ok(), turns, "{message}");
+        }
+        // in lower case, what the provider put between two messages.
+        let sent = handle.join().unwrap().into_iter().map(|request| {
+            let request = String::from_utf8(request).unwrap();
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let messages = body["messages"].as_array().unwrap().iter().skip(1);
+            let letter = |message: &Value| match (message["role"].as_str(), &message["content"]) {
+                (Some("user"), text) if text == "said" => 'U',
+                (Some("user"), _) => 'u',
+                (Some("tool"), _) => 'T',
+                (_, text) if text == "said" => 'A',
+                (_, text) if text.is_null() => 'C',
+                _ => 'a',
+            };
+            messages.map(letter).collect::<String>()
+        });
+        let expected = ["AUUCTUAU", "uAUaUCTaUAU", "uAUaUCTaUAU"];
+        assert_eq!(
+            sent.collect::<Vec<_>>(),
+            expected[..if turns { 3 } else { 1 }]
+        );
+    }
+}
 #[test]
 fn a_call_reports_how_it_marked_breakpoints_and_the_images_it_left_out() {
     let (address, handle, _) = server(vec![(200, finish()), (200, finish())]);

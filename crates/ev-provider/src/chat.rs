@@ -58,10 +58,18 @@ pub struct Chat {
     /// What earlier calls sent, by message.
     sent: Mutex<Sent>,
 }
+/// What an endpoint refused to read a history without.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Needs {
+    /// Reasoning content on every assistant message.
+    reasoning: bool,
+    /// An answer between what the user says and what came before it.
+    turns: bool,
+}
 #[derive(Default)]
 struct Sent {
-    /// Whether the request filled in missing reasoning content.
-    reasoned: bool,
+    /// What the request filled in.
+    needs: Needs,
     /// Whether text went as parts, which changes every message.
     breakpoints: bool,
     /// An omitted image can suggest a smaller copy while this tool is offered.
@@ -92,7 +100,7 @@ impl Chat {
             request,
             &mut Sent {
                 breakpoints: self.breakpoints(),
-                reasoned: self.requires_reasoning(),
+                needs: self.needs(),
                 ..Sent::default()
             },
         )?;
@@ -103,16 +111,17 @@ impl Chat {
     /// call of this provider sent unchanged, such as the history before a
     /// turn's newest tool results.
     pub fn encode(&self, request: &Request, breakpoints: bool) -> Result<Vec<u8>, Error> {
-        self.encode_for(request, breakpoints, self.requires_reasoning())
+        self.encode_for(request, breakpoints, self.needs())
     }
-    fn requires_reasoning(&self) -> bool {
-        lock_reasoned().contains(&(self.config.url.clone(), self.config.model.clone()))
+    fn needs(&self) -> Needs {
+        let endpoint = (self.config.url.clone(), self.config.model.clone());
+        lock_needs().get(&endpoint).copied().unwrap_or_default()
     }
     fn encode_for(
         &self,
         request: &Request,
         breakpoints: bool,
-        reasoned: bool,
+        needs: Needs,
     ) -> Result<Vec<u8>, Error> {
         let mut sent = crate::lock(&self.sent);
         let viewer = self.config.cache_control && images::offers_viewer(request);
@@ -123,10 +132,10 @@ impl Chat {
                 ..Sent::default()
             };
         }
-        if sent.reasoned != reasoned {
-            sent.reasoned = reasoned;
+        if sent.needs.reasoning != needs.reasoning {
             sent.messages.clear();
         }
+        sent.needs = needs;
         self.encode_with(request, &mut sent)
     }
     /// Whether requests mark cache breakpoints: the connection asks for
@@ -194,7 +203,7 @@ impl Chat {
         json: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let breakpoints = sent.breakpoints;
-        let reasoned = sent.reasoned;
+        let needs = sent.needs;
         let sent = &mut sent.messages;
         let messages: Vec<_> = images::messages(request).collect();
         // the connection marks breakpoints for Anthropic's models alone.
@@ -251,10 +260,9 @@ impl Chat {
             serde_json::to_writer(&mut *json, &system)?;
         }
         sent.truncate(messages.len());
+        let mut last = Speaker::Nobody;
         for (index, message) in messages.into_iter().enumerate() {
-            if json.last() != Some(&b'[') {
-                json.push(b',');
-            }
+            last = last.hand_over(&message, needs.turns, json)?;
             let marked = marks.contains(&Some(index));
             let left_out = left_out[index];
             let known = reused(sent, index, &message, left_out);
@@ -272,7 +280,10 @@ impl Chat {
             };
             // the endpoint requires this exact field even if a different
             // reasoning field was replayed. keep the latter intact.
-            if reasoned && message.role == "assistant" && value.get("reasoning_content").is_none() {
+            if needs.reasoning
+                && message.role == "assistant"
+                && value.get("reasoning_content").is_none()
+            {
                 value["reasoning_content"] = json!(" ");
             }
             if marked {
@@ -377,9 +388,9 @@ impl Chat {
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
         let mut breakpoints = self.breakpoints();
-        let known = self.requires_reasoning();
-        let mut reasoned = known;
-        let mut bytes = bytes::Bytes::from(self.encode_for(request, breakpoints, reasoned)?);
+        let known = self.needs();
+        let mut needs = known;
+        let mut bytes = bytes::Bytes::from(self.encode_for(request, breakpoints, needs)?);
         let key = (self.config.key)()?;
         let mut metrics = Stats::default();
         let start = Instant::now();
@@ -420,9 +431,12 @@ impl Chat {
                 .map_err(|error| crate::with_request_id(error, request_id.as_deref()));
             match result {
                 Ok(mut response) => {
-                    if reasoned && !known {
-                        lock_reasoned()
-                            .insert((self.config.url.clone(), self.config.model.clone()));
+                    if needs != known {
+                        let endpoint = (self.config.url.clone(), self.config.model.clone());
+                        let mut all = lock_needs();
+                        let learned = all.entry(endpoint).or_default();
+                        learned.reasoning |= needs.reasoning;
+                        learned.turns |= needs.turns;
                     }
                     metrics.first_output = response.stats.first_output;
                     metrics.cache = Some(self.cache(request, breakpoints, reported));
@@ -442,13 +456,17 @@ impl Chat {
                         // send it again as an endpoint that ignores them reads it.
                         lock_refused().insert(self.config.url.clone());
                         breakpoints = false;
-                        bytes = bytes::Bytes::from(self.encode_for(request, false, reasoned)?);
+                        bytes = bytes::Bytes::from(self.encode_for(request, false, needs)?);
                         continue;
                     }
-                    if !observed && !reasoned && misses_reasoning(&error) {
-                        let retry = self.encode_for(request, breakpoints, true)?;
+                    let more = Needs {
+                        reasoning: needs.reasoning || misses_reasoning(&error),
+                        turns: needs.turns || refuses_order(&error),
+                    };
+                    if !observed && more != needs {
+                        let retry = self.encode_for(request, breakpoints, more)?;
                         if retry != bytes {
-                            reasoned = true;
+                            needs = more;
                             bytes = bytes::Bytes::from(retry);
                             continue;
                         }
@@ -503,12 +521,72 @@ fn lock_refused() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
 fn refuses_breakpoints(error: &Error) -> bool {
     matches!(error, Error::Provider { status: 400 | 422, message, .. } if message.contains("cache_control"))
 }
-/// Endpoints and their models that refused an assistant message without its
-/// reasoning; later requests to them fill it in.
-fn lock_reasoned() -> std::sync::MutexGuard<'static, BTreeSet<(String, String)>> {
-    static REASONED: std::sync::Mutex<BTreeSet<(String, String)>> =
-        std::sync::Mutex::new(BTreeSet::new());
-    crate::lock(&REASONED)
+/// What endpoints and their models have refused to go without; later
+/// requests to them fill it in.
+fn lock_needs() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), Needs>> {
+    static NEEDS: std::sync::Mutex<BTreeMap<(String, String), Needs>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    crate::lock(&NEEDS)
+}
+/// Whose message it is, as far as the order of a conversation goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Speaker {
+    Nobody,
+    User,
+    Tool,
+    /// A model that called tools, whose results come next.
+    Caller,
+    /// A model that answered.
+    Model,
+}
+impl Speaker {
+    fn of(message: &Message) -> Self {
+        match message.role.as_str() {
+            "tool" => Self::Tool,
+            "assistant" if message.tool_calls.is_empty() => Self::Model,
+            "assistant" => Self::Caller,
+            _ => Self::User,
+        }
+    }
+    /// Goes on to `next` in the array at the end of `json`. Where the two
+    /// must take `turns`, a short message goes between them if one is
+    /// missing: a message that arrives while tools run follows their results,
+    /// and a summary of the earlier conversation comes before any other.
+    fn hand_over(self, next: &Message, turns: bool, json: &mut Vec<u8>) -> Result<Self, Error> {
+        let next = Self::of(next);
+        let filler = match (self, next) {
+            (Self::User | Self::Tool, Self::User) => {
+                Some(json!({"role":"assistant","content":" "}))
+            }
+            (Self::Nobody | Self::Model, Self::Caller | Self::Model) => {
+                Some(json!({"role":"user","content":"Continue."}))
+            }
+            _ => None,
+        };
+        let separate = |json: &mut Vec<u8>| {
+            if json.last() != Some(&b'[') {
+                json.push(b',');
+            }
+        };
+        separate(json);
+        if let Some(filler) = filler.filter(|_| turns) {
+            serde_json::to_writer(&mut *json, &filler)?;
+            separate(json);
+        }
+        Ok(next)
+    }
+}
+/// Whether an endpoint refuses the order of the messages, as Mistral's API
+/// ("Unexpected role 'user' after role 'tool'") and the chat templates of
+/// Devstral and Gemma ("conversation roles must alternate") word it. A
+/// server that fails to render the template may call that its own error.
+fn refuses_order(error: &Error) -> bool {
+    let Error::Provider { message, .. } = error else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains("roles must alternate")
+        || message.contains("unexpected role") && message.contains("after role")
 }
 /// Whether a thinking model asks for reasoning that the request left out, as
 /// `DeepSeek` ("must be passed back") and Kimi ("is missing") word it. An
