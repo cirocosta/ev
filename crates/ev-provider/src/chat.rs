@@ -309,7 +309,7 @@ impl Chat {
         let turns = needs.contains(&Need::Turns);
         let mut last = Speaker::Nobody;
         for (index, message) in messages.into_iter().enumerate() {
-            last = last.hand_over(&message, turns, json)?;
+            last = last.hand_over(&message, turns.then_some(needs), json)?;
             let marked = marks.contains(&Some(index));
             let left_out = left_out[index];
             let known = reused(sent, index, &message, left_out);
@@ -602,10 +602,16 @@ impl Speaker {
         }
     }
     /// Goes on to `next` in the array at the end of `json`. Where the two
-    /// must take `turns`, a short message goes between them if one is
-    /// missing: a message that arrives while tools run follows their results,
-    /// and a summary of the earlier conversation comes before any other.
-    fn hand_over(self, next: &Message, turns: bool, json: &mut Vec<u8>) -> Result<Self, Error> {
+    /// must take turns, a short message with what else the endpoint `needs`
+    /// goes between them if one is missing: a message that arrives while tools
+    /// run follows their results, and a summary of the earlier conversation
+    /// comes before any other.
+    fn hand_over(
+        self,
+        next: &Message,
+        needs: Option<&Needs>,
+        json: &mut Vec<u8>,
+    ) -> Result<Self, Error> {
         let next = Self::of(next);
         let filler = match (self, next) {
             (Self::User | Self::Tool, Self::User) => {
@@ -622,7 +628,8 @@ impl Speaker {
             }
         };
         separate(json);
-        if let Some(filler) = filler.filter(|_| turns) {
+        if let Some((mut filler, needs)) = filler.zip(needs) {
+            fill(needs, &mut filler);
             serde_json::to_writer(&mut *json, &filler)?;
             separate(json);
         }
@@ -773,7 +780,9 @@ fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error 
                 && message
                     .to_ascii_lowercase()
                     .contains("request too large for");
-            if over_rate || status == 400 && refuses_length(&message) {
+            // Z.ai's own number, whose words can be Chinese.
+            let over_length = status == 400 && (code == "1261" || refuses_length(&message));
+            if over_rate || over_length {
                 return Error::ContextLimit(message);
             }
             let hint = match status {

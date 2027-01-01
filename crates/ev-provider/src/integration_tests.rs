@@ -504,6 +504,26 @@ fn an_endpoint_that_refuses_the_order_of_messages_gets_them_in_turns() {
     }
 }
 #[test]
+fn a_message_added_for_the_turns_has_the_reasoning_an_endpoint_asks_for() {
+    let refused = |message: &str| (400, json!({"message":message}).to_string());
+    let (address, handle, _) = server(vec![
+        refused("The reasoning_content in the thinking mode must be passed back to the API."),
+        refused("Unexpected role 'user' after role 'tool'"),
+        (200, finish()),
+    ]);
+    chat(address)
+        .complete(&conversation("UCTU"), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    let last = String::from_utf8(handle.join().unwrap().pop().unwrap()).unwrap();
+    let body: Value = serde_json::from_str(last.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let added = messages.iter().filter(|m| m["role"] == "assistant");
+    assert_eq!(added.clone().count(), 2);
+    for message in added {
+        assert_eq!(message["reasoning_content"], " ", "{message}");
+    }
+}
+#[test]
 fn an_endpoint_that_refuses_the_ids_of_earlier_calls_gets_short_ones() {
     let refusal = "Tool call id was call but must be a-z, A-Z, 0-9, with a length of 9.";
     let (address, handle, _) = server(vec![
@@ -1804,6 +1824,9 @@ fn each_endpoint_s_words_for_a_long_conversation_can_trigger_compaction() {
         let error = refuse(body);
         assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
     }
+    // Z.ai's number says it where the words are not English.
+    let error = refuse(json!({"error":{"code":"1261","message":"Prompt 超长"}}));
+    assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
     // another refused length is not the conversation's.
     for message in [
         "max_tokens: 300000 > 200000, which is the maximum allowed number of output tokens",
