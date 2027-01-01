@@ -83,6 +83,8 @@ impl Session {
             return Ok(request);
         }
         self.compact(compaction, &request, records, usage, cancel)?;
+        // the project may have moved while the separate summary process ran.
+        self.verify_named_project()?;
         self.prepare_context(cancel)?;
         Ok(snapshot().0)
     }
@@ -125,7 +127,8 @@ impl Session {
             &settings.model,
         );
         let threshold = compaction_threshold(window, requested);
-        let compaction = Compaction::new(&writer, window);
+        let mut compaction = Compaction::new(&writer, window);
+        compaction.summary_only = true;
         let target = ReplayTarget::new(&settings.provider, &settings.model, false);
         if compact {
             let connection = &settings.provider;

@@ -494,6 +494,114 @@ fn a_named_assistant_compacts_with_a_summary_and_goes_on() {
     assert_eq!(fs::read_to_string(&path).unwrap(), later);
 }
 
+/// Claude refuses the third turn and summarizes the earlier conversation.
+fn claude_summary(replace_project: bool) -> (Fixture, Vec<Value>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = std::env::temp_dir().join(format!("ev-assistant-claude-{}", crate::new_id()));
+    fs::create_dir(&root).unwrap();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let executable = root.join("claude");
+    fs::write(&executable, r#"#!/bin/sh
+set -eu
+IFS= read -r initialize
+printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
+IFS= read -r request
+if test -n "${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-}"; then
+  rm "$ROOT/full"
+  if test -f "$ROOT/replace"; then
+    mv "$ROOT/project" "$ROOT/old"
+    mkdir "$ROOT/project"
+  fi
+  printf '%s\n' '{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":100,"error_status":429}'
+  printf '%s\n' '{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":200,"error_status":429}'
+elif test -f "$ROOT/full"; then
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"prompt_too_long","usage":{"input_tokens":7}}'
+  exit
+else
+  : > ran
+fi
+printf '%s\n' '{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"answer"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3}}'
+"#).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = crate::tests::private_config(root.join("sessions"));
+    config.claude_executable = Some(executable);
+    let manager = Manager::open(config).unwrap();
+    let fixture = Fixture { root, manager };
+    let create = request("Custom", Some(project.to_str().unwrap().into()));
+    let manager = &fixture.manager;
+    manager.create_assistant(&create).unwrap();
+    let settings = manager
+        .config
+        .provider
+        .store()
+        .session_settings("claude", "claude-sonnet-5-5", "medium")
+        .unwrap();
+    let environment = vec![
+        "PATH=/usr/bin:/bin".into(),
+        format!("ROOT={}", fixture.root.display()),
+    ];
+    let chapter = manager
+        .open_assistant(SERVER, &create.id, "desk", environment, || Ok(settings))
+        .unwrap();
+    for turn in ["one", "two"] {
+        chapter.submit("desk", input(turn)).unwrap();
+        done(&chapter);
+    }
+    if replace_project {
+        fs::write(fixture.root.join("replace"), "").unwrap();
+    }
+    fs::write(fixture.root.join("full"), "").unwrap();
+    chapter.submit("desk", input("three")).unwrap();
+    done(&chapter);
+    (fixture, chapter.events())
+}
+
+#[test]
+fn claude_summary_rechecks_the_named_project_before_resuming() {
+    let (fixture, events) = claude_summary(true);
+    assert!(fixture.root.join("old/ran").exists());
+    assert!(!fixture.root.join("project/ran").exists());
+    let end = events.iter().rfind(|e| e["type"] == "turn.end").unwrap();
+    assert_eq!(end["turn_end"]["status"], "error", "{end}");
+    assert!(
+        text(&end["turn_end"], "error").contains("assistant project directory"),
+        "{end}"
+    );
+    assert_eq!(end["turn_end"]["usage"]["input_tokens"], 7 + 3);
+}
+
+#[test]
+fn claude_summary_records_only_the_prompts_sent() {
+    let (_fixture, events) = claude_summary(false);
+    let end = events.iter().rfind(|e| e["type"] == "turn.end").unwrap();
+    assert_eq!(end["turn_end"]["status"], "done", "{end}");
+    assert_eq!(end["turn_end"]["usage"]["input_tokens"], 7 + 3 + 3);
+    let scopes: Vec<_> = events
+        .iter()
+        .filter_map(|e| e.get("prompt"))
+        .map(|p| text(p, "scope"))
+        .collect();
+    assert_eq!(
+        scopes,
+        ["claude-system", "compaction-summary", "claude-system"]
+    );
+}
+
+#[test]
+fn claude_summary_records_retries_and_wait_time() {
+    let (_fixture, events) = claude_summary(false);
+    let attempt = events
+        .iter()
+        .find(|e| e["compact_attempt"]["phase"] == "finished")
+        .unwrap();
+    let call = &attempt["compact_attempt"]["call"];
+    assert_eq!(call["usage"]["input_tokens"], 3, "{call}");
+    assert_eq!(call["retries"], 2, "{call}");
+    assert_eq!(call["retry_wait_ms"], 300, "{call}");
+}
+
 #[test]
 fn an_unreadable_assistant_does_not_hide_the_others() {
     use std::os::unix::fs::PermissionsExt as _;
