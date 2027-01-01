@@ -641,50 +641,20 @@ impl Manager {
             Ok(result) => return project_result(&result),
             Err(failure) => failure,
         };
-        let warning = "the call may have taken effect; check its outcome before repeating it";
-        let mut recovery = None;
-        let message = match failure {
-            Failure::Refused(reason) | Failure::MaybeExpired(reason) => {
-                return Err(err(format!(
-                    "MCP server {server} refused the call: {reason}"
-                )));
-            }
-            Failure::Unauthorized {
-                reason,
-                recovery: safe,
-            } => {
-                recovery = Some(safe);
-                format!("MCP server {server} refused the call: {reason}")
-            }
-            Failure::Reported { reason, retire } => {
-                let message = format!("MCP server {server} returned an error: {reason}; {warning}");
-                if !retire {
-                    return Err(err(message));
-                }
-                message
-            }
-            Failure::NotSent(reason) if connection.auth_rejected => {
-                let message = format!("MCP server {server}: {reason}; the call was not sent");
-                recovery = Some(reason);
-                message
-            }
-            Failure::NotSent(reason) | Failure::Expired(reason) => {
-                format!("MCP server {server}: {reason}; the call was not sent")
-            }
-            Failure::Unknown(reason) | Failure::HttpErrorReply { reason, .. } => {
-                format!("MCP server {server}: call failed: {reason}; {warning}")
-            }
-        };
+        let ended = CallFailure::of(failure, server, connection.auth_rejected);
+        if !ended.retire {
+            return Err(err(ended.message));
+        }
         if let Some(closed) = peer.connection.take() {
             self.pool.retire(self.id, closed);
         }
-        peer.failure = Some(match recovery {
+        peer.failure = Some(match ended.recovery {
             Some(reason) => format!("MCP server {server}: {reason}"),
             None => format!(
                 "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
             ),
         });
-        Err(err(message))
+        Err(err(ended.message))
     }
     pub fn health(&self) -> Vec<Health> {
         self.peers
@@ -847,6 +817,51 @@ fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> R
     Err(err("MCP catalog page limit exceeded"))
 }
 
+/// What a failed call tells the model, and what becomes of its connection.
+struct CallFailure {
+    message: String,
+    /// Close the connection: the next turn needs a new one.
+    retire: bool,
+    /// Why the server cannot be used until its credentials change, if the
+    /// call was refused for them.
+    recovery: Option<crate::Error>,
+}
+impl CallFailure {
+    fn of(failure: Failure, server: &str, auth_rejected: bool) -> Self {
+        let warning = "the call may have taken effect; check its outcome before repeating it";
+        let (message, retire, recovery) = match failure {
+            Failure::Refused(reason) | Failure::MaybeExpired(reason) => {
+                let message = format!("MCP server {server} refused the call: {reason}");
+                (message, false, None)
+            }
+            Failure::Unauthorized { reason, recovery } => {
+                let message = format!("MCP server {server} refused the call: {reason}");
+                (message, true, Some(recovery))
+            }
+            Failure::Reported { reason, retire } => {
+                let message = format!("MCP server {server} returned an error: {reason}; {warning}");
+                (message, retire, None)
+            }
+            Failure::NotSent(reason) => {
+                let message = format!("MCP server {server}: {reason}; the call was not sent");
+                (message, true, auth_rejected.then_some(reason))
+            }
+            Failure::Expired(reason) => {
+                let message = format!("MCP server {server}: {reason}; the call was not sent");
+                (message, true, None)
+            }
+            Failure::Unknown(reason) | Failure::HttpErrorReply { reason, .. } => {
+                let message = format!("MCP server {server}: call failed: {reason}; {warning}");
+                (message, true, None)
+            }
+        };
+        Self {
+            message,
+            retire,
+            recovery,
+        }
+    }
+}
 /// The tools of a server as its pages arrive.
 #[derive(Default)]
 struct Listing {
