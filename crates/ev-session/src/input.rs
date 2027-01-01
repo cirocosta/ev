@@ -292,27 +292,12 @@ impl Session {
                 return Ok(Some(receipt));
             }
         }
-        // recover a recorded input above before checking the current selection.
+        // a retry of an input already recorded returned above, whatever it
+        // has changed since.
         if lineage.is_some() {
-            if let Some(expected) = options.expected_planning {
-                if owner.state.view.planning_selected() != expected {
-                    return Err(SessionError::conflict(
-                        "Plan selection changed before the draft was queued",
-                    ));
-                }
-            } else if !owner.state.view.planning_enabled() {
-                return Err(SessionError::conflict("Plan mode is no longer on"));
-            }
+            check_planning(&owner, options.expected_planning)?;
         }
-        // any input clears a pause, so a resume may find its turn no longer
-        // paused; a retry of the one that cleared it returned above.
-        if input.resume.is_some()
-            && input.resume.as_deref() != owner.state.view.compaction_paused.as_deref()
-        {
-            return Err(SessionError::conflict(
-                "this input resumes a turn that is not the paused one",
-            ));
-        }
+        check_resume(&owner, &input)?;
         check_input_turn(&owner, &input)?;
         if require_idle && (owner.state.turn.is_some() || !owner.state.queue().is_empty()) {
             return Err(SessionError::conflict("session is not idle"));
@@ -393,6 +378,32 @@ impl Session {
 
 /// Check under the lock that ends the turn. Bound steering cannot later
 /// become the input of a different turn.
+/// Refuse a draft for a plan whose selection changed since it was written.
+fn check_planning(owner: &Inner, expected: Option<bool>) -> Result<()> {
+    let view = &owner.state.view;
+    match expected {
+        Some(expected) if view.planning_selected() != expected => Err(SessionError::conflict(
+            "Plan selection changed before the draft was queued",
+        )),
+        None if !view.planning_enabled() => {
+            Err(SessionError::conflict("Plan mode is no longer on"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Any input clears a pause, so a resume may find its turn no longer paused.
+fn check_resume(owner: &Inner, input: &Input) -> Result<()> {
+    if input.resume.is_some()
+        && input.resume.as_deref() != owner.state.view.compaction_paused.as_deref()
+    {
+        return Err(SessionError::conflict(
+            "this input resumes a turn that is not the paused one",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_input_turn(owner: &Inner, input: &Input) -> Result<()> {
     if input.mode == "steer" && owner.state.turn.is_some() && owner.state.human_shell_turn {
         return Err(SessionError::conflict(
