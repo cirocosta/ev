@@ -245,31 +245,24 @@ impl Session {
         input: &Input,
         expected_incarnation: Option<&str>,
     ) -> Result<Admission> {
-        let outcome: Result<Admission> = (|| {
-            let (cwd, path) = {
-                let mut owner = lock(&self.inner);
-                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
-                    return Ok(receipt);
-                }
-                self.action(&owner, client)?;
-                if owner.broken.is_some() {
-                    self.repair_storage(&mut owner)?;
-                }
-                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
-                    return Ok(receipt);
-                }
-                self.implementation_ready(&owner, client, input)?
-            };
-            let receipt = self.with_plan_file(&cwd, &path, |file| {
-                #[cfg(test)]
-                after_read();
-                let mut owner = lock(&self.inner);
-                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
-                    return Ok(receipt);
-                }
-                self.implementation_ready(&owner, client, input)?;
+        let submission = PlanInput {
+            client,
+            input,
+            expected_incarnation,
+            what: "implementation",
+            missing: || {
+                SessionError::conflict(
+                    "saved plan is missing; recreate, review and present it again",
+                )
+            },
+        };
+        self.submit_for_plan(
+            &submission,
+            |owner| self.implementation_ready(owner, client, input),
+            |owner, _, file| {
+                self.implementation_ready(owner, client, input)?;
                 let intent = input.implementation.as_ref().unwrap();
-                if intent.goal && !self.supports_goals(&owner) {
+                if intent.goal && !self.supports_goals(owner) {
                     return Err(SessionError::conflict(crate::goals::UNSUPPORTED));
                 }
                 if file.version != intent.version || file.content != intent.content {
@@ -277,38 +270,9 @@ impl Session {
                         "saved plan changed; reload, review and present it again",
                     ));
                 }
-                self.append(
-                    &mut owner,
-                    "input",
-                    "input",
-                    json!(input),
-                    AppendClass::Normal,
-                )?;
-                self.changed.notify_all();
-                Ok(Admission::latest(&owner))
-            })?;
-            self.start_turn();
-            Ok(receipt)
-        })();
-        if let Err(error) = outcome {
-            // include admission, repair and read errors: none resolves an uncertain append.
-            let owner = lock(&self.inner);
-            if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
-                return Ok(receipt);
-            }
-            if owner.broken.is_some() || owner.journal.pending() {
-                return Err(SessionError::unavailable(format!(
-                    "implementation outcome is unresolved; retry the exact input after storage settles: {error}"
-                )));
-            }
-            if error.code == crate::ErrorCode::NotFound {
-                return Err(SessionError::conflict(
-                    "saved plan is missing; recreate, review and present it again",
-                ));
-            }
-            return Err(error);
-        }
-        outcome
+                Ok(())
+            },
+        )
     }
 
     pub(crate) fn submit_plan_feedback(
@@ -318,34 +282,66 @@ impl Session {
         revision: &str,
         expected_incarnation: Option<&str>,
     ) -> Result<Admission> {
+        let submission = PlanInput {
+            client,
+            input,
+            expected_incarnation,
+            what: "plan feedback",
+            missing: stale_feedback,
+        };
+        self.submit_for_plan(
+            &submission,
+            |owner| {
+                let path = feedback_path(owner, revision)?;
+                Ok((
+                    text(&owner.state.session, "cwd").to_owned(),
+                    path.to_owned(),
+                ))
+            },
+            |owner, path, file| {
+                self.action(owner, client)?;
+                if feedback_path(owner, revision)? != path || file.version != revision {
+                    return Err(stale_feedback());
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Record an input about the saved plan that `locate` finds, if `accept`
+    /// takes the plan as it is on disk then. A retry of an input already
+    /// recorded gets its receipt, whatever became of the plan.
+    fn submit_for_plan(
+        self: &Arc<Self>,
+        submission: &PlanInput<'_>,
+        locate: impl FnOnce(&Inner) -> Result<(String, String)>,
+        accept: impl FnOnce(&Inner, &str, &ev_protocol::FileContent) -> Result<()>,
+    ) -> Result<Admission> {
+        let input = submission.input;
+        let receipt = |owner: &Inner| recorded(owner, input, submission.expected_incarnation, None);
         let outcome: Result<Admission> = (|| {
             let (cwd, path) = {
                 let mut owner = lock(&self.inner);
-                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                if let Some(receipt) = receipt(&owner)? {
                     return Ok(receipt);
                 }
-                self.action(&owner, client)?;
+                self.action(&owner, submission.client)?;
                 if owner.broken.is_some() {
                     self.repair_storage(&mut owner)?;
                 }
-                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                if let Some(receipt) = receipt(&owner)? {
                     return Ok(receipt);
                 }
-                let path = feedback_path(&owner, revision)?;
-                (
-                    text(&owner.state.session, "cwd").to_owned(),
-                    path.to_owned(),
-                )
+                locate(&owner)?
             };
             let receipt = self.with_plan_file(&cwd, &path, |file| {
+                #[cfg(test)]
+                after_read();
                 let mut owner = lock(&self.inner);
-                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                if let Some(receipt) = receipt(&owner)? {
                     return Ok(receipt);
                 }
-                self.action(&owner, client)?;
-                if feedback_path(&owner, revision)? != path || file.version != revision {
-                    return Err(stale_feedback());
-                }
+                accept(&owner, &path, &file)?;
                 self.append(
                     &mut owner,
                     "input",
@@ -359,23 +355,36 @@ impl Session {
             self.start_turn();
             Ok(receipt)
         })();
-        if let Err(error) = outcome {
-            let owner = lock(&self.inner);
-            if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
-                return Ok(receipt);
-            }
-            if owner.broken.is_some() || owner.journal.pending() {
-                return Err(SessionError::unavailable(format!(
-                    "plan feedback outcome is unresolved; retry the exact input after storage settles: {error}"
-                )));
-            }
-            if error.code == crate::ErrorCode::NotFound {
-                return Err(stale_feedback());
-            }
-            return Err(error);
+        let Err(error) = outcome else {
+            return outcome;
+        };
+        // include admission, repair and read errors: none resolves an uncertain append.
+        let owner = lock(&self.inner);
+        if let Some(receipt) = receipt(&owner)? {
+            return Ok(receipt);
         }
-        outcome
+        if owner.broken.is_some() || owner.journal.pending() {
+            return Err(SessionError::unavailable(format!(
+                "{} outcome is unresolved; retry the exact input after storage settles: {error}",
+                submission.what
+            )));
+        }
+        if error.code == crate::ErrorCode::NotFound {
+            return Err((submission.missing)());
+        }
+        Err(error)
     }
+}
+
+/// An input about the saved plan.
+struct PlanInput<'a> {
+    client: &'a str,
+    input: &'a Input,
+    expected_incarnation: Option<&'a str>,
+    /// What the input is, in an error about its outcome.
+    what: &'static str,
+    /// The error if the plan's file is gone.
+    missing: fn() -> SessionError,
 }
 
 fn feedback_path<'a>(owner: &'a Inner, revision: &str) -> Result<&'a str> {
