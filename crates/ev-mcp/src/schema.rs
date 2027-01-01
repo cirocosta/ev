@@ -19,6 +19,12 @@ const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'.');
 
+#[derive(Default)]
+struct Sources {
+    inherited: BTreeMap<String, String>,
+    keep_rule: bool,
+}
+
 /// `tool` as a model is offered it. `OpenAI` and Anthropic refuse the whole
 /// request, and so every later turn, over one tool whose schema doesn't say
 /// `object` or that combines schemas at the top level, and `OpenAI` over one
@@ -26,36 +32,32 @@ const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
 /// are offered together, and the description says how they combine.
 pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
     let mut tool = tool.clone();
-    let mut inherited = BTreeMap::new();
-    let Some((mut root, mut wrapped)) = follow(&tool.parameters, "", Some(&mut inherited)) else {
+    let mut sources = Sources::default();
+    let Some((mut root, mut wrapped)) = follow(&tool.parameters, "", &mut sources) else {
         return tool;
     };
     let mut rule = Map::new();
-    let mut defines_resource = false;
     for name in REFUSED {
         if let Some(part) = root.remove(name) {
-            if !inherited.contains_key(name) && matches!(name, "allOf" | "anyOf" | "oneOf") {
-                // a named anchor or relative URI can need a branch even
-                // without a pointer into it. inherited rules remain in place.
-                defines_resource |= part.as_array().is_some_and(|branches| {
-                    branches.iter().any(|branch| branch["$id"].is_string())
-                });
-            }
             rule.insert(name.into(), part);
         }
     }
     for (name, parts) in &rule {
-        let Some(branches) = parts.as_array().filter(|_| name != "enum") else {
+        if name == "not" || name == "enum" {
+            continue;
+        }
+        let Some(branches) = parts.as_array() else {
             continue;
         };
-        let source = inherited.get(name).map_or("", String::as_str);
+        let source = sources.inherited.get(name).map_or("", String::as_str);
+        let path = format!("{source}/{name}");
         // one branch is enough for `oneOf` and `anyOf`, so only what every
         // branch requires is required.
         let every = name == "allOf";
         let mut common: Option<Vec<Value>> = None;
         for index in 0..branches.len() {
-            let path = format!("{source}/{name}/{index}");
-            let Some((part, _)) = follow(&tool.parameters, &path, None) else {
+            let path = format!("{path}/{index}");
+            let Some((part, _)) = follow(&tool.parameters, &path, &mut sources) else {
                 continue;
             };
             offer(&mut root, &part, &mut wrapped);
@@ -79,17 +81,15 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         root.insert("properties".into(), json!({}));
     }
     tool.parameters = Value::Object(root);
-    let has_rule = !rule.is_empty();
-    let mut rule = Value::Object(rule);
-    if has_rule {
-        let description = rule.to_string();
-        if description.len() <= MAX_RULE {
-            tool.description
-                .push_str("\n\nThe arguments must also match this JSON schema: ");
-            tool.description.push_str(&description);
-        }
+    if !rule.is_empty()
+        && let Ok(description) = serde_json::to_string(&rule)
+        && description.len() <= MAX_RULE
+    {
+        tool.description
+            .push_str("\n\nThe arguments must also match this JSON schema: ");
+        tool.description.push_str(&description);
     }
-    if has_rule || !wrapped.is_empty() {
+    if !rule.is_empty() || !wrapped.is_empty() {
         // keep referenced branches and named resources reachable. inherited
         // branches still have their original locations in the document.
         let mut name = String::from("evRule");
@@ -98,10 +98,9 @@ pub(crate) fn offered(tool: &ToolDefinition) -> ToolDefinition {
         }
         let base = base_uri(&tool.parameters);
         let referenced = redirect(&mut tool.parameters, &name, &wrapped, base.as_ref());
-        if has_rule && (referenced || defines_resource) {
-            for key in inherited.keys() {
-                rule.as_object_mut().unwrap().remove(key);
-            }
+        rule.retain(|key, _| !sources.inherited.contains_key(key));
+        if !rule.is_empty() && (referenced || sources.keep_rule) {
+            let mut rule = Value::Object(rule);
             redirect(&mut rule, &name, &wrapped, base.as_ref());
             if !tool.parameters["$defs"].is_object() {
                 tool.parameters["$defs"] = json!({});
@@ -223,6 +222,7 @@ fn projected<'a>(
     fields: &'a Map<String, Value>,
     document: &Value,
     path: &str,
+    sources: &mut Sources,
 ) -> Cow<'a, Map<String, Value>> {
     // a reference can also take us into a definition below the resource.
     let resource = if fields.get("$id").is_some_and(Value::is_string) {
@@ -235,6 +235,11 @@ fn projected<'a>(
     };
     if resource.is_empty() {
         return Cow::Borrowed(fields);
+    }
+    // a local pointer can lead to a resource anywhere below a removed
+    // keyword. lifted names and anchors still need its original base.
+    if let Some(first) = resource.split('/').nth(1) {
+        sources.keep_rule |= REFUSED.contains(&first);
     }
     let location = format!("#{}", utf8_percent_encode(resource, ESCAPE));
     let base = document.pointer(resource).and_then(base_uri);
@@ -269,14 +274,14 @@ fn projected<'a>(
 fn follow(
     document: &Value,
     location: &str,
-    mut inherited: Option<&mut BTreeMap<String, String>>,
+    sources: &mut Sources,
 ) -> Option<(Map<String, Value>, BTreeSet<String>)> {
     let schema = document.pointer(location)?;
     let mut wrapped = BTreeSet::new();
     if schema == true {
         return Some((Map::new(), wrapped));
     }
-    let mut fields = projected(schema.as_object()?, document, location).into_owned();
+    let mut fields = projected(schema.as_object()?, document, location, sources).into_owned();
     for _ in 0..8 {
         let Some(Value::String(reference)) = fields.remove("$ref") else {
             break;
@@ -287,15 +292,13 @@ fn follow(
         let Some(target) = document.pointer(&path).and_then(Value::as_object) else {
             break;
         };
-        let target = projected(target, document, &path);
+        let target = projected(target, document, &path, sources);
         offer(&mut fields, &target, &mut wrapped);
         require(&mut fields, required(&target));
         for (name, value) in target.iter() {
             if !fields.contains_key(name) {
-                if REFUSED.contains(&name.as_str())
-                    && let Some(origins) = &mut inherited
-                {
-                    origins.insert(name.clone(), path.to_string());
+                if location.is_empty() && REFUSED.contains(&name.as_str()) {
+                    sources.inherited.insert(name.clone(), path.to_string());
                 }
                 fields.insert(name.clone(), value.clone());
             }
@@ -468,6 +471,26 @@ mod tests {
             schema.pointer(reference.strip_prefix('#').unwrap()),
             Some(&original),
             "{schema}"
+        );
+    }
+    #[test]
+    fn a_reference_can_enter_a_resource_below_a_removed_branch() {
+        let resource = json!({
+            "$id":"https://example.org/t",
+            "properties":{"x":{"$id":"name","type":"string"}}
+        });
+        let schema = offer_of(json!({
+            "type":"object",
+            "allOf":[{"$ref":"#/allOf/0/$defs/t","$defs":{"t":resource}}]
+        }))
+        .parameters;
+        assert_eq!(
+            schema["properties"]["x"]["$ref"],
+            "https://example.org/name"
+        );
+        assert_eq!(
+            schema["$defs"]["evRule"]["allOf"][0]["$defs"]["t"],
+            resource
         );
     }
     #[test]
