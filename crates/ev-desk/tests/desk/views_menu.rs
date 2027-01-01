@@ -315,17 +315,21 @@ fn closing_the_clean_file_by_shortcut_dismisses_its_menu() {
 }
 
 #[test]
-fn an_absolute_file_path_is_copied_with_a_companion_open() {
+fn an_absolute_file_path_is_copied_from_both_editor_and_preview() {
     let path = "/outside/link/../notes.md";
     let (mut rig, bus) = super::md_preview::with_file(path, "# Notes\n");
     rig.resize(1400.0, 800.0);
     let serial = rig.desk().file_tabs().shown_tab().unwrap().serial;
     for preview in [false, true] {
-        if preview {
+        let label = if preview {
             rig.preview_shortcut();
-        }
+            super::md_preview::shown(&mut rig);
+            "notes.md (preview)"
+        } else {
+            "notes.md"
+        };
         rig.script.host_mut().clipboard = Some("sentinel".into());
-        let at = rig.center_of("notes.md").unwrap();
+        let at = rig.center_of(label).unwrap();
         rig.right_click(at.x, at.y);
         let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
         rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
