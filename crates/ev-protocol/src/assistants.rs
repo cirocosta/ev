@@ -16,7 +16,7 @@ impl TryFrom<String> for NamedAssistantId {
     type Error = &'static str;
 
     fn try_from(id: String) -> Result<Self, Self::Error> {
-        if id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if crate::is_lower_hex(&id, 32) {
             Ok(Self(id))
         } else {
             Err("assistant ID must be 32 lowercase hexadecimal characters")

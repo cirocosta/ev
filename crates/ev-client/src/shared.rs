@@ -990,15 +990,7 @@ impl Transport {
                 &serde_json::json!({}),
             )
             .await?;
-        if !info
-            .assistant
-            .as_ref()
-            .is_some_and(|chapter| chapter.owner.is_default())
-        {
-            return Err(Error::Decode(
-                "the answer is not the standing assistant".into(),
-            ));
-        }
+        crate::check_assistant(&info)?;
         Ok(info)
     }
 

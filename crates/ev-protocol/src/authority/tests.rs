@@ -851,7 +851,7 @@ fn strict_voice_rejects_viewer_tolerated_corruption() {
 fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
     let line = |text: &str| {
         let line = format!(r#"{{"message":{{"skill":"a","role":"user","text":"{text}"}}}}"#);
-        MessageRecord(Retained::Line(Bytes::from(line)), None, false)
+        MessageRecord::new(Retained::Line(Bytes::from(line)))
     };
     let mut records = vec![
         line("apple"),
@@ -903,8 +903,8 @@ fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
     assert!(!Arc::ptr_eq(&changed[3], &changed[4]));
     project(&old, 0);
     let mut updated = old;
-    updated[1].1 = Some(model::ReasoningEffort::High);
-    updated[3].1 = Some(model::ReasoningEffort::Low);
+    updated[1].reasoning_effort = Some(model::ReasoningEffort::High);
+    updated[3].reasoning_effort = Some(model::ReasoningEffort::Low);
     project(&updated, 0);
 }
 
@@ -913,7 +913,7 @@ fn skill_matches_do_not_pin_synthetic_values_or_decoded_bodies() {
     let mut matches = SkillMatches::default();
     let build = || MessageRecord::from(json!({"role":"user","skill":"a","text":"x".repeat(8192)}));
     let record = build();
-    let Retained::Message(value) = &record.0 else {
+    let Retained::Message(value) = &record.payload else {
         unreachable!();
     };
     let value = Arc::downgrade(value);

@@ -504,15 +504,7 @@ impl Client {
             ASSISTANT,
             &self.exchange("PUT", ASSISTANT, &serde_json::json!({}))?,
         )?;
-        if !info
-            .assistant
-            .as_ref()
-            .is_some_and(|chapter| chapter.owner.is_default())
-        {
-            return Err(Error::Decode(
-                "the answer is not the standing assistant".into(),
-            ));
-        }
+        check_assistant(&info)?;
         Ok(info)
     }
 
@@ -997,6 +989,21 @@ fn check_create(request: &Create) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+/// Checks that an answer is the default assistant's.
+fn check_assistant(info: &SessionInfo) -> Result<(), Error> {
+    if info
+        .assistant
+        .as_ref()
+        .is_some_and(|chapter| chapter.owner.is_default())
+    {
+        Ok(())
+    } else {
+        Err(Error::Decode(
+            "the answer is not the standing assistant".into(),
+        ))
+    }
 }
 
 /// Checks a creation answer against its request.

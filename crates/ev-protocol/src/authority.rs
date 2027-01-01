@@ -156,11 +156,23 @@ impl<'a> ReplayTarget<'a> {
 /// [`AuthoritativeState::apply_line`], so the record is the `message` of that
 /// journal line rather than a decoded copy; a change copies it first.
 #[derive(Debug, Clone)]
-pub struct MessageRecord(Retained, Option<model::ReasoningEffort>, bool);
+pub struct MessageRecord {
+    payload: Retained,
+    /// The effort of the provider call that the message belongs to.
+    reasoning_effort: Option<model::ReasoningEffort>,
+    human_attachments: bool,
+}
 impl MessageRecord {
+    fn new(payload: Retained) -> Self {
+        Self {
+            payload,
+            reasoning_effort: None,
+            human_attachments: false,
+        }
+    }
     /// Whether this record delivered attachments from a matching human input.
     pub fn has_human_attachments(&self) -> bool {
-        self.2
+        self.human_attachments
     }
 }
 #[derive(Debug, Clone)]
@@ -208,7 +220,7 @@ struct LineMessage<T> {
 impl MessageRecord {
     /// The record's JSON.
     pub fn value(&self) -> Cow<'_, Value> {
-        match &self.0 {
+        match &self.payload {
             Retained::Message(message) => Cow::Borrowed(&**message),
             Retained::Line(line) => Cow::Owned(
                 serde_json::from_slice::<LineMessage<Value>>(line).map_or_else(
@@ -221,20 +233,20 @@ impl MessageRecord {
     }
     /// The model message the record holds.
     pub fn message(&self) -> model::Message {
-        let mut message = if let Retained::Line(line) = &self.0
+        let mut message = if let Retained::Line(line) = &self.payload
             && let Ok(line) = serde_json::from_slice::<LineMessage<model::Message>>(line)
         {
             line.message
         } else {
             model::Message::deserialize(&*self.value()).expect("admitted message record")
         };
-        message.reasoning_effort = self.1;
-        message.human_attachments = self.has_human_attachments();
+        message.reasoning_effort = self.reasoning_effort;
+        message.human_attachments = self.human_attachments;
         message
     }
     /// The journal line the record decodes from; `None` once changed.
     pub fn line(&self) -> Option<&Bytes> {
-        match &self.0 {
+        match &self.payload {
             Retained::Line(line) => Some(line),
             Retained::Message(_) => None,
         }
@@ -242,10 +254,10 @@ impl MessageRecord {
     /// The record to change; a shared record is copied first, so a copy
     /// kept elsewhere, as [`DecodedMessages`] keeps one, no longer matches.
     pub fn make_mut(&mut self) -> &mut Value {
-        if !matches!(self.0, Retained::Message(_)) {
-            self.0 = Retained::Message(Arc::new(self.value().into_owned()));
+        if !matches!(self.payload, Retained::Message(_)) {
+            self.payload = Retained::Message(Arc::new(self.value().into_owned()));
         }
-        match &mut self.0 {
+        match &mut self.payload {
             Retained::Message(message) => Arc::make_mut(message),
             Retained::Line(_) => unreachable!("copied above"),
         }
@@ -253,10 +265,12 @@ impl MessageRecord {
     /// Whether `other` is a copy of this record rather than an equal one:
     /// the same journal line, or the same unchanged synthetic value.
     fn same(&self, other: &Self) -> bool {
-        if self.1 != other.1 || self.2 != other.2 {
+        if self.reasoning_effort != other.reasoning_effort
+            || self.human_attachments != other.human_attachments
+        {
             return false;
         }
-        match (&self.0, &other.0) {
+        match (&self.payload, &other.payload) {
             (Retained::Line(a), Retained::Line(b)) => {
                 a.as_ptr() == b.as_ptr() && a.len() == b.len()
             }
@@ -270,7 +284,7 @@ fn line_value(line: &[u8]) -> Value {
 }
 impl From<Value> for MessageRecord {
     fn from(message: Value) -> Self {
-        Self(Retained::Message(Arc::new(message)), None, false)
+        Self::new(Retained::Message(Arc::new(message)))
     }
 }
 impl PartialEq for MessageRecord {
@@ -523,7 +537,7 @@ impl AuthoritativeState {
         } else {
             self.retain(raw, line, &event, message);
             if let Some(attachments) = human_attachments {
-                self.message_records[message_index].2 = true;
+                self.message_records[message_index].human_attachments = true;
                 // newer deliveries replace older ones; the first descriptor wins within a message.
                 for attachment in attachments.into_iter().rev() {
                     self.delivered_attachment_mimes
@@ -688,7 +702,7 @@ impl AuthoritativeState {
         let mut records = self.message_records[start..].to_vec();
         for &(index, effort) in &self.reasoning_updates[skip..] {
             if index >= start {
-                records[index - start].1 = Some(effort);
+                records[index - start].reasoning_effort = Some(effort);
             }
         }
         let mut prefix = Vec::new();
@@ -1726,7 +1740,7 @@ impl AuthoritativeState {
     ) {
         let record = line.map_or_else(
             || MessageRecord::from(raw.clone()),
-            |line| MessageRecord(Retained::Line(line.clone()), None, false),
+            |line| MessageRecord::new(Retained::Line(line.clone())),
         );
         if fields
             .tool_calls
@@ -1744,7 +1758,7 @@ impl AuthoritativeState {
             if !fields.failed && !flag(&payload, "interrupted") && !flag(&payload, "skipped") {
                 self.mcp_selections.push(McpSelection {
                     call,
-                    result: record.0.clone(),
+                    result: record.payload.clone(),
                 });
             }
         }
@@ -2131,11 +2145,9 @@ fn check_assistant_owner(s: &Value) -> Result<()> {
         return Err("the assistant is a general session of its own".into());
     }
     if !assistant.is_object()
-        || assistant.get("owner").is_some_and(|owner| {
-            !owner.as_str().is_some_and(|id| {
-                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            })
-        })
+        || assistant
+            .get("owner")
+            .is_some_and(|owner| !owner.as_str().is_some_and(|id| crate::is_lower_hex(id, 32)))
     {
         return Err("invalid assistant ownership".into());
     }
