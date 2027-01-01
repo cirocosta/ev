@@ -2,6 +2,8 @@
 use crate::journal::AppendClass;
 mod follow;
 pub(crate) mod launch;
+#[cfg(all(test, feature = "perf"))]
+mod perf;
 mod remote;
 mod request;
 pub(crate) mod task;
@@ -20,7 +22,7 @@ use crate::{
 use ev_protocol::model::ToolCall;
 use ev_protocol::{DelegationState, Facts, RemoteLaunch, SubagentFacts, TURN_INTERRUPTED};
 use sha2::{Digest as _, Sha256};
-use std::{borrow::Cow, fmt::Write as _, sync::Weak, thread, time::Instant};
+use std::{borrow::Cow, collections::HashSet, fmt::Write as _, sync::Weak, thread, time::Instant};
 
 /// The longest pause between retries of a local child launch that failed
 /// for lack of a resource; the retries span under 4 s.
@@ -877,16 +879,14 @@ impl Session {
         }
     }
     pub(crate) fn resume_delegations(self: &Arc<Self>) {
-        let intents: Vec<_> = {
+        let intents = {
             let owner = lock(&self.inner);
             if owner.ending() {
                 return;
             }
             let delegations = owner.state.view.delegations().iter();
-            delegations
-                .filter(|d| !d.terminal() && d.machine.is_empty())
-                .filter_map(|d| start_intent(&owner, &d.child))
-                .collect()
+            let unfinished = delegations.filter(|d| !d.terminal() && d.machine.is_empty());
+            start_intents(&owner, unfinished.map(|d| d.child.as_str()).collect())
         };
         for intent in intents {
             self.follow_delegation(intent);
@@ -967,6 +967,26 @@ fn start_intent(owner: &Inner, child: &str) -> Option<Value> {
             && text(change, "child") == child)
             .then(|| record["delegation"].take())
     })
+}
+/// The same for each of `children`, in the order they started. One pass from
+/// the journal's end finds them all: a child still unfinished is recent, and
+/// a pass for each would read the journal once per child under the lock.
+fn start_intents(owner: &Inner, mut children: HashSet<&str>) -> Vec<Value> {
+    let mut intents = Vec::with_capacity(children.len());
+    let mut records = owner.journal.mentioning("\"delegation\"").rev();
+    while !children.is_empty()
+        && let Some(mut record) = records.next()
+    {
+        let change = &record["delegation"];
+        if text(&record, "type") == "delegation"
+            && text(change, "action") == "start"
+            && children.remove(text(change, "child"))
+        {
+            intents.push(record["delegation"].take());
+        }
+    }
+    intents.reverse();
+    intents
 }
 /// `task` as its child receives it: unchanged without a scope, else
 /// followed by the items it owns and excludes in a fixed form.
