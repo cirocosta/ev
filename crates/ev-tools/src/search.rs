@@ -63,6 +63,46 @@ fn recipe_limit(limit: usize) -> Result<()> {
     Ok(())
 }
 
+/// What a grep looks for, and in which files.
+struct GrepMatcher {
+    query: Regex,
+    /// Matches every file with a line that `query` matches.
+    prefilter: Option<Regex>,
+    include: Option<Matcher>,
+}
+impl GrepMatcher {
+    fn new(a: &GrepArgs) -> Result<Self> {
+        Ok(Self {
+            query: Regex::new(&a.query)
+                .map_err(|e| ToolError(format!("invalid regular expression: {e}")))?,
+            prefilter: whole_file(&a.query),
+            include: if a.include.is_empty() {
+                None
+            } else {
+                Some(glob_matcher(&a.include)?)
+            },
+        })
+    }
+
+    fn includes(&self, relative: &str, path: &Path) -> bool {
+        self.include.as_ref().is_none_or(|include| {
+            // a single file searched names itself "."; filter by its name.
+            match path.file_name().filter(|_| relative == ".") {
+                Some(name) => include.matches(&name.to_string_lossy()),
+                None => include.matches(relative),
+            }
+        })
+    }
+
+    /// One pass over a file rules out most of them; those it admits are
+    /// checked line by line.
+    fn rules_out(&self, text: &str) -> bool {
+        self.prefilter.as_ref().is_some_and(|prefilter| {
+            memchr::memchr(b'\r', text.as_bytes()).is_none() && !prefilter.is_match(text)
+        })
+    }
+}
+
 /// Sequential prepared searches bound retained matches before cloning a line.
 /// Eager search collection and its existing batching policy are unchanged.
 pub(crate) fn prepared_glob(
@@ -91,39 +131,21 @@ pub(crate) fn prepared_grep(
     a: &GrepArgs,
     cancelled: &AtomicBool,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
-    let query =
-        Regex::new(&a.query).map_err(|e| ToolError(format!("invalid regular expression: {e}")))?;
-    let prefilter = whole_file(&a.query);
-    let include = if a.include.is_empty() {
-        None
-    } else {
-        Some(glob_matcher(&a.include)?)
-    };
+    let matcher = GrepMatcher::new(a)?;
     let mut hits = PreparedMatches::new(a.limit);
     let skipped = Skipped::default();
     walk(
         &search_root(directory, &a.path)?,
         || cancelled.load(Ordering::Acquire),
         &mut |relative, path| {
-            let named = if relative == "." {
-                path.file_name()
-                    .map_or(relative.into(), |name| name.to_string_lossy())
-            } else {
-                relative.into()
-            };
-            if include
-                .as_ref()
-                .is_some_and(|matcher| !matcher.matches(&named))
-            {
+            if !matcher.includes(relative, path) {
                 return Ok(true);
             }
             // one bounded file at a time; no batch of owned matching lines.
             let Some(text) = skipped.read(path) else {
                 return Ok(true);
             };
-            if prefilter.as_ref().is_some_and(|matcher| {
-                memchr::memchr(b'\r', text.as_bytes()).is_none() && !matcher.is_match(&text)
-            }) {
+            if matcher.rules_out(&text) {
                 return Ok(true);
             }
             let mut first = true;
@@ -131,7 +153,7 @@ pub(crate) fn prepared_grep(
                 if cancelled.load(Ordering::Acquire) {
                     return Err(ToolError(INTERRUPTED.into()));
                 }
-                if query.is_match(line) {
+                if matcher.query.is_match(line) {
                     if !hits.push(relative, Some((index + 1, line)), first)? {
                         return Ok(false);
                     }
@@ -339,14 +361,7 @@ pub(crate) fn grep(
     cancelled: &AtomicBool,
     returns: Returns,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
-    let query =
-        Regex::new(&a.query).map_err(|e| ToolError(format!("invalid regular expression: {e}")))?;
-    let prefilter = whole_file(&a.query);
-    let include = if a.include.is_empty() {
-        None
-    } else {
-        Some(glob_matcher(&a.include)?)
-    };
+    let matcher = GrepMatcher::new(a)?;
     let skipped = Skipped::default();
     collect(
         &search_root(directory, &a.path)?,
@@ -355,25 +370,13 @@ pub(crate) fn grep(
         returns,
         GREP_BATCH,
         |relative, path, cap| {
-            // a single file searched names itself "."; filter by its name.
-            let named = if relative == "." {
-                path.file_name()
-                    .map_or(relative.into(), |name| name.to_string_lossy())
-            } else {
-                relative.into()
-            };
-            if include.as_ref().is_some_and(|m| !m.matches(&named)) {
+            if !matcher.includes(relative, path) {
                 return Ok(vec![]);
             }
             let Some((text, cap)) = skipped.read_for_matches(path, cap, cancelled)? else {
                 return Ok(vec![]);
             };
-            // one pass over the file rules out most of them; files it
-            // admits are checked line by line as before.
-            if let Some(prefilter) = &prefilter
-                && memchr::memchr(b'\r', text.as_bytes()).is_none()
-                && !prefilter.is_match(&text)
-            {
+            if matcher.rules_out(&text) {
                 return Ok(vec![]);
             }
             let mut found = Vec::new();
@@ -385,7 +388,7 @@ pub(crate) fn grep(
                 if cancelled.load(Ordering::Acquire) {
                     return Err(ToolError(INTERRUPTED.into()));
                 }
-                if query.is_match(line) {
+                if matcher.query.is_match(line) {
                     found.push(Hit {
                         path: relative.into(),
                         line: Some((index + 1, line.into())),
