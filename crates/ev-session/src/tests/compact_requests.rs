@@ -1258,6 +1258,7 @@ IFS= read -r initialize
 printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
 IFS= read -r request
 printf '%s %s\n' "$kind" "$request" >> "$EV_FIXTURE_LOG"
+while test -f "$EV_FIXTURE_LOG.hold"; do sleep 0.01; done
 if test $kind = summary; then
   printf '%s' "$CLAUDE_CODE_MAX_OUTPUT_TOKENS" > "$EV_FIXTURE_LOG.limit"
   test -f "$EV_FIXTURE_LOG.broken" && exit 1
@@ -1276,6 +1277,12 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
 "#;
 /// A session on `CLAUDE`, and the log of what it was sent.
 fn claude_fixture(window: Option<usize>) -> (PathBuf, Manager, Arc<Session>, PathBuf) {
+    claude_fixture_with_skills(window, &[])
+}
+fn claude_fixture_with_skills(
+    window: Option<usize>,
+    skills: &[&str],
+) -> (PathBuf, Manager, Arc<Session>, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("ev-compact-claude-{}", new_id()));
     fs::create_dir(&root).unwrap();
@@ -1284,6 +1291,11 @@ fn claude_fixture(window: Option<usize>) -> (PathBuf, Manager, Arc<Session>, Pat
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let mut config = private_config(root.join("sessions"));
     config.claude_executable = Some(executable);
+    for name in skills {
+        let directory = config.config_directory.join("skills").join(name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("SKILL.md"), format!("apply {name}")).unwrap();
+    }
     if let Some(window) = window {
         fs::create_dir_all(&config.provider.home).unwrap();
         fs::write(
@@ -1390,6 +1402,93 @@ fn a_claude_session_too_long_for_its_model_is_compacted_and_goes_on() {
         manager.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn claude_compaction_keeps_the_unsent_question_image_and_skills() {
+    for window in [Some(36_000), None] {
+        let (root, manager, session, log) = claude_fixture_with_skills(window, &["one", "two"]);
+        let words = "word ".repeat(3_500);
+        for turn in 1..=3 {
+            session.submit("client", input(&words)).unwrap();
+            ended(&session, turn);
+        }
+        // the two skill bodies follow the user's message in the journal.
+        let (mut question, _) = save_attachment::attached_input(&session, save_attachment::GIF);
+        question.text = format!("Use $one and $two to describe this chart. {words}");
+        session.submit("client", question).unwrap();
+        ended(&session, 4);
+        let sent = fs::read_to_string(log).unwrap();
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+
+        let mut requests = sent.lines().rev();
+        let turn = requests.next().unwrap().strip_prefix("turn ").unwrap();
+        let summary = requests.next().unwrap().strip_prefix("summary ").unwrap();
+        assert!(turn.contains("what was agreed"));
+        assert!(turn.contains("apply one") && turn.contains("apply two"));
+        assert_eq!(
+            (
+                turn.matches("describe this chart").count(),
+                turn.matches(r#""type":"image""#).count(),
+            ),
+            (1, 1),
+            "{window:?}"
+        );
+        assert!(!summary.contains("describe this chart"));
+    }
+}
+
+#[test]
+fn claude_compaction_keeps_all_steering_since_the_last_run() {
+    let (root, manager, session, log) = claude_fixture(None);
+    let hold = log.with_extension("hold");
+    fs::write(&hold, "").unwrap();
+    let words = "word ".repeat(3_500);
+    session
+        .submit("client", input(&format!("opening {words}")))
+        .unwrap();
+    wait(|| log.exists());
+    for number in 1..=3 {
+        session
+            .submit("client", input(&format!("steer {number} {words}")))
+            .unwrap();
+    }
+    fs::remove_file(hold).unwrap();
+    ended(&session, 1);
+    let requests = kinds(&log);
+    let sent = fs::read_to_string(log).unwrap();
+    let end = last_turn_end(&session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(requests, ["turn", "turn", "summary", "turn"]);
+    assert_eq!(end["status"], "done", "{end}");
+    // both successful runs, the refusal and the summary.
+    assert_eq!(end["usage"]["input_tokens"], 3 + 1 + 3 + 3);
+    let last = sent.lines().last().unwrap();
+    assert!(!last.contains("opening"));
+    assert_eq!(last.matches("steer ").count(), 3);
+}
+
+#[test]
+fn claude_compaction_stops_when_only_the_summary_and_unsent_input_remain() {
+    let (root, manager, session, log) = claude_fixture_with_skills(Some(36_000), &["one", "two"]);
+    for turn in 1..=2 {
+        session
+            .submit("client", input(&"word ".repeat(3_500)))
+            .unwrap();
+        ended(&session, turn);
+    }
+    // even on its own, the new input exceeds the fixture's limit.
+    let large = format!("Use $one and $two. {}", "word ".repeat(13_000));
+    session.submit("client", input(&large)).unwrap();
+    ended(&session, 3);
+    let requests = kinds(&log);
+    let end = last_turn_end(&session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(requests, ["turn", "turn", "summary", "turn"]);
+    assert_eq!(end["status"], "error", "{end}");
 }
 
 #[test]
