@@ -424,6 +424,53 @@ impl Chat {
         }
         Ok((projected, complete))
     }
+    /// Send one attempt and read its reply into `state`. The id that the
+    /// provider gave it is kept even when the attempt fails.
+    async fn stream(
+        &self,
+        body: bytes::Bytes,
+        key: &str,
+        state: &mut Stream<'_>,
+        request_id: &mut Option<String>,
+        cancel: &AtomicBool,
+    ) -> Result<(), Error> {
+        let mut send = self
+            .client
+            .post(&self.config.url)
+            .bearer_auth(key)
+            .header("Accept", "text/event-stream")
+            .header(
+                "User-Agent",
+                format!("cirocosta/ev/{}", self.config.version),
+            )
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+        for (name, value) in &self.config.headers {
+            send = send.header(name, value);
+        }
+        let response = tokio::select! {
+            () = crate::cancelled(cancel) => return Err(Error::Cancelled),
+            response = send.send() => response?,
+        };
+        *request_id = crate::request_id(response.headers());
+        let status = response.status().as_u16();
+        if status != 200 {
+            let delay = crate::retry_after(response.headers());
+            let value = crate::refusal_body(response, cancel).await?;
+            return Err(rejected(status, &value, delay));
+        }
+        if response
+            .headers()
+            .get("Content-Type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| !value.starts_with("text/event-stream"))
+        {
+            return Err(Error::Protocol(
+                "chat provider did not return an event stream".into(),
+            ));
+        }
+        sse::read(response, cancel, |data| state.consume(data)).await
+    }
     async fn execute(
         &self,
         request: &Request,
@@ -442,31 +489,10 @@ impl Chat {
         let mut retries = crate::Retries::of(request, crate::MAX_ATTEMPTS);
         loop {
             let mut state = Stream::new(&self.config.name, &self.config.model, progress, start);
-            let mut send = self
-                .client
-                .post(&self.config.url)
-                .bearer_auth(&key)
-                .header("Accept", "text/event-stream")
-                .header(
-                    "User-Agent",
-                    format!("cirocosta/ev/{}", self.config.version),
-                )
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(bytes.clone());
-            for (name, value) in &self.config.headers {
-                send = send.header(name, value);
-            }
             let mut request_id = None;
-            let result=async{
-                let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.send()=>r?};
-                request_id=crate::request_id(response.headers());
-                if response.status().as_u16()!=200{
-                    let status=response.status().as_u16();let delay=crate::retry_after(response.headers());
-                    let value=crate::refusal_body(response,cancel).await?;return Err(rejected(status,&value,delay));
-                }
-                if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("chat provider did not return an event stream".into()));}
-                sse::read(response,cancel,|data|state.consume(data)).await
-            }.await;
+            let result = self
+                .stream(bytes.clone(), &key, &mut state, &mut request_id, cancel)
+                .await;
             let observed = state.observed;
             let usage = state.usage;
             let reported = state.reported;
