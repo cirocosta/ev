@@ -344,6 +344,16 @@ impl Manager {
         if lock(&self.sessions).contains_key(id) {
             return Ok(Err(Reload::Retry));
         }
+        // a session read or unloaded here before has its summary. without
+        // one, a turn left open is known from the journal's last bytes,
+        // which spares a fold that the load would repeat.
+        let known = lock(&self.dormancy.parked)
+            .history
+            .get(id)
+            .is_some_and(|parked| parked.synced.is_some());
+        if !known && self.ends_in_message(id) {
+            return Ok(Err(Reload::Load));
+        }
         // under the reservation, so viewers of one id fold it once.
         let summary = match self.describe(id) {
             Ok(summary) => summary,
@@ -393,6 +403,18 @@ impl Manager {
             changed,
             _watch: watch,
         }))
+    }
+    /// Whether the journal of `id` ends in a message, which is the last
+    /// record only while its turn is open. A record's keys are sorted, so
+    /// its type ends the line; any other end is left to the fold.
+    fn ends_in_message(&self, id: &str) -> bool {
+        use std::os::unix::fs::FileExt as _;
+        const END: &[u8] = b",\"type\":\"message\"}\n";
+        let mut end = [0; END.len()];
+        crate::journal::open_bounded_with_metadata(&self.path(id)).is_ok_and(|(file, metadata)| {
+            let at = metadata.len().saturating_sub(END.len() as u64);
+            file.read_exact_at(&mut end, at).is_ok() && end == END
+        })
     }
     /// The records of unloaded session `id` after `after`; call it under
     /// a reservation of the id.

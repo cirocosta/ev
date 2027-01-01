@@ -188,6 +188,40 @@ fn an_unsettled_session_loads_and_recovers_on_attach() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn a_turn_left_open_at_a_message_loads_without_a_first_fold() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"unfinished"})),
+            ("message", "message", json!({"role":"user","text":"hello"})),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    let crashed = root.join("crashed");
+    fs::create_dir(&crashed).unwrap();
+    fs::copy(manager.path(&id), crashed.join(format!("{id}.jsonl"))).unwrap();
+    let restarted = Manager::open(private_config(crashed)).unwrap();
+    let before = restarted.catalog.stats().folds;
+    let Attached::Live(live) = restarted.attach(&id, 0).unwrap() else {
+        panic!("an unsettled session attached dormant");
+    };
+    assert_eq!(restarted.catalog.stats().folds, before);
+    let replay = live.replay.concat();
+    let last: Value = serde_json::from_slice(lines(&replay).last().unwrap()).unwrap();
+    assert_eq!(last["type"], "turn.end");
+    drop(live);
+    restarted.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Sets its flag when dropped, as a panic unwinds too.
 struct Stop<'a>(&'a AtomicBool);
 impl Drop for Stop<'_> {
