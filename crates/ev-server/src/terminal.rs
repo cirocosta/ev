@@ -13,7 +13,10 @@ use axum::{
     response::Response,
 };
 use ev_protocol::terminal::{self as wire};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{
+    SinkExt, StreamExt,
+    stream::{SplitSink, SplitStream},
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Condvar, Mutex, atomic::Ordering},
@@ -457,6 +460,53 @@ async fn attached(
         }
     }
 }
+/// Tell a viewer why its input was refused, as the last frame it reads.
+async fn refuse<S>(
+    writer: &mut SplitSink<WebSocketStream<S>, Message>,
+    reader: &mut SplitStream<WebSocketStream<S>>,
+    deflate: &mut Deflate,
+    reason: String,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    let Ok(frame) = wire::Frame::Error(reason).encode() else {
+        return;
+    };
+    let Ok(frame) = deflate.frame(frame) else {
+        return;
+    };
+    // a final viewer-only refusal is reliable or bounded by this deadline;
+    // shell lifetime is independent of attachment admission failure.
+    let limit = std::time::Duration::from_secs(2);
+    let sent = tokio::time::timeout(limit, writer.send(Message::Binary(frame.into()))).await;
+    if !matches!(sent, Ok(Ok(()))) {
+        return;
+    }
+    // dropping TCP with unread input can reset away the final reason.
+    // drain only: no command after this refusal reaches the owner.
+    let _ = tokio::time::timeout(limit, async {
+        let close = tungstenite::protocol::CloseFrame {
+            code: tungstenite::protocol::frame::coding::CloseCode::Policy,
+            reason: "input not admitted".into(),
+        };
+        if writer.send(Message::Close(Some(close))).await.is_err() {
+            return;
+        }
+        let mut bytes = 0usize;
+        for _ in 0..128 {
+            match reader.next().await {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(message)) => {
+                    bytes = bytes.saturating_add(message.len());
+                    if bytes >= 1 << 20 {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+}
 async fn connection<S>(
     ws: WebSocketStream<S>,
     handle: Arc<owner::Handle>,
@@ -509,43 +559,8 @@ async fn connection<S>(
         None
     };
     let refusal = tokio::select! {()=write=>None,reason=read=>reason};
-    if let Some(reason) = refusal
-        && let Ok(bytes) = wire::Frame::Error(reason).encode()
-        && let Ok(bytes) = deflate.frame(bytes)
-    {
-        // a final viewer-only refusal is reliable or bounded by this deadline;
-        // shell lifetime is independent of attachment admission failure.
-        let sent = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            writer.send(Message::Binary(bytes.into())),
-        )
-        .await;
-        if matches!(sent, Ok(Ok(()))) {
-            // dropping TCP with unread input can reset away the final reason.
-            // drain only: no command after this refusal reaches the owner.
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                let close = tungstenite::protocol::CloseFrame {
-                    code: tungstenite::protocol::frame::coding::CloseCode::Policy,
-                    reason: "input not admitted".into(),
-                };
-                if writer.send(Message::Close(Some(close))).await.is_err() {
-                    return;
-                }
-                let mut bytes = 0usize;
-                for _ in 0..128 {
-                    match reader.next().await {
-                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
-                        Some(Ok(message)) => {
-                            bytes = bytes.saturating_add(message.len());
-                            if bytes >= 1 << 20 {
-                                break;
-                            }
-                        }
-                    }
-                }
-            })
-            .await;
-        }
+    if let Some(reason) = refusal {
+        refuse(&mut writer, &mut reader, &mut deflate, reason).await;
     }
     // EOF only detaches. The manager and PTY owner remain alive.
 }
