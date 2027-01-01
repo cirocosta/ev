@@ -1487,19 +1487,37 @@ pub(crate) fn refusal(answer: &Answer, what: &str) -> SessionError {
 }
 
 fn refusal_with_query_hint(answer: &Answer, what: &str, query_hint: Option<&str>) -> SessionError {
+    let status = answer.status.as_u16();
+    let code = match status {
+        _ if rate_limited(answer) => ErrorCode::Unavailable,
+        401 | 403 => ErrorCode::Forbidden,
+        404 | 410 => ErrorCode::NotFound,
+        405 | 409 | 422 => ErrorCode::Invalid,
+        _ => ErrorCode::Unavailable,
+    };
+    let details = refusal_details(&answer.body);
+    let details = if details.is_empty() {
+        "GitHub gave no reason".into()
+    } else {
+        details.join("; ")
+    };
+    let next = next_step(answer, query_hint);
+    SessionError::new(
+        code,
+        format!("GitHub answered {status} for {what}: {details}. {next}."),
+    )
+}
+
+/// What GitHub says of a refusal, bounded.
+fn refusal_details(body: &Value) -> Vec<String> {
     // a 422's message is often only "Unprocessable Entity"; the reason,
     // such as refusing a review of one's own pull request, is in `errors`.
     let mut details = Vec::new();
-    let message = text(&answer.body, "message");
+    let message = text(body, "message");
     if !message.is_empty() {
         details.push(ev_tools::cap_at(message, 300));
     }
-    for error in answer.body["errors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(4)
-    {
+    for error in body["errors"].as_array().into_iter().flatten().take(4) {
         let parts: Vec<_> = ["resource", "field", "code", "message"]
             .into_iter()
             .filter_map(|key| error[key].as_str())
@@ -1511,32 +1529,15 @@ fn refusal_with_query_hint(answer: &Answer, what: &str, query_hint: Option<&str>
             details.push(parts.join(" "));
         }
     }
+    details
+}
+
+/// What a person or a model can do about a refusal.
+fn next_step(answer: &Answer, query_hint: Option<&str>) -> String {
     let status = answer.status.as_u16();
-    let code = match status {
-        _ if rate_limited(answer) => ErrorCode::Unavailable,
-        401 | 403 => ErrorCode::Forbidden,
-        404 | 410 => ErrorCode::NotFound,
-        405 | 409 | 422 => ErrorCode::Invalid,
-        _ => ErrorCode::Unavailable,
-    };
     let header = |name| answer.headers.get(name).and_then(|v| v.to_str().ok());
-    let next = if rate_limited(answer) {
-        let wait = header("retry-after")
-            .and_then(|s| s.parse::<u64>().ok())
-            .or_else(|| {
-                (header("x-ratelimit-remaining") == Some("0"))
-                    .then(|| {
-                        let reset = header("x-ratelimit-reset")?.parse::<i64>().ok()?;
-                        Some(
-                            reset
-                                .saturating_sub(chrono::Utc::now().timestamp())
-                                .max(1)
-                                .cast_unsigned(),
-                        )
-                    })
-                    .flatten()
-            })
-            .unwrap_or(60);
+    if rate_limited(answer) {
+        let wait = rate_limit_wait(answer);
         format!("Wait at least {wait} seconds before another request")
     } else if let (422, Some(hint)) = (status, query_hint) {
         hint.into()
@@ -1564,16 +1565,28 @@ fn refusal_with_query_hint(answer: &Answer, what: &str, query_hint: Option<&str>
         "Verify the repository and target ID, and that the server account can see them".into()
     } else {
         "Check the GitHub details and read the target again before deciding whether to retry".into()
-    };
-    let details = if details.is_empty() {
-        "GitHub gave no reason".into()
-    } else {
-        details.join("; ")
-    };
-    SessionError::new(
-        code,
-        format!("GitHub answered {status} for {what}: {details}. {next}."),
-    )
+    }
+}
+
+/// The seconds that GitHub asks a limited client to wait.
+fn rate_limit_wait(answer: &Answer) -> u64 {
+    let header = |name| answer.headers.get(name).and_then(|v| v.to_str().ok());
+    header("retry-after")
+        .and_then(|s| s.parse::<u64>().ok())
+        .or_else(|| {
+            (header("x-ratelimit-remaining") == Some("0"))
+                .then(|| {
+                    let reset = header("x-ratelimit-reset")?.parse::<i64>().ok()?;
+                    Some(
+                        reset
+                            .saturating_sub(chrono::Utc::now().timestamp())
+                            .max(1)
+                            .cast_unsigned(),
+                    )
+                })
+                .flatten()
+        })
+        .unwrap_or(60)
 }
 
 /// Whether GitHub refused this answer for a rate limit rather than for what
