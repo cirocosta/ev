@@ -1,4 +1,4 @@
-//! Workspace raster assets are discovered with the document and read only
+//! Workspace image assets are discovered with the document and read only
 //! when the preview presents their rows.
 
 use std::borrow::Cow;
@@ -19,7 +19,7 @@ use crate::text::ellipsize;
 use crate::theme::{Type, role, space};
 use crate::wiring::{Inbox, Mail};
 
-const MAX_ASSETS: usize = 8;
+const MAX_ASSETS: usize = 16;
 const MAX_PENDING: usize = 2;
 const MAX_COMPONENT: usize = 255;
 const MAX_PATH: usize = 4096;
@@ -80,7 +80,7 @@ impl Source {
             }
         }
         let (_, extension) = parts.last()?.rsplit_once('.')?;
-        if !["png", "jpg", "jpeg", "gif", "webp"]
+        if !["png", "jpg", "jpeg", "gif", "webp", "svg"]
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
         {
@@ -341,12 +341,16 @@ impl MdPreview {
         };
         let asset = &mut Arc::make_mut(&mut self.list.images).assets[at];
         asset.state = match answer.result {
-            Ok(bytes) => match self
-                .prepare
-                .feed
-                .pictures
-                .document_raster(answer.key, bytes, &self.key, None)
-            {
+            Ok(bytes) => match self.prepare.feed.pictures.document_image(
+                answer.key,
+                bytes,
+                &self.key,
+                None,
+                asset
+                    .path
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg")),
+            ) {
                 Ok(()) => State::Stored(answer.key),
                 Err(why) => State::Failed(why.message().into()),
             },

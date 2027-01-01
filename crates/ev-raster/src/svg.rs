@@ -21,6 +21,8 @@ use resvg::tiny_skia;
 
 use crate::Raster;
 
+pub use ev_visuals::MAX_SOURCE;
+
 /// The tallest a picture shows, in points.
 pub const MAX_HEIGHT: f32 = 600.0;
 /// The step between rungs of the raster ladder.
@@ -103,6 +105,24 @@ impl Svg {
 
     /// Rasterizes at `width` by `height` pixels, each at most the limit.
     pub fn render(&self, width: u32, height: u32) -> Result<Raster, String> {
+        let pixmap = self.pixmap(width, height)?;
+        Ok(Raster {
+            width: pixmap.width(),
+            height: pixmap.height(),
+            rgba: pixmap.take(),
+            premultiplied: true,
+        })
+    }
+
+    /// Rasterizes at the bounded maximum size for the raster zoom viewer.
+    pub fn render_png(&self) -> Result<Vec<u8>, String> {
+        let (width, height) = self.limit();
+        self.pixmap(width, height)?
+            .encode_png()
+            .map_err(|err| err.to_string())
+    }
+
+    fn pixmap(&self, width: u32, height: u32) -> Result<tiny_skia::Pixmap, String> {
         let (max_width, max_height) = self.limit();
         let (width, height) = (width.clamp(1, max_width), height.clamp(1, max_height));
         let mut pixmap =
@@ -115,12 +135,7 @@ impl Svg {
             height as f32 / size.height(),
         );
         resvg::render(tree, transform, &mut pixmap.as_mut());
-        Ok(Raster {
-            width,
-            height,
-            rgba: pixmap.take(),
-            premultiplied: true,
-        })
+        Ok(pixmap)
     }
 }
 

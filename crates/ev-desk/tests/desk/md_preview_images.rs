@@ -1355,6 +1355,45 @@ fn close_save_does_not_reopen_an_explicitly_closed_queued_companion() {
 }
 
 #[test]
+fn a_workspace_svg_paints_and_zooms_without_another_read() {
+    let request = alpha_request("docs/plots/chart.svg");
+    let points = "1,2 3,4 ".repeat(1170);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" role="img" aria-label="hourly chart"><rect width="50" height="20" fill="#ff005a"/><polyline points="{points}" fill="none" stroke="#ffffff"/></svg>"##
+    );
+    let (reply, read) = oneshot::channel();
+    reply.send(Arc::from(svg.into_bytes())).unwrap();
+    let (mut rig, requests) = image_rig(
+        &request,
+        "![Chart](plots/chart.svg)\n\n![Web](https://example.invalid/chart.svg)\n".into(),
+        vec![("docs/plots/chart.svg", read)],
+    );
+    open_preview(&mut rig, &request);
+    let key = image(&mut rig, (100.0, 40.0), 255);
+    let point = {
+        let surface = rig.desk().shown_preview().unwrap().view.surface();
+        surface
+            .shown_rows()
+            .find_map(|row| {
+                let image = row.chunk?.images().iter().find(|image| image.key == key)?;
+                Some(Point::new(
+                    row.rect.x + image.rect.x + 5.0,
+                    row.rect.y + image.rect.y + 5.0,
+                ))
+            })
+            .expect("presented chart")
+    };
+    rig.click(point.x, point.y);
+    let modal = rig.desk().preview_overview_key().expect("chart zoom opens");
+    let images = rig.images.clone();
+    rig.settle("the modal paints the chart", |desk| {
+        desk.preview_drawn().is_some() && images.resolve(modal).is_some()
+    });
+    assert_eq!(images.source_size(modal), Some((100, 40)));
+    assert_eq!(&*requests.lock().unwrap(), &[request]);
+}
+
+#[test]
 fn a_ready_workspace_image_opens_the_shared_zoom_viewer_without_another_read() {
     let request = DocumentImageRequest {
         session: SessionKey::new("beta", "fixture"),

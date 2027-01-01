@@ -207,7 +207,9 @@ impl Rasters {
                 ) {
                     Ok(()) => State::Decoding,
                     Err(DocumentRasterError::Capacity(release)) => State::Waiting(bytes, release),
-                    Err(DocumentRasterError::TooLarge) => State::Failed,
+                    Err(DocumentRasterError::TooLarge | DocumentRasterError::SvgTooLarge) => {
+                        State::Failed
+                    }
                 };
             }
             if matches!(entry.state, State::Decoding) {

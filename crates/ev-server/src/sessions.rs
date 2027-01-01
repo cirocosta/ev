@@ -620,7 +620,7 @@ pub(crate) fn document_image(call: &Call) -> Reply {
     // compare the captured cwd spelling and use that same snapshot for
     // the ordinary workspace root resolution. asset components beneath
     // the resolved workspace are opened without following links.
-    let (data, mime) = crate::files::image(&root, call.query("path"))?;
+    let (data, mime) = crate::files::document_image(&root, call.query("path"))?;
     Ok(bytes_response(data, mime, "no-store"))
 }
 pub(crate) fn put_blob_guarded(call: &Call) -> Reply {

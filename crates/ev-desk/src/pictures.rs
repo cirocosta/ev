@@ -119,6 +119,7 @@ struct DocumentBudget {
 #[derive(Debug)]
 pub(crate) enum DocumentRasterError {
     TooLarge,
+    SvgTooLarge,
     Capacity(u64),
 }
 
@@ -126,6 +127,7 @@ impl DocumentRasterError {
     pub(crate) fn message(&self) -> &'static str {
         match self {
             Self::TooLarge => "The image exceeds 8 MiB",
+            Self::SvgTooLarge => "The SVG exceeds 256 KiB",
             Self::Capacity(_) => "The preview image cache is full",
         }
     }
@@ -133,6 +135,7 @@ impl DocumentRasterError {
 
 struct DocumentBytes {
     bytes: Arc<[u8]>,
+    svg: bool,
     budget: Arc<Mutex<DocumentBudget>>,
 }
 
@@ -140,6 +143,11 @@ impl DocumentBytes {
     fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+fn prepare_document_svg(bytes: &[u8]) -> Result<ev_raster::svg::Svg, String> {
+    let source = std::str::from_utf8(bytes).map_err(|_| "The SVG is not UTF-8")?;
+    ev_raster::svg::prepare(source)
 }
 
 impl Drop for DocumentBytes {
@@ -345,7 +353,15 @@ impl Pictures {
         let size = encoded.bytes.len() as u64;
         // share the already admitted bytes, including their budget charge
         Some((
-            PreviewRaster::open(&self.store, key, move || Ok(Arc::clone(&encoded.bytes))),
+            PreviewRaster::open(&self.store, key, move || {
+                if encoded.svg {
+                    prepare_document_svg(encoded.bytes())?
+                        .render_png()
+                        .map(Arc::from)
+                } else {
+                    Ok(Arc::clone(&encoded.bytes))
+                }
+            }),
             size,
         ))
     }
@@ -410,10 +426,24 @@ impl Pictures {
         preview: &SessionKey,
         wake: Option<&ev_host::Waker>,
     ) -> Result<(), DocumentRasterError> {
+        self.document_image(key, bytes, preview, wake, false)
+    }
+
+    pub(crate) fn document_image(
+        &self,
+        key: ImageKey,
+        bytes: Arc<[u8]>,
+        preview: &SessionKey,
+        wake: Option<&ev_host::Waker>,
+        svg: bool,
+    ) -> Result<(), DocumentRasterError> {
         // decoded and texture budgets do not include the encoded data
         // a reloadable loader holds.
         const MAX_ENCODED: usize = 32 << 20;
         let len = bytes.len();
+        if svg && len > ev_raster::svg::MAX_SOURCE {
+            return Err(DocumentRasterError::SvgTooLarge);
+        }
         let limits = decode::Limits::default();
         if len > limits.max_bytes {
             return Err(DocumentRasterError::TooLarge);
@@ -431,18 +461,25 @@ impl Pictures {
         }
         let encoded = Arc::new(DocumentBytes {
             bytes,
+            svg,
             budget: Arc::clone(&self.document_budget),
         });
         self.document_rows
             .lock()
             .insert(key, (preview.clone(), Arc::clone(&encoded)));
         self.store.register(key, None, move |_| {
-            let raster = decode::decode(
-                encoded.bytes(),
-                &limits,
-                decode::Target::default(),
-                |_, _| {},
-            )?;
+            let raster = if encoded.svg {
+                let svg = prepare_document_svg(encoded.bytes())?;
+                let (width, height) = svg.limit();
+                svg.render(width, height)
+            } else {
+                decode::decode(
+                    encoded.bytes(),
+                    &limits,
+                    decode::Target::default(),
+                    |_, _| {},
+                )
+            }?;
             pixels_of(raster)
         });
         self.demand_metadata(key, None);
