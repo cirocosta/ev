@@ -259,18 +259,20 @@ fn leaves(cases: &[TestCase]) -> Vec<TestCase> {
         .collect();
     failed.sort_unstable();
     // in order, the names under a test follow each other from "test/" on.
-    let any_under = |names: &[&str], test: &str| {
-        let prefix = format!("{test}/");
-        let first = names.partition_point(|name| *name < prefix.as_str());
+    let any_under = |names: &[&str], prefix: &str| {
+        let first = names.partition_point(|name| *name < prefix);
         names
             .get(first)
-            .is_some_and(|name| name.starts_with(&prefix))
+            .is_some_and(|name| name.starts_with(prefix))
     };
+    let mut prefix = String::new();
     cases
         .iter()
         .filter(|case| {
-            !any_under(&names, &case.name)
-                || (case.status == "fail" && !any_under(&failed, &case.name))
+            prefix.clear();
+            prefix.push_str(&case.name);
+            prefix.push('/');
+            !any_under(&names, &prefix) || (case.status == "fail" && !any_under(&failed, &prefix))
         })
         .cloned()
         .collect()
