@@ -344,7 +344,7 @@ func `measuring new rows preserves the wheel distance`(delta: CGFloat) throws {
     window.contentView = scroll
 
     let wrap = String(repeating: "A **bold** sentence with `code` that wraps. ", count: 8)
-    let code = "```swift\n" + (1 ... 40).map { "let line\($0) = \($0)" }.joined(separator: "\n") + "\n```"
+    let code = "```swift\n" + (1 ... 120).map { "let line\($0) = \($0)" }.joined(separator: "\n") + "\n```"
     let text = ([wrap, "Short.", wrap, wrap, code] + (1 ... 6).map { "Tail \($0)." }).joined(separator: "\n\n")
     let json = try #require(String(data: JSONEncoder().encode(text), encoding: .utf8))
     let first = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"First."}}"#
