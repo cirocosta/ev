@@ -1167,6 +1167,8 @@ pub(crate) fn fault_with_context(
         .or(prose)
         .unwrap_or("model request failed")
         .to_owned();
+    // Mistral gives the reasons in place of the words.
+    let detail = value.get("detail").or_else(|| e.pointer("/message/detail"));
     if let Some(provider) = e
         .pointer("/metadata/provider_name")
         .and_then(serde_json::Value::as_str)
@@ -1199,7 +1201,7 @@ pub(crate) fn fault_with_context(
             }
         }
     }
-    if let Some(detail) = value.get("detail").and_then(refusal_detail) {
+    if let Some(detail) = detail.and_then(refusal_detail) {
         message.push_str(": ");
         // as above, omit rather than truncate.
         message.push_str(if detail.len() > 2048 {
@@ -1239,15 +1241,21 @@ pub(crate) fn fault_with_context(
 /// validation errors. Keep only the diagnostic fields because chat reads
 /// these words when deciding whether to shorten or retry a request.
 fn refusal_detail(detail: &serde_json::Value) -> Option<String> {
-    use serde_json::{Map, Value};
+    use serde_json::{Map, Value, json};
     let reason = |item: &Value| {
-        let fields: Map<_, _> = ["code", "type", "msg", "message", "reason"]
+        let mut fields: Map<_, _> = ["code", "type", "msg", "message", "reason"]
             .into_iter()
             .filter_map(|key| {
                 let value = item.get(key)?;
                 (value.is_string() || value.is_number()).then(|| (key.to_owned(), value.clone()))
             })
             .collect();
+        // where in the request the fault is, such as ["body", "top_k"].
+        let plain = |at: &Value| at.is_string() || at.is_number();
+        let path = item.get("loc").and_then(Value::as_array);
+        if let Some(path) = path.filter(|path| path.iter().all(plain)) {
+            fields.insert("loc".into(), json!(path));
+        }
         (!fields.is_empty()).then_some(Value::Object(fields))
     };
     match detail {

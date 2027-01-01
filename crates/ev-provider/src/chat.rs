@@ -60,51 +60,37 @@ pub struct Chat {
     /// What earlier calls sent, by message.
     sent: Mutex<Sent>,
 }
-/// What an endpoint refused to read a history without.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Needs {
+/// What an endpoint refuses to go without, as its refusals tell.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Need {
     /// Reasoning content on every assistant message.
-    reasoning: bool,
+    Reasoning,
     /// An answer between what the user says and what came before it.
-    turns: bool,
+    Turns,
     /// Tool call IDs of nine letters and digits.
-    short_ids: bool,
+    ShortIds,
+    /// The older name for the limit on an answer's length.
+    MaxTokens,
 }
-impl Needs {
-    /// What `error` says a request with this much filled in still lacks.
-    fn and_what(self, error: &Error) -> Self {
-        Self {
-            reasoning: self.reasoning || misses_reasoning(error),
-            turns: self.turns || refuses_order(error),
-            short_ids: self.short_ids || refuses_ids(error),
-        }
+type Needs = BTreeSet<Need>;
+/// Fills in what one encoded message lacks.
+fn fill(needs: &Needs, message: &mut Value) {
+    // the endpoint requires this exact field even if a different
+    // reasoning field was replayed. keep the latter intact.
+    if needs.contains(&Need::Reasoning)
+        && message["role"] == "assistant"
+        && message.get("reasoning_content").is_none()
+    {
+        message["reasoning_content"] = json!(" ");
     }
-    fn union(self, other: Self) -> Self {
-        Self {
-            reasoning: self.reasoning || other.reasoning,
-            turns: self.turns || other.turns,
-            short_ids: self.short_ids || other.short_ids,
+    if needs.contains(&Need::ShortIds) {
+        let calls = message.get_mut("tool_calls").and_then(Value::as_array_mut);
+        let ids = calls.into_iter().flatten().map(|call| &mut call["id"]);
+        for id in ids {
+            *id = json!(short_id(id.as_str().unwrap_or_default()));
         }
-    }
-    /// Fills in one encoded message.
-    fn fill(self, message: &mut Value) {
-        // the endpoint requires this exact field even if a different
-        // reasoning field was replayed. keep the latter intact.
-        if self.reasoning
-            && message["role"] == "assistant"
-            && message.get("reasoning_content").is_none()
-        {
-            message["reasoning_content"] = json!(" ");
-        }
-        if self.short_ids {
-            let calls = message.get_mut("tool_calls").and_then(Value::as_array_mut);
-            let ids = calls.into_iter().flatten().map(|call| &mut call["id"]);
-            for id in ids {
-                *id = json!(short_id(id.as_str().unwrap_or_default()));
-            }
-            if let Some(id) = message.get_mut("tool_call_id") {
-                *id = json!(short_id(id.as_str().unwrap_or_default()));
-            }
+        if let Some(id) = message.get_mut("tool_call_id") {
+            *id = json!(short_id(id.as_str().unwrap_or_default()));
         }
     }
 }
@@ -166,17 +152,17 @@ impl Chat {
     /// call of this provider sent unchanged, such as the history before a
     /// turn's newest tool results.
     pub fn encode(&self, request: &Request, breakpoints: bool) -> Result<Vec<u8>, Error> {
-        self.encode_for(request, breakpoints, self.needs())
+        self.encode_for(request, breakpoints, &self.needs())
     }
     fn needs(&self) -> Needs {
         let endpoint = (self.config.url.clone(), self.config.model.clone());
-        lock_needs().get(&endpoint).copied().unwrap_or_default()
+        lock_needs().get(&endpoint).cloned().unwrap_or_default()
     }
     fn encode_for(
         &self,
         request: &Request,
         breakpoints: bool,
-        needs: Needs,
+        needs: &Needs,
     ) -> Result<Vec<u8>, Error> {
         let mut sent = crate::lock(&self.sent);
         let viewer = self.config.cache_control && images::offers_viewer(request);
@@ -187,8 +173,8 @@ impl Chat {
                 ..Sent::default()
             };
         }
-        if sent.needs != needs {
-            sent.needs = needs;
+        if sent.needs != *needs {
+            sent.needs.clone_from(needs);
             sent.messages.clear();
         }
         self.encode_with(request, &mut sent)
@@ -212,7 +198,7 @@ impl Chat {
         }
     }
     fn encode_with(&self, request: &Request, sent: &mut Sent) -> Result<Vec<u8>, Error> {
-        let envelope = self.envelope(request)?;
+        let envelope = self.envelope(request, &sent.needs)?;
         let mut json = Vec::with_capacity(capacity(request, &sent.messages));
         json.push(b'{');
         for (key, value) in envelope.as_object().expect("the body is an object") {
@@ -232,7 +218,7 @@ impl Chat {
     }
     /// The body without its messages and its tools, which go where those
     /// are null.
-    fn envelope(&self, request: &Request) -> Result<Value, Error> {
+    fn envelope(&self, request: &Request, needs: &Needs) -> Result<Value, Error> {
         let output_limit = request
             .output_limit()?
             .or(self.config.default_output_tokens);
@@ -244,7 +230,12 @@ impl Chat {
             "tools": null,
         });
         if let Some(limit) = output_limit {
-            body["max_completion_tokens"] = json!(limit);
+            let name = if needs.contains(&Need::MaxTokens) {
+                "max_tokens"
+            } else {
+                "max_completion_tokens"
+            };
+            body[name] = json!(limit);
         }
         Ok(body)
     }
@@ -258,7 +249,7 @@ impl Chat {
         json: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let breakpoints = sent.breakpoints;
-        let needs = sent.needs;
+        let needs = &sent.needs;
         let sent = &mut sent.messages;
         let messages: Vec<_> = images::messages(request).collect();
         // the connection marks breakpoints for Anthropic's models alone.
@@ -315,9 +306,10 @@ impl Chat {
             serde_json::to_writer(&mut *json, &system)?;
         }
         sent.truncate(messages.len());
+        let turns = needs.contains(&Need::Turns);
         let mut last = Speaker::Nobody;
         for (index, message) in messages.into_iter().enumerate() {
-            last = last.hand_over(&message, needs.turns, json)?;
+            last = last.hand_over(&message, turns, json)?;
             let marked = marks.contains(&Some(index));
             let left_out = left_out[index];
             let known = reused(sent, index, &message, left_out);
@@ -333,7 +325,7 @@ impl Chat {
                 Some(built) => built,
                 None => self.message(&message, left_out, breakpoints, &images)?,
             };
-            needs.fill(&mut value);
+            fill(needs, &mut value);
             if marked {
                 mark(&mut value);
             }
@@ -437,8 +429,8 @@ impl Chat {
         crate::check_cancel(cancel)?;
         let mut breakpoints = self.breakpoints();
         let known = self.needs();
-        let mut needs = known;
-        let mut bytes = bytes::Bytes::from(self.encode_for(request, breakpoints, needs)?);
+        let mut needs = known.clone();
+        let mut bytes = bytes::Bytes::from(self.encode_for(request, breakpoints, &needs)?);
         let key = (self.config.key)()?;
         let mut metrics = Stats::default();
         let start = Instant::now();
@@ -481,9 +473,7 @@ impl Chat {
                 Ok(mut response) => {
                     if needs != known {
                         let endpoint = (self.config.url.clone(), self.config.model.clone());
-                        let mut all = lock_needs();
-                        let learned = all.entry(endpoint).or_default();
-                        *learned = learned.union(needs);
+                        lock_needs().entry(endpoint).or_default().extend(needs);
                     }
                     metrics.first_output = response.stats.first_output;
                     metrics.cache = Some(self.cache(request, breakpoints, reported));
@@ -503,12 +493,16 @@ impl Chat {
                         // send it again as an endpoint that ignores them reads it.
                         lock_refused().insert(self.config.url.clone());
                         breakpoints = false;
-                        bytes = bytes::Bytes::from(self.encode_for(request, false, needs)?);
+                        bytes = bytes::Bytes::from(self.encode_for(request, false, &needs)?);
                         continue;
                     }
-                    let more = needs.and_what(&error);
-                    if !observed && more != needs {
-                        let retry = self.encode_for(request, breakpoints, more)?;
+                    if !observed
+                        && let Some(need) = lacks(&error)
+                        && !needs.contains(&need)
+                    {
+                        let mut more = needs.clone();
+                        more.insert(need);
+                        let retry = self.encode_for(request, breakpoints, &more)?;
                         if retry != bytes {
                             needs = more;
                             bytes = bytes::Bytes::from(retry);
@@ -571,6 +565,17 @@ fn lock_needs() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), Nee
     static NEEDS: std::sync::Mutex<BTreeMap<(String, String), Needs>> =
         std::sync::Mutex::new(BTreeMap::new());
     crate::lock(&NEEDS)
+}
+/// What `error` says the request went without.
+fn lacks(error: &Error) -> Option<Need> {
+    [
+        (Need::Reasoning, misses_reasoning(error)),
+        (Need::Turns, refuses_order(error)),
+        (Need::ShortIds, refuses_ids(error)),
+        (Need::MaxTokens, refuses_limit_name(error)),
+    ]
+    .into_iter()
+    .find_map(|(need, lacking)| lacking.then_some(need))
 }
 /// Whose message it is, as far as the order of a conversation goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -655,6 +660,21 @@ fn misses_reasoning(error: &Error) -> bool {
 fn refuses_ids(error: &Error) -> bool {
     matches!(error, Error::Provider { status: 400 | 422, message, .. }
         if message.contains("Tool call id") && message.contains("length of 9"))
+}
+/// Whether an endpoint does not know the newer name of the output limit, as
+/// Mistral's does not. One that knows it may name it for a limit too high.
+fn refuses_limit_name(error: &Error) -> bool {
+    const UNKNOWN: [&str; 4] = ["not permitted", "unsupported", "unknown", "unrecognized"];
+    let Error::Provider {
+        status: 400 | 422,
+        message,
+        ..
+    } = error
+    else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains("max_completion_tokens") && UNKNOWN.iter().any(|word| message.contains(word))
 }
 /// A message's text. A breakpoint goes on a text part, so with them text
 /// is always sent as parts, and a request keeps the bytes of the one

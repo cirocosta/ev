@@ -558,6 +558,65 @@ fn an_endpoint_that_refuses_the_ids_of_earlier_calls_gets_short_ones() {
     assert!(own.iter().all(|id| id == "D681PevKs"));
 }
 #[test]
+fn an_endpoint_that_refuses_the_newer_limit_gets_the_older_one() {
+    let unknown = json!({"object":"error","type":"invalid_request_error","raw_status_code":422,"message":{"detail":[{
+        "type":"extra_forbidden","loc":["body","max_completion_tokens"],"msg":"Extra inputs are not permitted","input":4096
+    }]}});
+    let high = json!({"error":{"message":"max_completion_tokens is too large: 4096"}});
+    for (status, refusal, renamed) in [(422, unknown, true), (400, high, false)] {
+        let mut answers = vec![(status, refusal.to_string())];
+        if renamed {
+            answers.push((200, finish()));
+        }
+        let (address, handle, _) = server(answers);
+        let config = chat::Config::new(
+            "chat".into(),
+            "strict".into(),
+            address,
+            Arc::new(|| Ok("fixture-key".into())),
+        );
+        let request = Request {
+            max_output_tokens: Some(4096),
+            ..conversation("U")
+        };
+        let provider = chat::Chat::new(config).unwrap();
+        let answer = provider.complete(&request, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(answer.is_ok(), renamed);
+        let limits = handle.join().unwrap().into_iter().map(|request| {
+            let request = String::from_utf8(request).unwrap();
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            ["max_completion_tokens", "max_tokens"].map(|name| body[name].as_u64())
+        });
+        let expected = [[Some(4096), None], [None, Some(4096)]];
+        assert_eq!(
+            limits.collect::<Vec<_>>(),
+            expected[..if renamed { 2 } else { 1 }]
+        );
+    }
+}
+#[test]
+fn a_refused_field_is_named() {
+    let refusal = json!({"object":"error","message":{"detail":[{
+        "type":"extra_forbidden","loc":["body","top_k"],"msg":"Extra inputs are not permitted","input":"private"
+    }]}});
+    let (address, handle, _) = server(vec![(422, refusal.to_string())]);
+    let config = chat::Config::new(
+        "chat".into(),
+        "strict".into(),
+        address,
+        Arc::new(|| Ok("fixture-key".into())),
+    );
+    let provider = chat::Chat::new(config).unwrap();
+    let error = provider
+        .complete(&conversation("U"), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err()
+        .to_string();
+    handle.join().unwrap();
+    assert!(error.contains(r#""loc":["body","top_k"]"#), "{error}");
+    assert!(!error.contains("private"), "{error}");
+}
+#[test]
 fn a_call_reports_how_it_marked_breakpoints_and_the_images_it_left_out() {
     let (address, handle, _) = server(vec![(200, finish()), (200, finish())]);
     let mut config = chat::Config::new(
