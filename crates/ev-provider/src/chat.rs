@@ -607,7 +607,13 @@ fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error 
             mut message,
             retry_after,
         } => {
-            if status == 400 && refuses_length(&message) {
+            // OpenAI and Groq say this of a request that needs more tokens than
+            // the account may use in a minute: no wait makes it fit.
+            let over_rate = matches!(status, 413 | 429)
+                && message
+                    .to_ascii_lowercase()
+                    .contains("request too large for");
+            if over_rate || status == 400 && refuses_length(&message) {
                 return Error::ContextLimit(message);
             }
             let hint = match status {
