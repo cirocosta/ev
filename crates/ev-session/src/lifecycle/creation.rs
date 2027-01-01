@@ -62,6 +62,24 @@ enum CreateIdentity<'a> {
     },
 }
 
+/// Whether a creation names the recorded parent, which either may place
+/// on this `machine` by its name or by none.
+fn same_parent(
+    machine: &str,
+    request: Option<&ev_protocol::Parent>,
+    recorded: Option<&ev_protocol::Parent>,
+) -> bool {
+    let (request, recorded) = match (request, recorded) {
+        (Some(request), Some(recorded)) => (request, recorded),
+        (request, recorded) => return request.is_none() && recorded.is_none(),
+    };
+    let local = |name: &str| name.is_empty() || name.eq_ignore_ascii_case(machine);
+    request.session == recorded.session
+        && request.call == recorded.call
+        && (request.machine.eq_ignore_ascii_case(&recorded.machine)
+            || (local(&request.machine) && local(&recorded.machine)))
+}
+
 /// The error for a parent that this server does not have. A caller that
 /// names the parent's machine by this server's own name most likely runs on
 /// another machine with that name. Asking again cannot help it, so it gets a
@@ -433,51 +451,40 @@ impl Manager {
                 "session id belongs to different creation labels",
             ));
         }
+        let assistant = crate::assistant::owner(header);
+        let is_assistant = crate::assistant::is_assistant(header);
+        let general = header["general"].as_bool().unwrap_or(false);
+        let forked = header["fork"].is_object();
         match identity {
-            CreateIdentity::General | CreateIdentity::PrimaryChapter => {
-                let same_owner = match identity {
-                    CreateIdentity::PrimaryChapter => {
-                        crate::assistant::owner(header)
-                            == Some(ev_protocol::assistants::AssistantId::Default)
-                    }
-                    _ => !crate::assistant::is_assistant(header),
-                };
-                if !header["general"].as_bool().unwrap_or(false)
-                    || header["fork"].is_object()
-                    || !same_owner
-                {
-                    return Err(SessionError::conflict(
-                        "session id belongs to a different creation mode",
-                    ));
-                }
+            CreateIdentity::General if general && !forked && !is_assistant => Ok(()),
+            CreateIdentity::PrimaryChapter
+                if general
+                    && !forked
+                    && assistant == Some(ev_protocol::assistants::AssistantId::Default) =>
+            {
+                Ok(())
             }
-            CreateIdentity::Directory { cwd, parent } => {
-                let same_parent = match (parent, &owner.state.view.session.parent) {
-                    (None, None) => true,
-                    (Some(request), Some(recorded)) => {
-                        let local =
-                            |name: &str| name.is_empty() || name.eq_ignore_ascii_case(&machine);
-                        request.session == recorded.session
-                            && request.call == recorded.call
-                            && (request.machine.eq_ignore_ascii_case(&recorded.machine)
-                                || (local(&request.machine) && local(&recorded.machine)))
-                    }
-                    _ => false,
-                };
-                if text(header, "cwd") != *cwd
-                    || !same_parent
-                    || crate::assistant::is_assistant(header)
-                    || header["general"].as_bool().unwrap_or(false)
-                    || header["volume"].is_object()
-                    || header["fork"].is_object()
-                {
-                    return Err(SessionError::conflict(
-                        "session id belongs to a different creation request",
-                    ));
-                }
+            CreateIdentity::General | CreateIdentity::PrimaryChapter => Err(
+                SessionError::conflict("session id belongs to a different creation mode"),
+            ),
+            CreateIdentity::Directory { cwd, parent }
+                if text(header, "cwd") == *cwd
+                    && !is_assistant
+                    && !general
+                    && !forked
+                    && !header["volume"].is_object()
+                    && same_parent(
+                        &machine,
+                        parent.as_ref(),
+                        owner.state.view.session.parent.as_ref(),
+                    ) =>
+            {
+                Ok(())
             }
+            CreateIdentity::Directory { .. } => Err(SessionError::conflict(
+                "session id belongs to a different creation request",
+            )),
         }
-        Ok(())
     }
 
     pub fn create_general(
