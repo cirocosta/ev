@@ -10,7 +10,7 @@ mod request;
 mod summary;
 mod thinking;
 pub(crate) use calls::tool_message;
-#[cfg(test)]
+#[cfg(all(test, feature = "perf"))]
 pub(crate) use compaction::estimate;
 
 use crate::{
